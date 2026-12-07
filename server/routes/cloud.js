@@ -482,7 +482,7 @@ export default function createCloudRouter({ ensureSettings, saveSettings }) {
       classification,
       quotaId,
       regionId,
-      consoleUrl: consoleUrlFor({ regionId, workspaceId: '200001', quotaId }),
+      consoleUrl: consoleUrlFor({ regionId, workspaceId: process.env.OPENLOG_PAI_WORKSPACE || '200001', quotaId }),
     });
     res.json({
       ok: true,

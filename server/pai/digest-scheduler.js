@@ -73,7 +73,7 @@ export function createDigestScheduler({ dataDir, logger = console } = {}) {
       classification,
       quotaId: quotaId(),
       regionId: regionId(),
-      consoleUrl: consoleUrlFor({ regionId: regionId(), workspaceId: '200001', quotaId: quotaId() }),
+      consoleUrl: consoleUrlFor({ regionId: regionId(), workspaceId: process.env.OPENLOG_PAI_WORKSPACE || '200001', quotaId: quotaId() }),
     });
 
     const url = webhook();

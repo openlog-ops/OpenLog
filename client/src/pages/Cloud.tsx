@@ -20,6 +20,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Cloud, FileText, Plug, RefreshCw, Send, Settings2, TrendingDown } from 'lucide-react';
 import { apiFetch } from '../api/client';
+import { renderMarkdownToHtml } from '../utils/markdown';
 import InstanceDrawer from './cloud/InstanceDrawer';
 
 interface QuotaRow {
@@ -810,9 +811,15 @@ export default function CloudPage() {
             {pushMsg && (
               <p className={`text-[11px] mb-1 ${pushMsg.ok ? 'text-emerald-300' : 'text-red-300'}`}>{pushMsg.text}</p>
             )}
-            <pre className="max-h-72 overflow-auto rounded-lg border border-dark-700/60 bg-dark-900/60 p-3 text-[11px] leading-relaxed text-dark-300 whitespace-pre-wrap break-words">
-{digest.markdown}
-            </pre>
+            {/*
+              日报是 markdown（表格/标题/链接），必须渲染而不是当源码贴。
+              用 utils/markdown.ts 的统一入口：marked 解析 + DOMPurify 净化，
+              排版交给 index.css 的 .markdown-body（表格边框、标题层级都在那儿）。
+            */}
+            <div
+              className="markdown-body max-h-80 overflow-auto rounded-lg border border-dark-700/60 bg-dark-900/60 p-3 text-[11px] leading-relaxed"
+              dangerouslySetInnerHTML={{ __html: renderMarkdownToHtml(digest.markdown || '') }}
+            />
           </div>
         )}
       </section>
