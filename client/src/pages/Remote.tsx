@@ -283,7 +283,7 @@ const ServerCard = ({ server, isActive, selected, onToggleSelect, onConnect, onD
     {/* 地址与日志目录合并成一行，省掉两行留白 */}
     <div className="mt-1 flex items-center gap-1.5 pl-[18px] text-[11px] text-dark-500">
       <span className="truncate font-mono">{server.host}:{server.port}</span>
-      <span className="text-dark-700">·</span>
+      <span className="text-dark-500">·</span>
       <span className="truncate font-mono text-dark-600">{server.logPath}</span>
     </div>
 

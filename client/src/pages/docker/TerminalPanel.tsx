@@ -42,7 +42,7 @@ function TerminalPanel({ containerName, cmds, cmdInput, setCmdInput, onRun, onCl
         <Terminal className="w-3.5 h-3.5 text-accent-400" />
         <span className="text-xs font-mono text-accent-400">{containerName}</span>
         <span className="text-xs text-dark-600">容器内执行命令</span>
-        <span className="text-[10px] text-dark-700 border border-dark-800 rounded px-1">只读</span>
+        <span className="text-[10px] text-dark-500 border border-dark-800 rounded px-1">只读</span>
         <div className="ml-auto flex gap-1">
           <button
             onClick={(e) => { e.preventDefault(); e.stopPropagation(); copyAll(); }}

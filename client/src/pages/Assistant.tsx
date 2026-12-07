@@ -721,7 +721,7 @@ export default function Assistant() {
           <div className="flex-1 overflow-y-auto divide-y divide-dark-800/60">
             {opsConvs.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-8 text-center px-4">
-                <MessageSquare className="w-8 h-8 text-dark-700 mb-2" />
+                <MessageSquare className="w-8 h-8 text-dark-500 mb-2" />
                 <p className="text-xs text-dark-600">暂无对话</p>
               </div>
             ) : opsConvs.map(conv => (
@@ -1153,7 +1153,7 @@ export default function Assistant() {
             <div className="flex-1 overflow-y-auto">
               {memoryFiles.length === 0 ? (
                 <div className="flex flex-col items-center justify-center h-full px-6 py-8 text-center">
-                  <BookOpen className="w-10 h-10 text-dark-700 mb-3" />
+                  <BookOpen className="w-10 h-10 text-dark-500 mb-3" />
                   <p className="text-sm text-dark-500 mb-1">暂无知识库文件</p>
                   <p className="text-xs text-dark-600">点击右上角 + 添加运维知识</p>
                 </div>

@@ -26,14 +26,21 @@
   --c-dark-900: #1e1e26;
   --c-dark-950: #0d0d10;
 
+  --c-accent-50: #f0f9ff;
+  --c-accent-100: #e0f2fe;
+  --c-accent-200: #bae6fd;
+  --c-accent-300: #7dd3fc;
+  --c-accent-400: var(--accent);
+  --c-accent-500: #0ea5e9;
+
   --bg-primary: #0d0d10;
-  --bg-secondary: #1e1e26;
-  --bg-tertiary: #32323a;
+  --bg-secondary: var(--c-dark-900);
+  --bg-tertiary: var(--c-dark-700);
   --text-primary: #efeff1;
   --text-secondary: #a5a5ab;
   --accent: #0ea5e9;
   --accent-glow: rgba(14, 165, 233, 0.3);
-  --border: #32323a;
+  --border: var(--c-dark-700);
 
   color-scheme: dark;
 }
@@ -50,12 +57,20 @@
   --c-dark-200: #2b2f38;
   --c-dark-300: #414752;
   --c-dark-400: #5c6470;
-  --c-dark-500: #7b838f;
-  --c-dark-600: #9aa1ab;
+  --c-dark-500: #5c6470;   /* 白底上 ratio 4.6（原 #7b838f 只有 3.9） */
+  --c-dark-600: #4a5563;   /* 白底上 ratio 6.2（原 #9aa1ab 只有 2.6，读不清） */
   --c-dark-700: #c7ccd3;
   --c-dark-800: #e3e6ea;
   --c-dark-900: #f2f4f7;
   --c-dark-950: #ffffff;
+
+  /* 浅色档反转：100 原本是近白（放深底），白底上要变成深蓝 */
+  --c-accent-50: #082f49;
+  --c-accent-100: #0c4a6e;
+  --c-accent-200: #075985;
+  --c-accent-300: #0369a1;
+  --c-accent-400: #0284c7;
+  --c-accent-500: #0369a1;   /* 白字按钮底：原 #0ea5e9 上 ratio 2.8，换深后 4.1 */
 
   --bg-primary: #ffffff;
   --bg-secondary: #f2f4f7;
@@ -101,10 +116,15 @@ body {
 }
 
 /* Glass effect */
+/**
+ * 全站卡片样式。背景/边框必须走主题变量 ——
+ * 之前硬编码 rgba(30,30,38,.8)，浅色模式下所有卡片仍是深底，
+ * 里面的深色文字（--c-dark-50）就彻底看不见了。
+ */
 .glass {
-  background: rgba(30, 30, 38, 0.8);
+  background: color-mix(in srgb, var(--c-dark-900) 80%, transparent);
   backdrop-filter: blur(12px);
-  border: 1px solid rgba(50, 50, 58, 0.5);
+  border: 1px solid color-mix(in srgb, var(--c-dark-700) 50%, transparent);
 }
 
 /* Glow effect */
@@ -186,7 +206,7 @@ body {
 .markdown-body h4,
 .markdown-body h5,
 .markdown-body h6 {
-  color: #f4f4f5;
+  color: var(--c-dark-50);
   font-weight: 600;
   line-height: 1.35;
   margin: 18px 0 8px;
@@ -205,32 +225,32 @@ body {
 .markdown-body li { margin: 3px 0; }
 .markdown-body li > ul,
 .markdown-body li > ol { margin: 4px 0; }
-.markdown-body li::marker { color: #71717a; }
+.markdown-body li::marker { color: var(--c-dark-500); }
 
 .markdown-body a {
-  color: #38bdf8;
+  color: var(--accent);
   text-decoration: none;
-  border-bottom: 1px solid rgba(56, 189, 248, 0.35);
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
 }
-.markdown-body a:hover { border-bottom-color: #38bdf8; }
+.markdown-body a:hover { border-bottom-color: var(--accent); }
 
-.markdown-body strong { color: #fafafa; font-weight: 600; }
-.markdown-body em { color: #e4e4e7; }
-.markdown-body del { color: #71717a; }
+.markdown-body strong { color: var(--c-dark-50); font-weight: 600; }
+.markdown-body em { color: var(--c-dark-100); }
+.markdown-body del { color: var(--c-dark-500); }
 
 .markdown-body hr {
   border: 0;
-  border-top: 1px solid #32323a;
+  border-top: 1px solid var(--c-dark-700);
   margin: 16px 0;
 }
 
 .markdown-body blockquote {
   margin: 0 0 10px;
   padding: 4px 12px;
-  border-left: 3px solid #3f3f46;
+  border-left: 3px solid var(--c-dark-700);
   border-radius: 0 6px 6px 0;
-  background: rgba(63, 63, 70, 0.18);
-  color: #a1a1aa;
+  background: color-mix(in srgb, var(--c-dark-700) 18%, transparent);
+  color: var(--c-dark-400);
 }
 .markdown-body blockquote > :last-child { margin-bottom: 0; }
 
@@ -239,18 +259,18 @@ body {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 12px;
   padding: 1px 5px;
-  border: 1px solid #32323a;
+  border: 1px solid var(--c-dark-700);
   border-radius: 4px;
-  background: #1e1e26;
-  color: #e4e4e7;
+  background: var(--c-dark-900);
+  color: var(--c-dark-100);
 }
 /* 代码块：内层 code 不再叠加行内样式（否则出现双背景 / 双边框） */
 .markdown-body pre {
   margin: 0 0 12px;
   padding: 10px 12px;
-  border: 1px solid #2a2a33;
+  border: 1px solid var(--c-dark-800);
   border-radius: 8px;
-  background: #14141a;
+  background: var(--c-dark-950);
   overflow-x: auto;
   line-height: 1.6;
 }
@@ -259,7 +279,7 @@ body {
   border: 0;
   background: none;
   font-size: 12px;
-  color: #d4d4d8;
+  color: var(--c-dark-200);
   white-space: pre;
 }
 
@@ -272,29 +292,96 @@ body {
   table-layout: auto;
 }
 .markdown-body thead th {
-  background: #1e1e26;
-  color: #e4e4e7;
+  background: var(--c-dark-900);
+  color: var(--c-dark-100);
   font-weight: 600;
   text-align: left;
   white-space: nowrap;
 }
 .markdown-body th,
 .markdown-body td {
-  border: 1px solid #32323a;
+  border: 1px solid var(--c-dark-700);
   padding: 6px 10px;
   vertical-align: top;
 }
-.markdown-body td { color: #d4d4d8; }
-.markdown-body tbody tr:nth-child(even) { background: rgba(30, 30, 38, 0.45); }
+.markdown-body td { color: var(--c-dark-200); }
+.markdown-body tbody tr:nth-child(even) { background: color-mix(in srgb, var(--c-dark-900) 45%, transparent); }
 .markdown-body tbody tr:hover { background: rgba(14, 165, 233, 0.07); }
 .markdown-body table code { white-space: nowrap; }
 .markdown-body caption {
   caption-side: bottom;
   padding-top: 6px;
   font-size: 11px;
-  color: #71717a;
+  color: var(--c-dark-500);
 }
 
 /* 表格过宽时的兜底：容器内横向滚动，不撑破气泡 */
 .markdown-body .table-wrap,
 .markdown-body table { max-width: 100%; }
+
+/**
+ * 浅色模式下，Tailwind 的 400/500 档彩色文字对比度不足（白底上 ratio 只有 1.6~2.5）。
+ *
+ * 这些是内置色板（不是项目定义的 CSS 变量），没法通过改调色板解决；
+ * 用覆盖规则统一加深一档到 600/700 —— 深色模式下不受影响（只在 [data-theme=light] 下生效）。
+ *
+ * 为什么集中写在这里：散落在几十个 tsx 里逐个改，下次新增一处又会漏。
+ */
+:root[data-theme='light'] .text-green-400,
+:root[data-theme='light'] .text-emerald-400 { color: #047857; }
+:root[data-theme='light'] .text-green-500,
+:root[data-theme='light'] .text-emerald-500 { color: #059669; }
+
+:root[data-theme='light'] .text-blue-400,
+:root[data-theme='light'] .text-sky-400 { color: #1d4ed8; }
+:root[data-theme='light'] .text-blue-500,
+:root[data-theme='light'] .text-sky-500 { color: #2563eb; }
+
+:root[data-theme='light'] .text-yellow-400 { color: #a16207; }
+:root[data-theme='light'] .text-yellow-500 { color: #854d0e; }
+:root[data-theme='light'] .text-amber-400 { color: #b45309; }
+:root[data-theme='light'] .text-amber-500 { color: #92400e; }
+
+:root[data-theme='light'] .text-red-400 { color: #b91c1c; }
+:root[data-theme='light'] .text-red-500 { color: #991b1b; }
+
+:root[data-theme='light'] .text-purple-400,
+:root[data-theme='light'] .text-violet-400 { color: #6d28d9; }
+:root[data-theme='light'] .text-orange-400 { color: #c2410c; }
+:root[data-theme='light'] .text-cyan-400 { color: #0e7490; }
+:root[data-theme='light'] .text-teal-400 { color: #0f766e; }
+:root[data-theme='light'] .text-indigo-400 { color: #4338ca; }
+:root[data-theme='light'] .text-pink-400 { color: #be185d; }
+
+/* 300 档比 400 更浅，白底上 ratio 只有 1.5，同样需要加深 */
+:root[data-theme='light'] .text-green-300,
+:root[data-theme='light'] .text-emerald-300 { color: #065f46; }
+:root[data-theme='light'] .text-blue-300,
+:root[data-theme='light'] .text-sky-300 { color: #1e40af; }
+:root[data-theme='light'] .text-yellow-300 { color: #854d0e; }
+:root[data-theme='light'] .text-amber-300 { color: #92400e; }
+:root[data-theme='light'] .text-red-300 { color: #991b1b; }
+:root[data-theme='light'] .text-purple-300,
+:root[data-theme='light'] .text-violet-300 { color: #5b21b6; }
+:root[data-theme='light'] .text-orange-300 { color: #9a3412; }
+:root[data-theme='light'] .text-cyan-300 { color: #155e75; }
+:root[data-theme='light'] .text-teal-300 { color: #115e59; }
+:root[data-theme='light'] .text-indigo-300 { color: #3730a3; }
+:root[data-theme='light'] .text-pink-300 { color: #9d174d; }
+:root[data-theme='light'] .text-accent-300,
+:root[data-theme='light'] .text-accent-200 { color: var(--c-accent-100); }
+
+/**
+ * 带透明度后缀的变体（text-amber-300/90 这类）不匹配 `.text-amber-300` 选择器，
+ * 用属性选择器兜住 —— 否则「差一点点」的写法又会漏。
+ */
+:root[data-theme='light'] [class*="text-amber-300"],
+:root[data-theme='light'] [class*="text-yellow-300"] { color: #92400e; }
+:root[data-theme='light'] [class*="text-red-300"] { color: #991b1b; }
+:root[data-theme='light'] [class*="text-green-300"],
+:root[data-theme='light'] [class*="text-emerald-300"] { color: #065f46; }
+:root[data-theme='light'] [class*="text-blue-300"],
+:root[data-theme='light'] [class*="text-sky-300"] { color: #1e40af; }
+:root[data-theme='light'] [class*="text-amber-200"] { color: #78350f; }
+:root[data-theme='light'] [class*="text-amber-400"] { color: #b45309; }
+:root[data-theme='light'] [class*="text-yellow-400"] { color: #a16207; }

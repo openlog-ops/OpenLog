@@ -413,7 +413,7 @@ export default function NotificationCenter() {
                 <div className="flex flex-col items-center justify-center h-full text-dark-600">
                   <Bell className="w-10 h-10 mb-3 opacity-20" />
                   <p className="text-sm">没有通知</p>
-                  <p className="text-xs mt-1 text-dark-700">告警和提示会在这里汇总</p>
+                  <p className="text-xs mt-1 text-dark-500">告警和提示会在这里汇总</p>
                 </div>
               ) : filteredNotifications.length === 0 ? (
                 <div className="flex flex-col items-center justify-center h-full text-dark-600">

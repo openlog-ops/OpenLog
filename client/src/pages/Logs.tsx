@@ -61,9 +61,9 @@ const MAX_LIVE_ROWS = 500;
 const LEVEL_COLORS = {
   ERROR: 'text-red-500 bg-red-500/10 border-red-500/30',
   FATAL: 'text-red-600 bg-red-600/10 border-red-600/30',
-  WARN: 'text-yellow-500 bg-yellow-500/10 border-yellow-500/30',
-  WARNING: 'text-yellow-500 bg-yellow-500/10 border-yellow-500/30',
-  INFO: 'text-blue-400 bg-blue-400/10 border-blue-400/30',
+  WARN: 'text-yellow-700 bg-yellow-500/10 border-yellow-500/30',
+  WARNING: 'text-yellow-700 bg-yellow-500/10 border-yellow-500/30',
+  INFO: 'text-blue-600 bg-blue-400/10 border-blue-400/30',
   DEBUG: 'text-purple-500 bg-purple-500/10 border-purple-500/30',
   TRACE: 'text-gray-500 bg-gray-500/10 border-gray-500/30',
 };
@@ -520,7 +520,7 @@ export default function Logs() {
           {dirs.map(dir => (
             <button key={dir.path} onClick={() => navigateDir(dir.name)}
               className="w-full flex items-center gap-2 px-3 py-2 hover:bg-dark-800 transition-colors border-b border-dark-800">
-              <FolderOpen className="w-4 h-4 text-blue-400" />
+              <FolderOpen className="w-4 h-4 text-blue-600" />
               <span className="text-dark-300">{dir.name}</span>
               <ChevronRight className="w-4 h-4 text-dark-500 ml-auto" />
             </button>
@@ -531,7 +531,7 @@ export default function Logs() {
               className={`w-full flex items-center gap-2 px-3 py-2 hover:bg-dark-800 transition-colors border-b border-dark-800 ${
                 remoteSelectedFile === file.path ? 'bg-accent-500/10' : ''
               }`}>
-              <File className={`w-4 h-4 ${file.isLog ? 'text-green-400' : 'text-dark-500'}`} />
+              <File className={`w-4 h-4 ${file.isLog ? 'text-green-600' : 'text-dark-500'}`} />
               <span className="text-dark-300 flex-1 text-left truncate">{file.name}</span>
               <span className="text-xs text-dark-500">{(file.size / 1024).toFixed(1)} KB</span>
             </button>
@@ -650,7 +650,7 @@ export default function Logs() {
           <button onClick={() => setAutoRefresh(!autoRefresh)}
             data-testid="logs-realtime" data-active={autoRefresh ? 'true' : 'false'}
             className={`px-4 py-2 rounded-lg transition-colors flex items-center gap-2 ${
-              autoRefresh ? 'bg-green-500/20 text-green-400' : 'bg-dark-800 text-dark-300 hover:bg-dark-700'
+              autoRefresh ? 'bg-green-500/20 text-green-600' : 'bg-dark-800 text-dark-300 hover:bg-dark-700'
             }`}>
             <Zap className="w-4 h-4" /> 实时
           </button>
@@ -689,7 +689,7 @@ export default function Logs() {
       {/* Remote hint */}
       {isRemote && !remoteSelectedFile && (
         <div className="glass rounded-xl p-4 bg-blue-500/10 border border-blue-500/20">
-          <p className="text-blue-400 text-sm">
+          <p className="text-blue-600 text-sm">
             在 Remote 页面或点击"选择文件"按钮，选择要查看的远程日志文件
           </p>
         </div>

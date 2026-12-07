@@ -428,9 +428,9 @@ export default function Monitor() {
                     </linearGradient>
                   </defs>
                   <XAxis dataKey="timestamp" hide />
-                  <YAxis domain={[0, 100]} tickFormatter={(v) => `${v}%`} stroke="#5c5c66" fontSize={12} />
+                  <YAxis domain={[0, 100]} tickFormatter={(v) => `${v}%`} stroke="var(--c-dark-500)" fontSize={12} />
                   <Tooltip 
-                    contentStyle={{ background: '#1e1e26', border: '1px solid #32323a', borderRadius: '8px' }}
+                    contentStyle={{ background: 'var(--c-dark-900)', border: '1px solid #32323a', borderRadius: '8px' }}
                     labelFormatter={(v) => new Date(v).toLocaleTimeString()}
                     formatter={(v: number) => [`${v.toFixed(1)}%`, 'CPU']}
                   />
@@ -542,9 +542,9 @@ export default function Monitor() {
                     </linearGradient>
                   </defs>
                   <XAxis dataKey="timestamp" hide />
-                  <YAxis domain={[0, 100]} tickFormatter={(v) => `${v}%`} stroke="#5c5c66" fontSize={12} />
+                  <YAxis domain={[0, 100]} tickFormatter={(v) => `${v}%`} stroke="var(--c-dark-500)" fontSize={12} />
                   <Tooltip
-                    contentStyle={{ background: '#1e1e26', border: '1px solid #32323a', borderRadius: '8px' }}
+                    contentStyle={{ background: 'var(--c-dark-900)', border: '1px solid #32323a', borderRadius: '8px' }}
                     labelFormatter={(v) => new Date(v).toLocaleTimeString()}
                     formatter={(v: number) => [`${v.toFixed(1)}%`, 'GPU 算力']}
                   />
@@ -589,9 +589,9 @@ export default function Monitor() {
                     </linearGradient>
                   </defs>
                   <XAxis dataKey="timestamp" hide />
-                  <YAxis domain={[0, 100]} tickFormatter={(v) => `${v}%`} stroke="#5c5c66" fontSize={12} />
+                  <YAxis domain={[0, 100]} tickFormatter={(v) => `${v}%`} stroke="var(--c-dark-500)" fontSize={12} />
                   <Tooltip 
-                    contentStyle={{ background: '#1e1e26', border: '1px solid #32323a', borderRadius: '8px' }}
+                    contentStyle={{ background: 'var(--c-dark-900)', border: '1px solid #32323a', borderRadius: '8px' }}
                     labelFormatter={(v) => new Date(v).toLocaleTimeString()}
                     formatter={(v: number) => [`${v.toFixed(1)}%`, '内存']}
                   />
@@ -668,9 +668,9 @@ export default function Monitor() {
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={history}>
                   <XAxis dataKey="timestamp" hide />
-                  <YAxis tickFormatter={formatNumber} stroke="#5c5c66" fontSize={12} />
+                  <YAxis tickFormatter={formatNumber} stroke="var(--c-dark-500)" fontSize={12} />
                   <Tooltip
-                    contentStyle={{ background: '#1e1e26', border: '1px solid #32323a', borderRadius: '8px' }}
+                    contentStyle={{ background: 'var(--c-dark-900)', border: '1px solid #32323a', borderRadius: '8px' }}
                     labelFormatter={(v) => new Date(v).toLocaleTimeString()}
                     formatter={(v: number) => [formatBytes(v) + '/s', '流量']}
                   />

@@ -349,9 +349,9 @@ interface HealthVerdict {
 const HEALTH_PILL: Record<HealthState, Omit<HealthVerdict, 'state' | 'title'>> = {
   error: { pillClass: 'bg-red-500/20 text-red-400', dotClass: 'bg-red-400 animate-pulse', label: '系统异常' },
   degraded: { pillClass: 'bg-yellow-500/20 text-yellow-400', dotClass: 'bg-yellow-400', label: '系统降级' },
-  ok: { pillClass: 'bg-green-500/20 text-green-400', dotClass: 'bg-green-400 animate-pulse', label: '系统正常' },
+  ok: { pillClass: 'bg-green-500/20 text-green-600', dotClass: 'bg-green-400 animate-pulse', label: '系统正常' },
   unknown: { pillClass: 'bg-dark-700/60 text-dark-400', dotClass: 'bg-dark-500', label: '健康状态未知' },
-  remote: { pillClass: 'bg-blue-500/20 text-blue-400', dotClass: 'bg-blue-400', label: '远程已连接' },
+  remote: { pillClass: 'bg-blue-500/20 text-blue-600', dotClass: 'bg-blue-400', label: '远程已连接' },
 };
 
 function computeHealthVerdict({
@@ -679,9 +679,9 @@ export default function Dashboard() {
   const getLevelColor = (level: string) => {
     const l = level.toUpperCase();
     if (l === 'ERROR' || l === 'FATAL') return 'text-red-500';
-    if (l === 'WARN' || l === 'WARNING') return 'text-yellow-500';
+    if (l === 'WARN' || l === 'WARNING') return 'text-yellow-700';
     if (l === 'DEBUG' || l === 'TRACE') return 'text-purple-500';
-    return 'text-blue-400';
+    return 'text-blue-600';
   };
 
   // ─── Render individual panels ──────────────────────────────────────────
@@ -886,9 +886,9 @@ export default function Dashboard() {
                     </linearGradient>
                   </defs>
                   <XAxis dataKey="timestamp" hide />
-                  <YAxis domain={[0, 100]} tickFormatter={(v) => `${v}%`} stroke="#5c5c66" fontSize={12} />
+                  <YAxis domain={[0, 100]} tickFormatter={(v) => `${v}%`} stroke="var(--c-dark-500)" fontSize={12} />
                   <Tooltip 
-                    contentStyle={{ background: '#1e1e26', border: '1px solid #32323a', borderRadius: '8px' }}
+                    contentStyle={{ background: 'var(--c-dark-900)', border: '1px solid #32323a', borderRadius: '8px' }}
                     labelFormatter={(v) => new Date(v).toLocaleTimeString()}
                     formatter={(v: number) => [`${v.toFixed(1)}%`]}
                   />
@@ -908,9 +908,9 @@ export default function Dashboard() {
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={history}>
                   <XAxis dataKey="timestamp" hide />
-                  <YAxis tickFormatter={(v) => formatBytes(v)} stroke="#5c5c66" fontSize={12} />
+                  <YAxis tickFormatter={(v) => formatBytes(v)} stroke="var(--c-dark-500)" fontSize={12} />
                   <Tooltip 
-                    contentStyle={{ background: '#1e1e26', border: '1px solid #32323a', borderRadius: '8px' }}
+                    contentStyle={{ background: 'var(--c-dark-900)', border: '1px solid #32323a', borderRadius: '8px' }}
                     labelFormatter={(v) => new Date(v).toLocaleTimeString()}
                     formatter={(v: number) => [formatBytes(v) + '/s']}
                   />

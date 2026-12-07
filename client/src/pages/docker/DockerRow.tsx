@@ -201,7 +201,7 @@ function DockerRow({
         <div
           draggable
           title="按住拖动排序"
-          className="flex-shrink-0 text-dark-700 opacity-30 group-hover:opacity-100 hover:text-dark-300 cursor-grab active:cursor-grabbing transition-opacity"
+          className="flex-shrink-0 text-dark-500 opacity-30 group-hover:opacity-100 hover:text-dark-300 cursor-grab active:cursor-grabbing transition-opacity"
           onMouseDown={(e) => e.stopPropagation()}
         >
           <GripVertical className="w-4 h-4" />
@@ -255,7 +255,7 @@ function DockerRow({
                 UAT-12：这是元信息不是装饰，dark-600（2.5:1）提到 dark-400（≈4.6:1） */}
             <span className="text-xs text-dark-400 truncate max-w-[200px]" title={c.image}>{c.image}</span>
             <span className="text-xs text-dark-400" title={c.status}>{c.status}</span>
-            <span className="text-xs text-dark-700" title={c._sourceName}>{c._sourceName}</span>
+            <span className="text-xs text-dark-500" title={c._sourceName}>{c._sourceName}</span>
           </div>
         </div>
 
@@ -375,7 +375,7 @@ function DockerRow({
                       <span className="text-xs text-dark-400">…共 {trace.networkPeers.length} 台</span>
                     )}
                     {(trace.stoppedPeerCount ?? 0) > 0 && (
-                      <span className="text-xs text-dark-700" title="同网络里已退出的容器，不参与链路推断">
+                      <span className="text-xs text-dark-500" title="同网络里已退出的容器，不参与链路推断">
                         （另有 {trace.stoppedPeerCount} 台已退出）
                       </span>
                     )}
@@ -386,7 +386,7 @@ function DockerRow({
                 {(trace.upstream || []).length === 0 && (trace.downstream || []).length === 0 && (
                   <div className="text-xs text-dark-400 space-y-0.5">
                     <div>没检出上下游调用关系。</div>
-                    <div className="text-dark-700">
+                    <div className="text-dark-500">
                       已查：compose depends_on / --link / 环境变量里的地址（主机名、容器 IP、宿主机端口）· 参与推断 {trace.inspected ?? '?'} 台
                     </div>
                     {(trace.unavailable || []).length > 0 && (
@@ -411,7 +411,7 @@ function DockerRow({
                 <div className="text-xs text-dark-400 py-2">无日志</div>
               ) : logs.slice(-30).map((l, i) => (
                 <div key={i} className="flex items-center gap-2 text-xs font-mono py-0.5 w-full max-w-full min-w-0 overflow-hidden">
-                  <span className="text-dark-700 flex-shrink-0 w-36 select-none">{l.timestamp?.slice(0, 19) || '-'}</span>
+                  <span className="text-dark-500 flex-shrink-0 w-36 select-none">{l.timestamp?.slice(0, 19) || '-'}</span>
                   <span className={`flex-shrink-0 w-12 font-medium ${logLevelColor(l.level)}`}>[{l.level}]</span>
                   <span className="text-dark-300 truncate flex-1 min-w-0 block" title={l.content || l.line}>{l.content || l.line}</span>
                 </div>

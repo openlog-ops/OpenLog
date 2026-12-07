@@ -81,7 +81,7 @@ function LiveLogPanel({ containerName, lines, paused, connecting, onPause, onRes
           {!connecting && !paused && <span className="text-green-500 ml-1">● LIVE</span>}
           {paused && <span className="text-yellow-500 ml-1">⏸ 已暂停</span>}
         </span>
-        <span className="text-xs text-dark-700 ml-2">{lines.length} 条</span>
+        <span className="text-xs text-dark-500 ml-2">{lines.length} 条</span>
         <div className="ml-auto flex flex-wrap items-center justify-end gap-1 min-w-0">
           {paused ? (
             <button
@@ -140,7 +140,7 @@ function LiveLogPanel({ containerName, lines, paused, connecting, onPause, onRes
         ) : (
           lines.map((l, i) => (
             <div key={i} className={`flex gap-2 py-px min-w-0 max-w-full overflow-hidden hover:bg-dark-800/30 ${LEVEL_COLORS[l.level] || 'text-dark-300'}`}>
-              <span className="text-dark-700 flex-shrink-0 w-44">
+              <span className="text-dark-500 flex-shrink-0 w-44">
                 {l.timestamp?.slice(0, 23) || l.timestamp?.slice(0, 19) || '-'}
               </span>
               <span className="flex-shrink-0 w-12 font-semibold">
