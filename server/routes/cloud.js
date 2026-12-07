@@ -30,6 +30,7 @@ import {
   getInstanceEvents, getInstanceMetrics, listInstanceStatistics,
   createIdleInstanceCuller, deleteIdleInstanceCuller,
   createInstanceShutdownTimer, deleteInstanceShutdownTimer, getInstanceShutdownTimer,
+  getMetrics,
 } from '../pai/dsw.js';
 
 // 只读约束：本路由只用 listInstances / getIdleInstanceCuller 两个封装，
@@ -756,6 +757,74 @@ export default function createCloudRouter({ ensureSettings, saveSettings }) {
       ok: false, operation, nodeId, status: r.status, code: r.code, error: r.error,
       hint: r.hint || explainNodeOpError(r.code, r.error),
       requestId: r.requestId || null,
+    });
+  });
+
+  /**
+   * 实例资源曲线。
+   *
+   * 用 `GetMetrics`（DSW 的 cms 代理）而不是 `GetInstanceMetrics` —— 后者当前 AK 无权限，
+   * 前者实测 200 可用。两者都查实例指标，但走的是不同鉴权路径。
+   *
+   * 可选指标（cms namespace acs_pai_quota）：见 METRIC_OPTIONS。
+   */
+  const METRIC_OPTIONS = [
+    { key: 'CARD_GPU_DUTY_CYCLE', label: 'GPU 利用率' },
+    { key: 'QUOTA_GPU_ACCELERATOR_DUTTY_UTIL', label: '配额 GPU 利用率' },
+    { key: 'NODE_GPU_ACCELERATOR_DUTTY_UTIL', label: '节点 GPU 利用率' },
+  ];
+
+  router.get('/api/cloud/aliyun/metric-options', (req, res) => {
+    res.json({ metrics: METRIC_OPTIONS });
+  });
+
+  router.get('/api/cloud/aliyun/instances/:id/metrics', async (req, res) => {
+    const { credentials, error, code } = dswCredentials(String(req.query.account || ''));
+    if (error) return res.status(409).json({ error, code });
+
+    const metricName = String(req.query.metric || 'CARD_GPU_DUTY_CYCLE');
+    const length = String(Math.min(120, Math.max(1, Number(req.query.length) || 30)));
+
+    const r = await getMetrics({
+      credentials,
+      regionId: String(req.query.regionId || 'cn-wulanchabu'),
+      workspaceId: resolveWorkspace(req),
+      instanceId: String(req.params.id || ''),
+      metricName,
+      length,
+    });
+
+    if (!r.ok) {
+      return res.status(502).json({
+        ok: false, code: r.code, error: r.error,
+        permission: explainPermission(r.error),
+        metric: metricName,
+      });
+    }
+
+    // Datapoints 是 JSON 字符串，字段名是 PascalCase（Value）
+    const raw = r.body?.Datapoints;
+    let arr = [];
+    if (typeof raw === 'string') { try { arr = JSON.parse(raw); } catch { arr = []; } }
+    else if (Array.isArray(raw)) arr = raw;
+
+    const points = arr
+      .map((x) => ({
+        ts: Number(x.timestamp) || 0,
+        value: Number(x.Value ?? x.value ?? 0),
+        gpu: x.gpu ?? null,
+        pod: x.pod ?? null,
+      }))
+      .filter((x) => x.ts > 0)
+      .sort((a, b) => a.ts - b.ts);
+
+    res.json({
+      ok: true,
+      metric: metricName,
+      label: (METRIC_OPTIONS.find((m) => m.key === metricName) || {}).label || metricName,
+      count: points.length,
+      latest: points.length ? points[points.length - 1] : null,
+      points,
     });
   });
 

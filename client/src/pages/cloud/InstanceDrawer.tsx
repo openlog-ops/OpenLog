@@ -37,6 +37,17 @@ interface Detail {
   gaps: Gap[];
 }
 
+interface MetricPoint { ts: number; value: number; gpu?: string | null; pod?: string | null }
+interface MetricData {
+  ok: boolean;
+  metric?: string;
+  label?: string;
+  count?: number;
+  latest?: MetricPoint | null;
+  points?: MetricPoint[];
+  permission?: { action: string; hint: string } | null;
+  error?: string;
+}
 interface Props {
   instanceId: string;
   onClose: () => void;
@@ -51,6 +62,9 @@ export default function InstanceDrawer({ instanceId, onClose, onActionDone }: Pr
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [culler, setCuller] = useState({ cpu: 20, gpu: 10, minutes: 120 });
+  const [metric, setMetric] = useState('CARD_GPU_DUTY_CYCLE');
+  const [metricData, setMetricData] = useState<MetricData | null>(null);
+  const [metricLoading, setMetricLoading] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -65,6 +79,22 @@ export default function InstanceDrawer({ instanceId, onClose, onActionDone }: Pr
   }, [instanceId]);
 
   useEffect(() => { void load(); }, [load]);
+
+  /** 资源曲线：走 GetMetrics（cms 代理），与 GetInstanceMetrics 不同鉴权路径 */
+  const loadMetric = useCallback(async (m: string) => {
+    setMetricLoading(true);
+    setMetricData(null);
+    try {
+      const d = await apiFetch<MetricData>(`/api/cloud/aliyun/instances/${encodeURIComponent(instanceId)}/metrics?metric=${encodeURIComponent(m)}&length=60`);
+      setMetricData(d);
+    } catch (err) {
+      setMetricData({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setMetricLoading(false);
+    }
+  }, [instanceId]);
+
+  useEffect(() => { void loadMetric(metric); }, [loadMetric, metric]);
 
   const act = async (path: string, init: RequestInit, okText: string) => {
     setBusy(true);
@@ -211,6 +241,54 @@ export default function InstanceDrawer({ instanceId, onClose, onActionDone }: Pr
                 </div>
               ) : (
                 <p className="text-[11px] text-dark-500">未设置</p>
+              )}
+            </section>
+
+            {/* 资源曲线 */}
+            <section>
+              <div className="flex items-center justify-between mb-1.5">
+                <h3 className="text-[11px] text-dark-500">资源曲线</h3>
+                <select
+                  value={metric}
+                  onChange={(e) => setMetric(e.target.value)}
+                  className="text-[10px] bg-dark-800 border border-dark-700 rounded px-1.5 py-0.5 text-dark-300 outline-none focus:border-sky-500/60"
+                >
+                  <option value="CARD_GPU_DUTY_CYCLE">GPU 利用率（单卡）</option>
+                  <option value="QUOTA_GPU_ACCELERATOR_DUTTY_UTIL">配额 GPU 利用率</option>
+                  <option value="NODE_GPU_ACCELERATOR_DUTTY_UTIL">节点 GPU 利用率</option>
+                </select>
+              </div>
+
+              {metricLoading && <p className="text-[11px] text-dark-500">读取中…</p>}
+
+              {metricData && !metricData.ok && (
+                <p className="text-[11px] text-amber-300/80">
+                  {metricData.permission?.hint || metricData.error || '读不到该指标'}
+                </p>
+              )}
+
+              {metricData?.ok && (
+                <div className="rounded-lg border border-dark-700/60 bg-dark-800/40 px-3 py-2">
+                  <div className="flex items-baseline justify-between">
+                    <span className="text-[11px] text-dark-400">{metricData.label}</span>
+                    <span className="text-sm font-mono text-sky-300">
+                      {metricData.latest ? `${metricData.latest.value.toFixed(1)}%` : '无数据'}
+                    </span>
+                  </div>
+                  {metricData.points && metricData.points.length > 1 && (
+                    <div className="mt-1.5 flex items-end gap-[1px] h-8">
+                      {metricData.points.slice(-40).map((p, i) => (
+                        <div
+                          key={i}
+                          className="flex-1 bg-sky-500/60 rounded-t-sm min-h-[1px]"
+                          style={{ height: `${Math.max(2, Math.min(100, p.value))}%` }}
+                          title={`${new Date(p.ts).toLocaleTimeString('zh-CN')} · ${p.value.toFixed(1)}%`}
+                        />
+                      ))}
+                    </div>
+                  )}
+                  <p className="text-[10px] text-dark-600 mt-1">{metricData.count} 个采样点</p>
+                </div>
               )}
             </section>
 
