@@ -2,7 +2,30 @@
 @tailwind components;
 @tailwind utilities;
 
-:root {
+/**
+ * 主题色板。
+ *
+ * 命名是「语义反转」的：dark-50 是可读文字、dark-900 是页面背景。
+ * 浅色模式下把整条色阶**反转**（深↔浅），于是所有 text-dark-* / bg-dark-*
+ * 类名自动成立，不需要逐个页面改。
+ *
+ * 切换方式：document.documentElement.dataset.theme = 'light' | 'dark'
+ * 默认深色（沿用项目原样）。见 components/ThemeToggle.tsx。
+ */
+:root,
+:root[data-theme='dark'] {
+  --c-dark-50: #f7f7f8;
+  --c-dark-100: #efeff1;
+  --c-dark-200: #e3e3e5;
+  --c-dark-300: #c9c9cd;
+  --c-dark-400: #a5a5ab;
+  --c-dark-500: #7c7c85;
+  --c-dark-600: #5c5c66;
+  --c-dark-700: #46464f;
+  --c-dark-800: #32323a;
+  --c-dark-900: #1e1e26;
+  --c-dark-950: #0d0d10;
+
   --bg-primary: #0d0d10;
   --bg-secondary: #1e1e26;
   --bg-tertiary: #32323a;
@@ -11,6 +34,39 @@
   --accent: #0ea5e9;
   --accent-glow: rgba(14, 165, 233, 0.3);
   --border: #32323a;
+
+  color-scheme: dark;
+}
+
+/**
+ * 浅色模式：整条色阶反转。
+ *
+ * 不是简单调亮 —— 深色模式下 950 是背景、50 是文字；浅色模式下必须让
+ * 950 变成最浅的灰白、50 变成最深的墨黑，否则「深底浅字」会变成「深底深字」。
+ */
+:root[data-theme='light'] {
+  --c-dark-50: #111318;
+  --c-dark-100: #1c1f26;
+  --c-dark-200: #2b2f38;
+  --c-dark-300: #414752;
+  --c-dark-400: #5c6470;
+  --c-dark-500: #7b838f;
+  --c-dark-600: #9aa1ab;
+  --c-dark-700: #c7ccd3;
+  --c-dark-800: #e3e6ea;
+  --c-dark-900: #f2f4f7;
+  --c-dark-950: #ffffff;
+
+  --bg-primary: #ffffff;
+  --bg-secondary: #f2f4f7;
+  --bg-tertiary: #e3e6ea;
+  --text-primary: #111318;
+  --text-secondary: #5c6470;
+  --accent: #0284c7;
+  --accent-glow: rgba(2, 132, 199, 0.18);
+  --border: #d8dce2;
+
+  color-scheme: light;
 }
 
 * {

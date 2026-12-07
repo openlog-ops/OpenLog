@@ -5,6 +5,7 @@ import { apiFetch } from '../api/client';
 import { summarizeDisks } from '../utils/diskUsage';
 import { useState } from 'react';
 import { usePolling } from '../utils/usePolling';
+import ThemeToggle from './ThemeToggle';
 import NotificationCenter from './NotificationCenter';
 import {
   useMonitorSnapshot,
@@ -204,6 +205,9 @@ export default function GlobalStatusBar({ demo = false }: { demo?: boolean }) {
 
       {/* 分隔线 */}
       <div className="w-px h-8 bg-dark-700" />
+
+      {/* 主题切换 - 最右侧（全站偏好，不属于任何业务） */}
+      <ThemeToggle />
 
       {/* 设备选择器 - 右侧 */}
       <div className="relative">
