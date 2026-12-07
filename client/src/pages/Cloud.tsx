@@ -1019,7 +1019,8 @@ export default function CloudPage() {
                   <th className="text-right py-2 pr-3 font-normal">空闲</th>
                   <th className="text-right py-2 pr-3 font-normal">CPU</th>
                   <th className="text-right py-2 pr-3 font-normal">内存</th>
-                  <th className="text-right py-2 font-normal">任务</th>
+                  <th className="text-right py-2 pr-3 font-normal">任务</th>
+                  <th className="text-right py-2 font-normal">调度管控</th>
                 </tr>
               </thead>
               <tbody>
@@ -1045,7 +1046,27 @@ export default function CloudPage() {
                       <td className="py-2 pr-3 text-right font-mono text-dark-400">
                         {fmtGiB(n.memUsedGiB)}/{fmtGiB(n.memTotalGiB)}
                       </td>
-                      <td className="py-2 text-right text-dark-400">{n.tasks ?? '—'}</td>
+                      <td className="py-2 pr-3 text-right text-dark-400">{n.tasks ?? '—'}</td>
+                      <td className="py-2 text-right whitespace-nowrap">
+                        <button
+                          disabled={nodeBusy === `${n.node}:Cordon`}
+                          onClick={() => void doNodeOp(n.node, 'Cordon')}
+                          title="不再派新任务到该节点（已在跑的继续）"
+                          className="text-[10px] px-1.5 py-0.5 rounded border border-dark-700 text-dark-400 hover:text-amber-300 disabled:opacity-40 mr-1"
+                        >停调度</button>
+                        <button
+                          disabled={nodeBusy === `${n.node}:Uncordon`}
+                          onClick={() => void doNodeOp(n.node, 'Uncordon')}
+                          title="重新允许任务调度到该节点"
+                          className="text-[10px] px-1.5 py-0.5 rounded border border-dark-700 text-dark-400 hover:text-emerald-300 disabled:opacity-40 mr-1"
+                        >恢复</button>
+                        <button
+                          disabled={nodeBusy === `${n.node}:Drain`}
+                          onClick={() => void doNodeOp(n.node, 'Drain')}
+                          title="驱逐该节点上的 Pod（会中断正在跑的任务，需手输节点名确认）"
+                          className="text-[10px] px-1.5 py-0.5 rounded border border-dark-700 text-dark-400 hover:text-red-300 disabled:opacity-40"
+                        >清空</button>
+                      </td>
                     </tr>
                   );
                 })}
