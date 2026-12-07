@@ -23,6 +23,7 @@ import { demoPaiState, demoLiveSnapshot } from '../demo/fixtures-pai.js';
 import { getLiveSnapshot, credentialsFromEnv, describeCredentials } from '../pai/live.js';
 import { getAttribution } from '../pai/attribution-live.js';
 import { operateNode, NODE_OPERATIONS, explainNodeOpError } from '../pai/node-ops.js';
+import { buildSchedulePlans, expandPlanSteps, PLAN_RISK } from '../pai/orchestrator.js';
 import { DEFAULT_POLICY, normalizePolicy, classifyWaste } from '../pai/policy.js';
 import { buildDailyDigest, consoleUrlFor } from '../pai/digest.js';
 import {
@@ -825,6 +826,169 @@ export default function createCloudRouter({ ensureSettings, saveSettings }) {
       count: points.length,
       latest: points.length ? points[points.length - 1] : null,
       points,
+    });
+  });
+
+  // ══════════════════════════════════════════════════════════════
+  // 智能调度方案
+  //
+  // 思路：OpenLog 不替代 PAI 的调度器（它是黑盒），而是调整它的**调度边界** ——
+  // 用 StopInstance 释放闲置实例，或用 Cordon+Drain 清空一台节点，
+  // 让 PAI 自己把队列任务排上去。
+  //
+  // 生成 → 干跑 → 确认 → 分步执行（任一步失败即停，不"改一半"）
+  // ══════════════════════════════════════════════════════════════
+
+  router.get('/api/cloud/aliyun/schedule/risk-levels', (req, res) => {
+    res.json({ risks: PLAN_RISK });
+  });
+
+  /** 生成方案：采集现状 → 纯函数求解 → 返回多个候选 */
+  router.post('/api/cloud/aliyun/schedule/plan', async (req, res) => {
+    if (isDemoMode()) {
+      const state = demoPaiState();
+      const liveSnap = demoLiveSnapshot();
+      // 演示：用 fixtures 拼一份「有队列、有碎片」的场景
+      const nodes = (state.nodes || []).map((n) => ({
+        node: n.node,
+        freeCards: Math.max(0, (n.gpuAvailable ?? n.gpuTotal ?? 0) - (n.gpuUsed ?? 0)),
+        freeCpu: Math.max(0, (n.cpuTotal ?? 0) - (n.cpuUsed ?? 0)),
+        freeMemGiB: Math.max(0, (n.memTotalGiB ?? 0) - (n.memUsedGiB ?? 0)),
+        totalCards: n.gpuTotal ?? 0,
+      }));
+      const workloads = (state.instances || []).map((i) => ({
+        workloadId: i.instanceId, workloadName: i.name, userName: i.userName || '演示用户',
+        workloadType: String(i.type || '').toLowerCase(), cards: i.cards,
+        idleMinutes: i.idleMinutes || 0, node: i.node || '',
+      }));
+      const queue = [
+        { taskId: 'dlc-demo-8gpu', needCards: 8, needCpu: 80, needMemGiB: 800 },
+        { taskId: 'dlc-demo-16gpu', needCards: 16, needCpu: 100, needMemGiB: 1000 },
+      ];
+      const r = buildSchedulePlans({ nodes, workloads, queue });
+      return res.json(demoJson({ ok: true, quote: liveSnap.quotaId, ...r }));
+    }
+
+    const quotaId = String(process.env.OPENLOG_PAI_QUOTA || req.query.quotaId || '');
+    const regionId = String(process.env.OPENLOG_PAI_REGION || req.query.regionId || 'cn-wulanchabu');
+    const cred = credentialsFromEnv();
+    if (!cred) return res.status(409).json({ error: '没有可用的云凭证', code: 'NO_CREDENTIALS' });
+
+    // 采集：节点 + 工作负载 + 归因（拿闲置时长）
+    const [attr, wlRes, nodeRes] = await Promise.all([
+      getAttribution({ quotaId, regionId, windowMinutes: 60 }),
+      import('../pai/quota.js').then((m) => m.listQuotaWorkloads({ credentials: cred, regionId, quotaId, pageSize: 100 })),
+      import('../pai/quota.js').then((m) => m.listNodes({ credentials: cred, regionId, quotaId })),
+    ]);
+    if (!attr.ok) return res.status(502).json({ error: `归因失败：${attr.error}`, code: attr.code });
+
+    // 工作负载 → 节点映射（归因里有 workloadId → nodes）
+    const nodeOf = new Map();
+    for (const w of attr.byWorkload || []) {
+      if (w.nodes?.length) nodeOf.set(w.workloadId, w.nodes[0]);
+    }
+
+    const nodes = (nodeRes.body?.Nodes || []).map((n) => ({
+      node: n.NodeName || n.NodeId,
+      freeCards: Math.max(0, (n.AllocatableGPU ?? n.GPU ?? 0) - 0),
+      freeCpu: Number(n.AllocatableCPU ?? 0),
+      freeMemGiB: Math.round(Number(String(n.AllocatableMemory ?? '0').replace(/[^\d.]/g, '')) / 1024) || 0,
+      totalCards: Number(n.GPU ?? n.AllocatableGPU ?? 0),
+    }));
+
+    // 用归因结果算「实际空闲」（节点总卡 - 该节点已分配）
+    const allocByNode = new Map();
+    for (const w of wlRes.workloads || []) {
+      const node = nodeOf.get(w.id);
+      if (node) allocByNode.set(node, (allocByNode.get(node) || 0) + (w.gpuCards || 0));
+    }
+    for (const n of nodes) {
+      const alloc = allocByNode.get(n.node) || 0;
+      n.freeCards = Math.max(0, n.totalCards - alloc);
+    }
+
+    const workloads = (attr.byWorkload || []).map((w) => ({
+      workloadId: w.workloadId,
+      workloadName: w.workloadName,
+      userName: w.userName,
+      workloadType: w.workloadType,
+      cards: w.sampledCards || 0,
+      idleMinutes: w.avgUtilization <= 0 ? 1440 : 0,
+      node: nodeOf.get(w.workloadId) || '',
+    }));
+
+    // 队列：当前 AK 读不到 DLC 队列（403），这里留空并说明
+    const queue = [];
+
+    const r = buildSchedulePlans({ nodes, workloads, queue });
+    res.json({
+      ok: true,
+      quotaId, regionId, ...r,
+      warnings: queue.length === 0
+        ? ['当前凭证读不到 DLC 队列（paidlc:ListJobs 403），方案里没有"能解锁哪个任务"的信息']
+        : [],
+    });
+  });
+
+  /** 执行方案：干跑返回步骤；真执行按步走，任一步失败即停 */
+  router.post('/api/cloud/aliyun/schedule/execute', async (req, res) => {
+    if (isDemoMode()) return res.status(409).json(DEMO_DISABLED);
+
+    const { credentials, error, code } = dswCredentials(String(req.query.account || ''));
+    if (error) return res.status(409).json({ error, code });
+
+    const plan = req.body?.plan;
+    const dryRun = req.query.dryRun === '1' || req.body?.dryRun === true;
+    if (!plan || !Array.isArray(plan.steps) || plan.steps.length === 0) {
+      return res.status(400).json({ error: '缺少 plan.steps', code: 'INVALID_PLAN' });
+    }
+
+    const steps = expandPlanSteps(plan);
+    if (dryRun) {
+      return res.json({ ok: true, dryRun: true, plan: { id: plan.id, title: plan.title, risk: plan.risk }, steps });
+    }
+
+    const regionId = String(req.query.regionId || process.env.OPENLOG_PAI_REGION || 'cn-wulanchabu');
+    const workspaceId = resolveWorkspace(req);
+    const results = [];
+
+    for (const step of steps) {
+      let r;
+      if (step.action === 'stopInstance') {
+        r = await stopInstance(false, { credentials, regionId, workspaceId, instanceId: step.target });
+      } else if (step.action === 'startInstance') {
+        r = await startInstance(false, { credentials, regionId, workspaceId, instanceId: step.target });
+      } else if (step.action === 'cordon' || step.action === 'drain') {
+        r = await operateNode(false, {
+          nodeId: step.target,
+          operation: step.action === 'cordon' ? 'Cordon' : 'Drain',
+          resourceGroupId: String(req.body?.resourceGroupId || ''),
+          credentials, regionId,
+          drainParameters: step.action === 'drain' ? { force: true } : undefined,
+        });
+      } else {
+        r = { ok: false, code: 'UNKNOWN_ACTION', error: `未知步骤动作：${step.action}` };
+      }
+
+      results.push({
+        step: step.index, action: step.action, target: step.target,
+        ok: r.ok, status: r.status, code: r.code, error: r.error,
+        permission: r.ok ? undefined : explainPermission(r.error),
+      });
+
+      // 任何一步失败就停 —— 不继续往下改，避免"半完成"状态
+      if (!r.ok) break;
+    }
+
+    const okCount = results.filter((x) => x.ok).length;
+    res.json({
+      ok: okCount === steps.length,
+      planId: plan.id,
+      total: steps.length,
+      succeeded: okCount,
+      failed: steps.length - okCount,
+      results,
+      stoppedAt: okCount < steps.length ? results[results.length - 1] : null,
     });
   });
 

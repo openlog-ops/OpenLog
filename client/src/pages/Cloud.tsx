@@ -105,6 +105,22 @@ interface PaiPolicy {
   minIdleCards: number; onlyDsw: boolean;
 }
 interface DigestResult { ok: boolean; title?: string; markdown?: string; level?: string; hasIssue?: boolean; error?: string }
+interface PlanStep { action: string; target: string; desc: string }
+interface SchedulePlan {
+  id: string; kind: string; title: string; risk: 'low' | 'medium' | 'high';
+  steps: PlanStep[]; freedCards: number; affectedUser?: string;
+  affectedWorkloads?: Array<{ workloadId: string; name: string; cards: number }>;
+  unblocks?: Array<{ taskId: string; needCards: number }>;
+  reasons: string[]; rollback: string;
+}
+interface ScheduleResult {
+  ok: boolean;
+  plans?: SchedulePlan[];
+  recommended?: string | null;
+  summary?: { nodeCount: number; freeCardsNow: number; idleWorkloads: number; idleCards: number; queueLength: number; blockedByFragmentation: number };
+  warnings?: string[];
+  error?: string;
+}
 interface ReserveResult {
   ok: boolean;
   node?: string;
@@ -157,6 +173,9 @@ export default function CloudPage() {
   const [batching, setBatching] = useState(false);
   const [nodeMsg, setNodeMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [nodeBusy, setNodeBusy] = useState('');
+  const [schedule, setSchedule] = useState<ScheduleResult | null>(null);
+  const [scheduleLoading, setScheduleLoading] = useState(false);
+  const [execMsg, setExecMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [actionMsg, setActionMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   /**
@@ -321,6 +340,49 @@ export default function CloudPage() {
       setNodeMsg({ ok: false, text: err instanceof Error ? err.message : String(err) });
     } finally {
       setNodeBusy('');
+    }
+  };
+
+  /** 智能调度：生成方案（不执行任何动作） */
+  const genSchedule = async () => {
+    setScheduleLoading(true);
+    setSchedule(null);
+    setExecMsg(null);
+    try {
+      const r = await apiFetch<ScheduleResult>('/api/cloud/aliyun/schedule/plan', { method: 'POST', body: JSON.stringify({}) });
+      setSchedule(r);
+    } catch (err) {
+      setSchedule({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setScheduleLoading(false);
+    }
+  };
+
+  /** 执行方案：先干跑确认，再执行；任一步失败就停 */
+  const execPlan = async (plan: SchedulePlan, dryRun: boolean) => {
+    setExecMsg(null);
+    try {
+      const r = await apiFetch<{
+        ok: boolean; dryRun?: boolean; steps?: PlanStep[];
+        succeeded?: number; total?: number; stoppedAt?: { action: string; target: string; error?: string; permission?: { hint: string } | null } | null;
+        error?: string;
+      }>(`/api/cloud/aliyun/schedule/execute${dryRun ? '?dryRun=1' : ''}`, {
+        method: 'POST',
+        body: JSON.stringify({ plan, resourceGroupId: rgId }),
+      });
+      if (r.dryRun) {
+        setExecMsg({ ok: true, text: `将执行 ${r.steps?.length ?? 0} 步：${(r.steps || []).map((x) => x.action).join(' → ')}` });
+      } else if (r.ok) {
+        setExecMsg({ ok: true, text: `已执行 ${r.succeeded}/${r.total} 步` });
+        void loadLive(false, true);
+      } else {
+        setExecMsg({
+          ok: false,
+          text: `在「${r.stoppedAt?.action} ${r.stoppedAt?.target}」停下：${r.stoppedAt?.permission?.hint || r.stoppedAt?.error || r.error || '失败'}`,
+        });
+      }
+    } catch (err) {
+      setExecMsg({ ok: false, text: err instanceof Error ? err.message : String(err) });
     }
   };
 
@@ -579,6 +641,98 @@ export default function CloudPage() {
           )}
         </section>
       )}
+
+      {/* 智能调度 */}
+      <section className="glass rounded-xl p-5">
+        <div className="flex items-center justify-between mb-3">
+          <div className="flex items-center gap-2">
+            <h2 className="text-sm font-semibold text-dark-200">智能调度</h2>
+            <span className="text-[11px] text-dark-600">
+              不替代 PAI 调度器，只调整它的调度边界（释放闲置 / 停调度 / 清空节点）
+            </span>
+          </div>
+          <button
+            onClick={() => void genSchedule()}
+            disabled={scheduleLoading}
+            className="px-3 py-1.5 rounded-lg bg-amber-500/20 border border-amber-500/40 text-xs text-amber-300 hover:bg-amber-500/30 disabled:opacity-50"
+          >
+            {scheduleLoading ? '计算中…' : '生成调度方案'}
+          </button>
+        </div>
+
+        {schedule?.summary && (
+          <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-dark-500 mb-3">
+            <span>空闲 {schedule.summary.freeCardsNow} 卡</span>
+            <span>闲置实例 {schedule.summary.idleWorkloads} 个（{schedule.summary.idleCards} 卡）</span>
+            <span>队列 {schedule.summary.queueLength} 个</span>
+            <span className={schedule.summary.blockedByFragmentation > 0 ? 'text-amber-300' : ''}>
+              碎片化阻塞 {schedule.summary.blockedByFragmentation} 个
+            </span>
+          </div>
+        )}
+
+        {schedule?.warnings?.map((w, i) => (
+          <p key={i} className="text-[11px] text-amber-300/80 mb-1">{w}</p>
+        ))}
+
+        {schedule && !schedule.ok && <p className="text-[11px] text-red-300">{schedule.error}</p>}
+
+        {execMsg && (
+          <div className={`mb-2 rounded-lg border px-3 py-2 text-[11px] ${
+            execMsg.ok ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+              : 'border-amber-500/30 bg-amber-500/10 text-amber-300'
+          }`}>{execMsg.text}</div>
+        )}
+
+        {schedule?.plans && schedule.plans.length > 0 && (
+          <div className="space-y-2 max-h-[420px] overflow-y-auto">
+            {schedule.plans.map((p) => {
+              const isRec = p.id === schedule.recommended;
+              const riskCls = p.risk === 'low' ? 'border-emerald-500/40 bg-emerald-500/5'
+                : p.risk === 'high' ? 'border-red-500/40 bg-red-500/5'
+                  : 'border-amber-500/40 bg-amber-500/5';
+              const riskIcon = p.risk === 'low' ? '🟢' : p.risk === 'high' ? '🔴' : '🟡';
+              return (
+                <div key={p.id} className={`rounded-lg border px-3 py-2 ${riskCls} ${isRec ? 'ring-1 ring-amber-400/40' : ''}`}>
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-xs text-dark-200">
+                        {riskIcon} {p.title}
+                        {isRec && <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300">推荐</span>}
+                      </p>
+                      <p className="text-[10px] text-dark-500 mt-0.5">
+                        腾 {p.freedCards} 卡
+                        {p.unblocks && p.unblocks.length > 0 && ` · 可解锁 ${p.unblocks.length} 个排队任务`}
+                        {p.affectedWorkloads && ` · 影响 ${p.affectedWorkloads.length} 个任务`}
+                        {' · '}回滚：{p.rollback}
+                      </p>
+                    </div>
+                    <div className="flex gap-1.5 flex-shrink-0">
+                      <button
+                        onClick={() => void execPlan(p, true)}
+                        className="text-[10px] px-2 py-0.5 rounded border border-dark-700 text-dark-400 hover:text-dark-200"
+                      >干跑</button>
+                      <button
+                        onClick={() => void execPlan(p, false)}
+                        className={`text-[10px] px-2 py-0.5 rounded border ${
+                          p.risk === 'high'
+                            ? 'border-red-500/40 text-red-300 hover:bg-red-500/20'
+                            : 'border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/20'
+                        }`}
+                      >执行</button>
+                    </div>
+                  </div>
+                  <ul className="mt-1 space-y-0.5">
+                    {p.reasons.map((r, i) => (
+                      <li key={i} className="text-[10px] text-dark-500">· {r}</li>
+                    ))}
+                  </ul>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
 
       {/* 管控策略 + 日报 */}
       <section className="glass rounded-xl p-5">
