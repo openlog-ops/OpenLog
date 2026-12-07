@@ -70,7 +70,7 @@ export default function ToolCallCard({ tc, defaultOpen = false, openOverride, on
         <button
           type="button"
           onClick={() => detail && setOpenSafe(!open)}
-          className={`flex-1 min-w-0 flex items-center gap-2 px-2.5 py-1.5 text-left ${detail ? 'cursor-pointer hover:bg-white/5' : 'cursor-default'}`}
+          className={`flex-1 min-w-0 flex items-center gap-2 px-2.5 py-1.5 text-left ${detail ? 'cursor-pointer hover:bg-dark-800/60' : 'cursor-default'}`}
         >
           <StatusIcon className={`w-3.5 h-3.5 flex-shrink-0 ${style.icon} ${status === 'running' ? 'animate-spin' : ''}`} />
           <span className="font-medium text-dark-200 flex-shrink-0">{toolLabel(tc.tool)}</span>
@@ -99,7 +99,7 @@ export default function ToolCallCard({ tc, defaultOpen = false, openOverride, on
             type="button"
             onClick={copyOutput}
             title="复制输出"
-            className="mr-1.5 p-1 rounded text-dark-500 hover:text-accent-400 hover:bg-white/5 transition-colors flex-shrink-0"
+            className="mr-1.5 p-1 rounded text-dark-500 hover:text-accent-400 hover:bg-dark-800/60 transition-colors flex-shrink-0"
           >
             {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
           </button>

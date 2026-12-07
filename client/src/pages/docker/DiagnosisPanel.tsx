@@ -35,7 +35,7 @@ function DiagnosisPanel({ containerName, loading, text, copied, onCopy, onClose 
   }, [text]);
 
   return (
-    <div className="border-t border-accent-500/30 bg-[#0d1117]">
+    <div className="border-t border-accent-500/30 bg-dark-950">
       {/* 标题栏 */}
       <div className="px-4 py-2 border-b border-accent-500/20 flex items-center gap-2 bg-accent-500/5">
         <Stethoscope className="w-3.5 h-3.5 text-accent-400" />

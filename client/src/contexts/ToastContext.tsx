@@ -266,7 +266,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                     t.action!.onClick();
                     dropToast(t.id);
                   }}
-                  className="ml-1 mt-0.5 px-2.5 py-1 text-xs rounded-lg border border-current/30 hover:bg-white/10 transition-colors font-medium whitespace-nowrap flex-shrink-0"
+                  className="ml-1 mt-0.5 px-2.5 py-1 text-xs rounded-lg border border-current/30 hover:bg-dark-700 transition-colors font-medium whitespace-nowrap flex-shrink-0"
                 >
                   {t.action.label}
                 </button>
@@ -274,7 +274,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
               {/* 手动关掉 = 已看过，不再进通知列表 */}
               <button
                 onClick={() => dropToast(t.id)}
-                className="ml-1 mt-0.5 p-0.5 rounded hover:bg-white/10 transition-colors flex-shrink-0 opacity-60 group-hover:opacity-100"
+                className="ml-1 mt-0.5 p-0.5 rounded hover:bg-dark-700 transition-colors flex-shrink-0 opacity-60 group-hover:opacity-100"
               >
                 <X className="w-3.5 h-3.5" />
               </button>

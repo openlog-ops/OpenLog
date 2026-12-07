@@ -132,18 +132,18 @@ export default function TsdbSection() {
   const names = useMemo(() => (result ? seriesNames(result.result) : []), [result]);
 
   return (
-    <div className="bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 p-4">
+    <div className="bg-dark-900 rounded-lg border border-dark-700 p-4">
       <div className="flex items-center justify-between mb-3">
         <div className="flex items-center gap-2">
           <Search className="w-4 h-4 text-gray-500" />
           <h3 className="font-medium">时序库查询</h3>
-          <span className="text-xs text-gray-400">PromQL</span>
+          <span className="text-xs text-dark-500">PromQL</span>
         </div>
         <div className="flex items-center gap-1">
           <button
             type="button"
             onClick={() => setView('chart')}
-            className={`p-1.5 rounded ${view === 'chart' ? 'bg-blue-100 text-blue-600 dark:bg-blue-900' : 'text-gray-400'}`}
+            className={`p-1.5 rounded ${view === 'chart' ? 'bg-accent-500/20 text-accent-300' : 'text-dark-500'}`}
             title="图表"
           >
             <LineIcon className="w-4 h-4" />
@@ -151,7 +151,7 @@ export default function TsdbSection() {
           <button
             type="button"
             onClick={() => setView('table')}
-            className={`p-1.5 rounded ${view === 'table' ? 'bg-blue-100 text-blue-600 dark:bg-blue-900' : 'text-gray-400'}`}
+            className={`p-1.5 rounded ${view === 'table' ? 'bg-accent-500/20 text-accent-300' : 'text-dark-500'}`}
             title="表格"
           >
             <Table2 className="w-4 h-4" />
@@ -167,12 +167,12 @@ export default function TsdbSection() {
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter') run(); }}
           placeholder='例如 openlog_memory_usage_percent'
-          className="flex-1 px-3 py-1.5 text-sm font-mono border border-gray-300 dark:border-gray-600 rounded bg-transparent"
+          className="flex-1 px-3 py-1.5 text-sm font-mono border border-dark-700 rounded bg-transparent"
         />
         <select
           value={rangeIdx}
           onChange={(e) => setRangeIdx(Number(e.target.value))}
-          className="px-2 py-1.5 text-sm border border-gray-300 dark:border-gray-600 rounded bg-transparent"
+          className="px-2 py-1.5 text-sm border border-dark-700 rounded bg-transparent"
         >
           {RANGES.map((r, i) => <option key={r.label} value={i}>{r.label}</option>)}
         </select>
@@ -201,7 +201,7 @@ export default function TsdbSection() {
               setRangeIdx(next);
               run(p.query, RANGES[next]);
             }}
-            className="px-2 py-0.5 text-xs rounded border border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700"
+            className="px-2 py-0.5 text-xs rounded border border-dark-700 text-dark-300 hover:bg-dark-800"
           >
             {p.label}
           </button>
@@ -210,7 +210,7 @@ export default function TsdbSection() {
 
       {/* 错误：原样显示，别包装 */}
       {error && (
-        <div className="flex items-start gap-2 p-2 mb-3 text-sm rounded bg-red-50 dark:bg-red-900/20 text-red-700 dark:text-red-300">
+        <div className="flex items-start gap-2 p-2 mb-3 text-sm rounded bg-red-500/10 text-red-300">
           <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
           <pre className="whitespace-pre-wrap font-mono text-xs">{error}</pre>
         </div>
@@ -248,7 +248,7 @@ export default function TsdbSection() {
           ) : (
             <div className="max-h-64 overflow-auto">
               <table className="w-full text-xs">
-                <thead className="sticky top-0 bg-white dark:bg-gray-800">
+                <thead className="sticky top-0 bg-dark-900">
                   <tr className="text-left text-gray-500">
                     <th className="py-1 pr-2">时间</th>
                     {names.map((n) => <th key={n} className="py-1 pr-2 text-right">{n}</th>)}
@@ -256,7 +256,7 @@ export default function TsdbSection() {
                 </thead>
                 <tbody>
                   {rows.slice(-200).map((row) => (
-                    <tr key={row.ts as number} className="border-t border-gray-100 dark:border-gray-700">
+                    <tr key={row.ts as number} className="border-t border-dark-700">
                       <td className="py-0.5 pr-2 text-gray-500">{row.time as string}</td>
                       {names.map((n) => (
                         <td key={n} className="py-0.5 pr-2 text-right font-mono">
@@ -269,7 +269,7 @@ export default function TsdbSection() {
               </table>
             </div>
           )}
-          <p className="mt-2 text-xs text-gray-400">
+          <p className="mt-2 text-xs text-dark-500">
             {rows.length} 个时间点 · {names.length} 条序列
           </p>
         </>

@@ -173,7 +173,7 @@ body {
 .markdown-body {
   font-size: 13px;
   line-height: 1.7;
-  color: #d4d4d8;
+  color: var(--c-dark-200);
   word-break: break-word;
 }
 .markdown-body > :first-child { margin-top: 0; }

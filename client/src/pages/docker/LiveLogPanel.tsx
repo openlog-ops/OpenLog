@@ -70,7 +70,7 @@ function LiveLogPanel({ containerName, lines, paused, connecting, onPause, onRes
   };
 
   return (
-    <div className="border-t border-dark-800 bg-[#0d1117] w-full max-w-full min-w-0 overflow-hidden">
+    <div className="border-t border-dark-800 bg-dark-950 w-full max-w-full min-w-0 overflow-hidden">
       {/* 标题栏 */}
       <div className="px-4 py-2 border-b border-dark-800 flex flex-wrap items-center gap-2 min-w-0 max-w-full overflow-hidden bg-dark-900/50">
         <StopCircle className="w-3.5 h-3.5 text-green-400" />
