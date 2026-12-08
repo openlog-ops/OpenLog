@@ -122,6 +122,14 @@ interface ScheduleResult {
   warnings?: string[];
   error?: string;
 }
+interface CullerItem {
+  instanceId: string; name: string; gpuCards: number; userName: string;
+  status?: string; configured: boolean; readError?: string;
+}
+interface CullerStatus {
+  ok: boolean; total: number; configured: number; unconfigured: number;
+  unconfiguredCards: number; items: CullerItem[];
+}
 interface ReserveResult {
   ok: boolean;
   node?: string;
@@ -177,6 +185,10 @@ export default function CloudPage() {
   const [schedule, setSchedule] = useState<ScheduleResult | null>(null);
   const [scheduleLoading, setScheduleLoading] = useState(false);
   const [execMsg, setExecMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [cullerStatus, setCullerStatus] = useState<CullerStatus | null>(null);
+  const [cullerPolicy, setCullerPolicy] = useState({ cpu: 20, gpu: 10, minutes: 120 });
+  const [cullerMsg, setCullerMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [cullerBusy, setCullerBusy] = useState(false);
   const [actionMsg, setActionMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   /**
@@ -384,6 +396,54 @@ export default function CloudPage() {
       }
     } catch (err) {
       setExecMsg({ ok: false, text: err instanceof Error ? err.message : String(err) });
+    }
+  };
+
+  /** 盘查闲置自动停止的覆盖情况 */
+  const loadCullerStatus = async () => {
+    setCullerBusy(true);
+    try {
+      const r = await apiFetch<CullerStatus>('/api/cloud/aliyun/culler-status');
+      setCullerStatus(r);
+    } catch (err) {
+      setCullerMsg({ ok: false, text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setCullerBusy(false);
+    }
+  };
+
+  /** 批量配置：干跑只列清单，执行才真下发 */
+  const runBatchCuller = async (dryRun: boolean) => {
+    setCullerBusy(true);
+    setCullerMsg(null);
+    try {
+      const r = await apiFetch<{
+        ok: boolean; dryRun?: boolean; total: number; succeeded: number; failed: number;
+        message?: string;
+        results: Array<{ instanceId: string; ok: boolean; permission?: { hint: string } | null; error?: string }>;
+      }>(`/api/cloud/aliyun/batch-culler${dryRun ? '?dryRun=1' : ''}`, {
+        method: 'POST',
+        body: JSON.stringify({
+          cpuPercentThreshold: cullerPolicy.cpu,
+          gpuPercentThreshold: cullerPolicy.gpu,
+          maxIdleTimeInMinutes: cullerPolicy.minutes,
+        }),
+      });
+      if (r.message) {
+        setCullerMsg({ ok: true, text: r.message });
+      } else if (dryRun) {
+        setCullerMsg({ ok: true, text: `将给 ${r.total} 个实例配置：CPU<${cullerPolicy.cpu}% 且 GPU<${cullerPolicy.gpu}% 持续 ${cullerPolicy.minutes} 分钟` });
+      } else {
+        const firstFail = r.results.find((x) => !x.ok);
+        setCullerMsg(r.ok
+          ? { ok: true, text: `已配置 ${r.succeeded}/${r.total} 个实例` }
+          : { ok: false, text: `${r.succeeded}/${r.total} 成功；失败：${firstFail?.permission?.hint || firstFail?.error || '见日志'}` });
+        if (r.ok) void loadCullerStatus();
+      }
+    } catch (err) {
+      setCullerMsg({ ok: false, text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setCullerBusy(false);
     }
   };
 
@@ -642,6 +702,86 @@ export default function CloudPage() {
           )}
         </section>
       )}
+
+      {/* 自动治理：闲置自动停止 */}
+      <section className="glass rounded-xl p-5">
+        <div className="flex items-start justify-between mb-3">
+          <div className="min-w-0">
+            <h2 className="text-sm font-semibold text-dark-200">自动治理</h2>
+            <p className="text-[11px] text-dark-600 mt-0.5">
+              给实例配「闲置自动停止」—— 由阿里云侧执行，配错删掉即可，不涉及删实例
+            </p>
+          </div>
+          <button
+            onClick={() => void loadCullerStatus()}
+            disabled={cullerBusy}
+            className="flex-shrink-0 px-3 py-1.5 rounded-lg border border-dark-700 text-xs text-dark-400 hover:text-dark-200 disabled:opacity-50"
+          >
+            {cullerBusy ? '检查中…' : '检查覆盖'}
+          </button>
+        </div>
+
+        {cullerStatus && (
+          <>
+            <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] mb-3">
+              <span className="text-dark-500">
+                {cullerStatus.total} 个 DSW · 已配置 <span className="text-emerald-300">{cullerStatus.configured}</span> ·
+                未配置 <span className={cullerStatus.unconfigured > 0 ? 'text-amber-300 font-semibold' : 'text-dark-500'}>{cullerStatus.unconfigured}</span>
+                {cullerStatus.unconfiguredCards > 0 && (
+                  <span className="text-amber-300"> （{cullerStatus.unconfiguredCards} 卡无保护）</span>
+                )}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-end gap-2 mb-3">
+              {[
+                { k: 'cpu' as const, label: 'CPU%', w: 'w-14' },
+                { k: 'gpu' as const, label: 'GPU%', w: 'w-14' },
+                { k: 'minutes' as const, label: '分钟', w: 'w-16' },
+              ].map((f) => (
+                <label key={f.k} className="flex flex-col gap-0.5">
+                  <span className="text-[10px] text-dark-600">{f.label}</span>
+                  <input
+                    type="number" min={1} value={cullerPolicy[f.k]}
+                    onChange={(e) => setCullerPolicy((p) => ({ ...p, [f.k]: Number(e.target.value) || 1 }))}
+                    className={`${f.w} px-1.5 py-1 rounded bg-dark-800 border border-dark-700 text-[11px] text-dark-200 outline-none focus:border-sky-500/60`}
+                  />
+                </label>
+              ))}
+              <button
+                onClick={() => void runBatchCuller(true)}
+                disabled={cullerBusy}
+                className="px-3 py-1 rounded border border-dark-700 text-[11px] text-dark-400 hover:text-dark-200 disabled:opacity-50"
+              >干跑</button>
+              <button
+                onClick={() => void runBatchCuller(false)}
+                disabled={cullerBusy || cullerStatus.unconfigured === 0}
+                className="px-3 py-1 rounded border border-emerald-500/40 bg-emerald-500/10 text-[11px] text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-40"
+              >给未配置的 {cullerStatus.unconfigured} 个配置</button>
+            </div>
+          </>
+        )}
+
+        {cullerMsg && (
+          <div className={`mb-2 rounded-lg border px-3 py-2 text-[11px] ${
+            cullerMsg.ok ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+              : 'border-amber-500/30 bg-amber-500/10 text-amber-300'
+          }`}>{cullerMsg.text}</div>
+        )}
+
+        {cullerStatus && cullerStatus.unconfigured > 0 && (
+          <div className="space-y-1 max-h-48 overflow-y-auto">
+            {cullerStatus.items.filter((i) => !i.configured).map((i) => (
+              <div key={i.instanceId} className="flex items-center justify-between text-[10px] text-dark-500 border-b border-dark-800/50 last:border-0 py-1">
+                <span className="truncate max-w-[240px]" title={i.instanceId}>⚠️ {i.name || i.instanceId}</span>
+                <span className="flex-shrink-0 font-mono">
+                  {i.gpuCards} 卡 · {i.userName || '—'}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
 
       {/* 智能调度 */}
       <section className="glass rounded-xl p-5">

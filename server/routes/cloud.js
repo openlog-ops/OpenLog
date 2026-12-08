@@ -992,6 +992,146 @@ export default function createCloudRouter({ ensureSettings, saveSettings }) {
     });
   });
 
+  // ══════════════════════════════════════════════════════════════
+  // 闲置自动停止的盘点与批量配置
+  //
+  // 现状：日报能告诉你哪几张卡在空转，但**没有一个实例配了自动停止** ——
+  // 于是每天都要人工看、人工停。这里把它变成一次配置、长期生效。
+  //
+  // 为什么用阿里云的 culler 而不是自己写个定时任务去停：
+  //   · culler 由阿里云执行，我们不需要常驻进程、不怕服务挂掉
+  //   · 判定基于云监控的实际利用率，不受我们的采样窗口影响
+  //   · 配错的成本只是"多停了"，删掉即可；自己写定时任务则是"可能误停"
+  // ══════════════════════════════════════════════════════════════
+
+  /** 盘点所有 DSW 的闲置策略状态 */
+  router.get('/api/cloud/aliyun/culler-status', async (req, res) => {
+    if (isDemoMode()) {
+      return res.json(demoJson({
+        ok: true, total: 6, configured: 0, unconfigured: 6,
+        items: [
+          { instanceId: 'dsw-a03r7vzg0t0yof6vr4', name: 'AICAD-img2cad-train-1', gpuCards: 0, userName: '奚兆阳', configured: false },
+          { instanceId: 'dsw-q8gsoyhqvaceqjlgsc', name: 'draft2cad_jzy', gpuCards: 2, userName: 'SSO', configured: false },
+        ],
+      }));
+    }
+
+    const { credentials, error, code } = dswCredentials(String(req.query.account || ''));
+    if (error) return res.status(409).json({ error, code });
+
+    const regionId = String(process.env.OPENLOG_PAI_REGION || req.query.regionId || 'cn-wulanchabu');
+    const quotaId = String(process.env.OPENLOG_PAI_QUOTA || req.query.quotaId || '');
+    const workspaceId = resolveWorkspace(req);
+
+    const wl = await import('../pai/quota.js').then((m) => m.listQuotaWorkloads({
+      credentials, regionId, quotaId, pageSize: 100,
+    }));
+    const dsws = (wl.workloads || []).filter((w) => String(w.type || '').toLowerCase() === 'dsw');
+
+    const items = [];
+    for (const w of dsws) {
+      const r = await getInstance({ credentials, regionId, workspaceId, instanceId: w.id });
+      const culler = r.ok ? r.body?.IdleInstanceCuller : null;
+      items.push({
+        instanceId: w.id,
+        name: r.ok ? (r.body?.InstanceName || w.name) : (w.name || w.id),
+        gpuCards: Number(r.ok ? (r.body?.RequestedResource?.GPU ?? 0) : (w.gpuCards || 0)) || 0,
+        userName: r.ok ? (r.body?.UserName || w.user || '') : (w.user || ''),
+        status: r.ok ? (r.body?.Status || '') : '',
+        configured: !!(culler && culler.MaxIdleTimeInMinutes > 0),
+        culler: culler || null,
+        /** 读不到配置时的原因（权限缺口），不影响其它实例 */
+        readError: r.ok ? undefined : (r.code || r.error),
+      });
+    }
+
+    const unconfigured = items.filter((i) => !i.configured);
+    res.json({
+      ok: true,
+      total: items.length,
+      configured: items.length - unconfigured.length,
+      unconfigured: unconfigured.length,
+      /** 未配闲置策略占着的卡数 —— 这是最该被治理的规模 */
+      unconfiguredCards: unconfigured.reduce((s, i) => s + i.gpuCards, 0),
+      items,
+    });
+  });
+
+  /**
+   * 批量配置闲置自动停止。
+   *
+   * 默认对**所有未配置**的 DSW 生效；可以传 instanceIds 只处理指定的几个。
+   * 干跑只返回将要配置的清单与请求形态，不落任何改动。
+   */
+  router.post('/api/cloud/aliyun/batch-culler', async (req, res) => {
+    if (isDemoMode()) return res.status(409).json(DEMO_DISABLED);
+
+    const { credentials, error, code } = dswCredentials(String(req.query.account || ''));
+    if (error) return res.status(409).json({ error, code });
+
+    const regionId = String(process.env.OPENLOG_PAI_REGION || req.query.regionId || 'cn-wulanchabu');
+    const workspaceId = resolveWorkspace(req);
+    const dryRun = req.query.dryRun === '1' || req.body?.dryRun === true;
+
+    const cpuPercentThreshold = Number(req.body?.cpuPercentThreshold ?? 20);
+    const gpuPercentThreshold = Number(req.body?.gpuPercentThreshold ?? 10);
+    const maxIdleTimeInMinutes = Number(req.body?.maxIdleTimeInMinutes ?? 120);
+
+    if (!(maxIdleTimeInMinutes > 0)) {
+      return res.status(400).json({ error: 'maxIdleTimeInMinutes 必须大于 0', code: 'INVALID_REQUEST' });
+    }
+
+    const explicit = Array.isArray(req.body?.instanceIds) ? req.body.instanceIds.map(String).filter(Boolean) : null;
+
+    // 确定目标：显式指定优先，否则盘查所有未配置的 DSW
+    let targets = explicit;
+    if (!targets) {
+      const quotaId = String(process.env.OPENLOG_PAI_QUOTA || req.query.quotaId || '');
+      const wl = await import('../pai/quota.js').then((m) => m.listQuotaWorkloads({ credentials, regionId, quotaId, pageSize: 100 }));
+      const dsws = (wl.workloads || []).filter((w) => String(w.type || '').toLowerCase() === 'dsw');
+      targets = [];
+      for (const w of dsws) {
+        const r = await getInstance({ credentials, regionId, workspaceId, instanceId: w.id });
+        const c = r.ok ? r.body?.IdleInstanceCuller : null;
+        if (!(c && c.MaxIdleTimeInMinutes > 0)) targets.push(w.id);
+      }
+    }
+
+    if (targets.length === 0) {
+      return res.json({ ok: true, total: 0, message: '所有 DSW 都已配置闲置自动停止，无需处理', results: [] });
+    }
+
+    const results = [];
+    for (const instanceId of targets) {
+      const r = await createIdleInstanceCuller(dryRun, {
+        credentials, regionId, workspaceId, instanceId,
+        cpuPercentThreshold, gpuPercentThreshold, maxIdleTimeInMinutes,
+      });
+      results.push({
+        instanceId,
+        ok: dryRun ? true : r.ok,
+        dryRun: !!r.dryRun,
+        request: r.request || undefined,
+        status: r.status,
+        code: r.code,
+        error: r.ok ? undefined : r.error,
+        permission: r.ok ? undefined : explainPermission(r.error),
+      });
+      if (!dryRun && !r.ok) break;   // 失败即停，避免把同一类错误重复打十遍
+    }
+
+    const okCount = results.filter((x) => x.ok).length;
+    res.json({
+      ok: okCount === results.length,
+      dryRun,
+      policy: { cpuPercentThreshold, gpuPercentThreshold, maxIdleTimeInMinutes },
+      total: results.length,
+      succeeded: okCount,
+      failed: results.length - okCount,
+      results,
+    });
+  });
+
   // ── 导入控制台文本 ──
   router.post('/api/cloud/aliyun/import', (req, res) => {
     if (isDemoMode()) return res.status(409).json(DEMO_DISABLED);
