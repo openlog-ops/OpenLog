@@ -3,7 +3,7 @@
  *
  * 「没完成、没测指标的容器不要报错」这条规则的回归测试。
  *
- * 真实背景（生产 192.0.2.10 实测）：87 个容器里 42 个的 log driver 是 `none`，
+ * 真实背景（生产环境实测）：87 个容器里 42 个的 log driver 是 `none`，
  * /api/docker/health-check 报了 51 个问题容器、全部 state=exited：
  *   · 41 个的唯一"错误"是 HTTP 501「configured logging driver does not support reading」
  *   · 10 个连错误行都没有
