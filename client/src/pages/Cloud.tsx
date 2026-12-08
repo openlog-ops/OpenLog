@@ -218,7 +218,7 @@ export default function CloudPage() {
    * 用 HTML `hidden` 属性而不是条件渲染卸载：切 tab 不丢各组内部状态
    * （归因结果、已生成的调度方案），切回来还在。
    */
-  const [activeTab, setActiveTab] = useState<'overview' | 'govern' | 'attrib' | 'assets'>('overview');
+  const [activeTab, setActiveTab] = useState<'govern' | 'attrib'>('govern');
   const [actionMsg, setActionMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   /**
@@ -619,26 +619,7 @@ export default function CloudPage() {
         </div>
       )}
 
-      {/* 分区切换 */}
-      <div className="flex items-center gap-1 border-b border-dark-800">
-        {([
-          { key: 'overview' as const, label: '概览', hint: '配额水位 · 实时利用率' },
-          { key: 'govern' as const, label: '治理', hint: '自动治理 · 智能调度 · 管控策略' },
-          { key: 'attrib' as const, label: '归因', hint: '资源预估 · 浪费归因 · 空转汇总' },
-          { key: 'assets' as const, label: '资产', hint: '节点 · 实例 · 预检' },
-        ]).map((t) => (
-          <button
-            key={t.key}
-            onClick={() => setActiveTab(t.key)}
-            title={t.hint}
-            className={`px-4 py-2 text-xs font-medium border-b-2 -mb-px transition-colors ${
-              activeTab === t.key
-                ? 'border-accent-500 text-accent-300'
-                : 'border-transparent text-dark-500 hover:text-dark-300'
-            }`}
-          >{t.label}</button>
-        ))}
-      </div>
+
 
       {/* 没有数据时的引导：live 有数据时不该说「什么都没有」 */}
       {!loading && (!state || !state.available) && !live?.ok && (
@@ -670,7 +651,7 @@ export default function CloudPage() {
       )}
 
       {quotas.length > 0 && (
-        <section hidden={activeTab !== 'overview'} className="glass rounded-xl p-5">
+        <section className="glass rounded-xl p-5">
           <div className="flex items-center justify-between mb-3">
             <h2 className="text-sm font-semibold text-dark-200">配额水位</h2>
             <span className="text-[11px] text-dark-600">共 {totalFreeCards} 张卡空闲</span>
@@ -709,7 +690,7 @@ export default function CloudPage() {
         数据回来才突然出现，用户看到的是布局跳一下 + 内容闪一下。
       */}
       {!live?.ok && liveLoading && (
-        <section hidden={activeTab !== 'overview'} className="glass rounded-xl p-5">
+        <section className="glass rounded-xl p-5">
           <div className="flex items-center justify-between mb-3">
             <div className="flex items-center gap-2">
               <Bar className="h-4 w-24" />
@@ -725,7 +706,7 @@ export default function CloudPage() {
       )}
 
       {live?.ok && (
-        <section hidden={activeTab !== 'overview'} className="glass rounded-xl p-5">
+        <section className="glass rounded-xl p-5">
           <div className="flex items-center justify-between mb-3">
             <div className="flex items-center gap-2">
               <h2 className="text-sm font-semibold text-dark-200">实时利用率</h2>
@@ -801,6 +782,25 @@ export default function CloudPage() {
           )}
         </section>
       )}
+
+      {/* 治理 / 归因 切换（概览与资产常显，不参与切换） */}
+      <div className="flex items-center gap-1 border-b border-dark-800">
+        {([
+          { key: 'govern' as const, label: '治理', hint: '自动治理 · 智能调度 · 管控策略' },
+          { key: 'attrib' as const, label: '归因', hint: '资源预估 · 浪费归因 · 空转汇总' },
+        ]).map((t) => (
+          <button
+            key={t.key}
+            onClick={() => setActiveTab(t.key)}
+            title={t.hint}
+            className={`px-4 py-2 text-xs font-medium border-b-2 -mb-px transition-colors ${
+              activeTab === t.key
+                ? 'border-accent-500 text-accent-300'
+                : 'border-transparent text-dark-500 hover:text-dark-300'
+            }`}
+          >{t.label}</button>
+        ))}
+      </div>
 
       {/* 自动治理：闲置自动停止 */}
       <section hidden={activeTab !== 'govern'} className="glass rounded-xl p-5">
@@ -1465,7 +1465,7 @@ export default function CloudPage() {
 
       {/* ② 节点表：优先用导入的 state（含 CPU/内存明细），没有就用实时采集的节点数据 */}
       {nodes.length === 0 && live?.ok && (live.nodes?.length ?? 0) > 0 && (
-        <section hidden={activeTab !== 'assets'} className="glass rounded-xl p-5">
+        <section className="glass rounded-xl p-5">
           <div className="flex items-center justify-between mb-3">
             <h2 className="text-sm font-semibold text-dark-200">节点（{live.nodes?.length} 台）</h2>
             <span className="text-[11px] text-dark-600">来自云监控 —— 只有卡数与利用率，CPU/内存明细需导入控制台表格</span>
@@ -1603,7 +1603,7 @@ export default function CloudPage() {
 
       {/* ④ 资源预检 */}
       {state?.available && (
-        <section hidden={activeTab !== 'assets'} className="glass rounded-xl p-5">
+        <section className="glass rounded-xl p-5">
           <div className="flex items-center gap-2 mb-3">
             <Send className="w-4 h-4 text-sky-400" />
             <h2 className="text-sm font-semibold text-dark-200">资源预检</h2>
@@ -1656,7 +1656,7 @@ export default function CloudPage() {
 
       {/* ③ 实例表 */}
       {instances.length > 0 && (
-        <section hidden={activeTab !== 'assets'} className="glass rounded-xl p-5">
+        <section className="glass rounded-xl p-5">
           <div className="flex items-center justify-between mb-3">
             <h2 className="text-sm font-semibold text-dark-200">实例（{instances.length} 个）</h2>
             <span className="text-[11px] text-dark-600">
