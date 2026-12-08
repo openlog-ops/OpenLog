@@ -52,6 +52,8 @@ import createDbRouter from './routes/db-info.js';
 import createRemoteRouter from './routes/remote.js';
 import { createStatsScheduler } from './stats-scheduler.js';
 import { createDigestScheduler } from './pai/digest-scheduler.js';
+import { createCullerScheduler } from './pai/culler-scheduler.js';
+import { credentialsFromEnv } from './pai/live.js';
 import { getLiveSnapshot } from './pai/live.js';
 import { getAttribution } from './pai/attribution-live.js';
 import { mapLimit } from './concurrency.js';
@@ -1023,6 +1025,42 @@ let settings = null;
  *
  * 现在：DB 未就绪时返回一份**临时副本**（不赋值给模块变量），等就绪后正常加载。
  */
+/**
+ * 闲置自动停止巡检器（模块级单例，由 startMaintenance 启动）。
+ *
+ * 配置从环境变量读：
+ *   OPENLOG_PAI_CULLER_ENABLED=0        关掉巡检
+ *   OPENLOG_PAI_CULLER_MINUTES=10       巡检间隔
+ *   OPENLOG_PAI_CULLER_CPU=20           CPU 阈值
+ *   OPENLOG_PAI_CULLER_GPU=10           GPU 阈值
+ *   OPENLOG_PAI_CULLER_IDLE_MINUTES=120 持续多久算闲置
+ */
+let paiCullerScheduler = null;
+try {
+  paiCullerScheduler = createCullerScheduler({
+    logger: console,
+    getConfig: () => {
+      const cred = credentialsFromEnv();
+      if (!cred) return null;
+      return {
+        credentials: cred,
+        regionId: process.env.OPENLOG_PAI_REGION || 'cn-wulanchabu',
+        quotaId: process.env.OPENLOG_PAI_QUOTA || '',
+        workspaceId: process.env.OPENLOG_PAI_WORKSPACE || '',
+        policy: {
+          enabled: process.env.OPENLOG_PAI_CULLER_ENABLED !== '0',
+          intervalMinutes: Number(process.env.OPENLOG_PAI_CULLER_MINUTES) || 10,
+          cpuPercentThreshold: Number(process.env.OPENLOG_PAI_CULLER_CPU) || 20,
+          gpuPercentThreshold: Number(process.env.OPENLOG_PAI_CULLER_GPU) || 10,
+          maxIdleTimeInMinutes: Number(process.env.OPENLOG_PAI_CULLER_IDLE_MINUTES) || 120,
+        },
+      };
+    },
+  });
+} catch (err) {
+  console.warn('[Culler] 巡检器初始化失败：', errorMessage(err));
+}
+
 function ensureSettings() {
   if (settings) return settings;
   const saved = loadSettings();
@@ -3842,12 +3880,24 @@ function pruneEphemeralMaps() {
 
 function startMaintenance() {
   if (maintenanceTimer) clearInterval(maintenanceTimer);
+  if (paiCullerScheduler) paiCullerScheduler.stop();
   const configured = Number(process.env.OPENLOG_MAINTENANCE_INTERVAL_MS);
   const interval = Number.isFinite(configured) && configured > 0 ? configured : 60_000;
   // PAI 算力日报：每天北京时间 N 点（默认 9）生成并推送到 webhook。
   // 没配 OPENLOG_PAI_DIGEST_WEBHOOK 时只生成、不推送 —— 也是一个有用的「每日跑通」检查。
   const paiDigestScheduler = createDigestScheduler({ dataDir: process.env.OPENLOG_DATA_DIR || undefined });
   paiDigestScheduler.start();
+
+  /**
+   * 闲置自动停止的自动巡检：新实例自动获得保护，不依赖人点按钮。
+   *
+   * 为什么是巡检而不是事件：PAI 没有 webhook / 事件订阅，唯一能知道「有新实例」
+   * 的方式就是轮询 ListQuotaWorkloads。实例创建是低频事件，10 分钟一轮足够。
+   *
+   * 幂等保证：每轮先读 IdleInstanceCuller，已配置的直接跳过 ——
+   * 所以用户手工调过的阈值不会被覆盖。
+   */
+  if (paiCullerScheduler) paiCullerScheduler.start();
 
   maintenanceTimer = setInterval(() => {
     pruneEphemeralMaps();
