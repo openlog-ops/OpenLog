@@ -24,9 +24,24 @@ interface Gap {
 interface Detail {
   ok: boolean;
   instanceId: string;
+  /**
+   * GetInstance 的真实返回结构（2022-01-01）：
+   *   Status / InstanceName / AcceleratorType（CPU 或卡型号）
+   *   RequestedResource: { CPU:"4", Memory:"24GB", GPU:"0" }  ← 全是字符串
+   *   NodeName / PodName / UserName / GmtCreateTime
+   *   IdleInstanceCuller / InstanceShutdownTimer / LatestSnapshot
+   * 之前按 GpuType/GpuCount/CpuCount 取值，全是 undefined —— 字段名猜错了。
+   */
   instance: {
-    Status?: string; GpuType?: string; GpuCount?: number; CpuCount?: number;
-    Memory?: number; CreateTime?: string; InstanceName?: string;
+    Status?: string;
+    InstanceName?: string;
+    AcceleratorType?: string;
+    RequestedResource?: { CPU?: string; Memory?: string; GPU?: string; SharedMemory?: string };
+    NodeName?: string;
+    PodName?: string;
+    UserName?: string;
+    GmtCreateTime?: string;
+    InstanceUrl?: string;
   } | null;
   idleProtection: {
     CpuPercentThreshold?: number; GpuPercentThreshold?: number;
@@ -54,7 +69,6 @@ interface Props {
   onActionDone?: () => void;
 }
 
-const fmtGiB = (v?: number) => (v == null ? '—' : `${Math.round(v / 1024)} GiB`);
 
 export default function InstanceDrawer({ instanceId, onClose, onActionDone }: Props) {
   const [detail, setDetail] = useState<Detail | null>(null);
@@ -153,10 +167,20 @@ export default function InstanceDrawer({ instanceId, onClose, onActionDone }: Pr
               <h3 className="text-[11px] text-dark-500 mb-1.5">基本信息</h3>
               {detail.instance ? (
                 <div className="rounded-lg border border-dark-700/60 bg-dark-800/40 px-3 py-2 text-[11px] text-dark-300 space-y-1">
+                  <div className="flex justify-between"><span>名称</span><span className="font-mono truncate ml-2">{detail.instance.InstanceName || '—'}</span></div>
                   <div className="flex justify-between"><span>状态</span><span className="font-mono">{detail.instance.Status || '—'}</span></div>
-                  <div className="flex justify-between"><span>规格</span><span className="font-mono">{detail.instance.GpuType || '—'} · {detail.instance.GpuCount ?? '—'} 卡 · {detail.instance.CpuCount ?? '—'} 核</span></div>
-                  <div className="flex justify-between"><span>内存</span><span className="font-mono">{fmtGiB(detail.instance.Memory)}</span></div>
-                  <div className="flex justify-between"><span>创建于</span><span className="font-mono">{(detail.instance.CreateTime || '—').slice(0, 19)}</span></div>
+                  <div className="flex justify-between">
+                    <span>规格</span>
+                    <span className="font-mono">
+                      {detail.instance.AcceleratorType || '—'} ·{' '}
+                      {detail.instance.RequestedResource?.GPU ?? '0'} 卡 ·{' '}
+                      {detail.instance.RequestedResource?.CPU ?? '—'} 核
+                    </span>
+                  </div>
+                  <div className="flex justify-between"><span>内存</span><span className="font-mono">{detail.instance.RequestedResource?.Memory || '—'}</span></div>
+                  <div className="flex justify-between"><span>责任人</span><span className="font-mono">{detail.instance.UserName || '—'}</span></div>
+                  <div className="flex justify-between"><span>节点</span><span className="font-mono text-[10px] truncate ml-2">{(detail.instance.NodeName || '—').replace(/^lingj[a-z0-9]+-/, '…-')}</span></div>
+                  <div className="flex justify-between"><span>创建于</span><span className="font-mono">{(detail.instance.GmtCreateTime || '—').slice(0, 19)}</span></div>
                 </div>
               ) : (
                 <p className="text-[11px] text-dark-500">读不到配置（见下方权限缺口）</p>
@@ -191,7 +215,9 @@ export default function InstanceDrawer({ instanceId, onClose, onActionDone }: Pr
                   <div className="flex justify-between"><span>已闲置</span><span className="font-mono">{detail.idleProtection.IdleTimeInMinutes ?? 0} 分钟</span></div>
                 </div>
               ) : (
-                <p className="text-[11px] text-amber-300/80">未配置 —— 这个实例闲置多久都不会被自动停止</p>
+                <p className="text-[11px] text-amber-300/80">
+                  ⚠️ 未配置闲置自动停止 —— 这个实例闲置多久都不会被自动停，会一直占着卡计费。
+                </p>
               )}
 
               <div className="mt-2 flex items-end gap-2">
@@ -230,7 +256,7 @@ export default function InstanceDrawer({ instanceId, onClose, onActionDone }: Pr
             {/* 定时关机 */}
             <section>
               <h3 className="text-[11px] text-dark-500 mb-1.5">定时关机</h3>
-              {detail.shutdownTimer?.DueTime ? (
+              {detail.shutdownTimer?.DueTime && !detail.shutdownTimer.DueTime.startsWith('1970') ? (
                 <div className="flex items-center justify-between rounded-lg border border-dark-700/60 bg-dark-800/40 px-3 py-2 text-[11px] text-dark-300">
                   <span className="flex items-center gap-1.5"><Clock className="w-3.5 h-3.5" />{detail.shutdownTimer.DueTime.slice(0, 19)}</span>
                   <button
