@@ -23,6 +23,7 @@ import { apiFetch } from '../api/client';
 import { renderMarkdownToHtml } from '../utils/markdown';
 import InstanceDrawer from './cloud/InstanceDrawer';
 import JobDrawer from './cloud/JobDrawer';
+import { Bar, MetricCardSkeleton, TableSkeleton, SectionSkeleton } from './cloud/Skeleton';
 
 interface QuotaRow {
   quotaName: string; quotaId: string;
@@ -183,7 +184,8 @@ export default function CloudPage() {
   const [result, setResult] = useState<ReserveResult | null>(null);
   const [checking, setChecking] = useState(false);
   const [live, setLive] = useState<LiveSnapshot | null>(null);
-  const [liveLoading, setLiveLoading] = useState(false);
+  // 初始为 true：首屏就该显示骨架，而不是先空白再填内容
+  const [liveLoading, setLiveLoading] = useState(true);
   const [attr, setAttr] = useState<Attribution | null>(null);
   const [attrLoading, setAttrLoading] = useState(false);
   const [preview, setPreview] = useState<ActionPreview | null>(null);
@@ -625,6 +627,20 @@ export default function CloudPage() {
       )}
 
       {/* ① 配额水位 */}
+      {quotas.length === 0 && loading && (
+        <SectionSkeleton titleWidth="w-20">
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+            {Array.from({ length: 4 }).map((_, i) => (
+              <div key={i} className="rounded-lg border border-dark-700/60 bg-dark-800/40 px-3 py-2.5">
+                <Bar className="h-2.5 w-20" />
+                <Bar className="h-5 w-24 mt-1.5" />
+                <Bar className="h-1.5 w-full mt-2" />
+              </div>
+            ))}
+          </div>
+        </SectionSkeleton>
+      )}
+
       {quotas.length > 0 && (
         <section className="glass rounded-xl p-5">
           <div className="flex items-center justify-between mb-3">
@@ -659,6 +675,27 @@ export default function CloudPage() {
       )}
 
       {/* 实时利用率（云监控）*/}
+      {/*
+        首屏骨架：数据没到之前先摆出同样形状的占位块。
+        之前这里是 `{live?.ok && ...}` —— 没数据整块不渲染，
+        数据回来才突然出现，用户看到的是布局跳一下 + 内容闪一下。
+      */}
+      {!live?.ok && liveLoading && (
+        <section className="glass rounded-xl p-5">
+          <div className="flex items-center justify-between mb-3">
+            <div className="flex items-center gap-2">
+              <Bar className="h-4 w-24" />
+              <Bar className="h-4 w-14" />
+            </div>
+            <Bar className="h-6 w-20" />
+          </div>
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-3">
+            {Array.from({ length: 4 }).map((_, i) => <MetricCardSkeleton key={i} />)}
+          </div>
+          <TableSkeleton rows={6} cols={4} />
+        </section>
+      )}
+
       {live?.ok && (
         <section className="glass rounded-xl p-5">
           <div className="flex items-center justify-between mb-3">
@@ -1131,6 +1168,14 @@ export default function CloudPage() {
             {attrLoading ? '归因中（约 4 秒）…' : attr ? '重新归因' : '开始归因'}
           </button>
         </div>
+
+        {attrLoading && (
+          <div className="space-y-2">
+            <Bar className="h-2.5 w-48" />
+            <TableSkeleton rows={5} cols={4} />
+            <p className="text-[10px] text-dark-600">正在读取节点 Pod 与卡号映射（约 4 秒）…</p>
+          </div>
+        )}
 
         {!attr && !attrLoading && (
           <p className="text-[11px] text-dark-500">
