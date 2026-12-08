@@ -22,7 +22,7 @@ import { isDemoMode, DEMO_DISABLED, demoJson } from '../demo/mode.js';
 import { demoPaiState, demoLiveSnapshot } from '../demo/fixtures-pai.js';
 import { getLiveSnapshot, credentialsFromEnv, describeCredentials } from '../pai/live.js';
 import { getAttribution } from '../pai/attribution-live.js';
-import { getJob, getJobEvents, getJobMetrics } from '../pai/dlc.js';
+import { getJob, getJobEvents, getJobMetrics, stopJob } from '../pai/dlc.js';
 import { operateNode, NODE_OPERATIONS, explainNodeOpError } from '../pai/node-ops.js';
 import { buildSchedulePlans, expandPlanSteps, PLAN_RISK } from '../pai/orchestrator.js';
 import { DEFAULT_POLICY, normalizePolicy, classifyWaste } from '../pai/policy.js';
@@ -1182,6 +1182,70 @@ export default function createCloudRouter({ ensureSettings, saveSettings }) {
         canStop: false,
         stopReason: '训练任务停止会丢 checkpoint 之后的进度，且当前 AK 无 paidlc:StopJob 权限',
       },
+    });
+  });
+
+  /**
+   * 停止训练任务 —— 三道确认。
+   *
+   * 权限该给就给（能力要完整），风险靠确认挡。三次确认的分工：
+   *
+   *   ① 前端第一屏：讲清后果 + 显示「已运行多久」（让人意识到代价）
+   *   ② 前端第二屏：**原样输入任务 ID**（防手滑点错行）
+   *   ③ 后端：`confirmPhrase` 必须等于 STOP + `confirmJobId` 必须匹配 ——
+   *      即使有人绕过前端直接打接口，也过不去
+   *
+   * 为什么后端也要校验：前端的确认只是交互，真正的守门人必须是接口本身。
+   * 否则一个 curl 就能停掉别人跑了一周的训练。
+   */
+  router.post('/api/cloud/aliyun/jobs/:id/stop', async (req, res) => {
+    if (isDemoMode()) return res.status(409).json(DEMO_DISABLED);
+
+    const { credentials, error, code } = dswCredentials(String(req.query.account || ''));
+    if (error) return res.status(409).json({ error, code });
+
+    const jobId = String(req.params.id || '');
+    const confirmJobId = String(req.body?.confirmJobId || '');
+    const confirmPhrase = String(req.body?.confirmPhrase || '');
+
+    // ② 任务 ID 必须原样输入
+    if (confirmJobId !== jobId) {
+      return res.status(400).json({
+        error: '停止训练任务需要在 confirmJobId 里原样填入任务 ID',
+        code: 'CONFIRM_JOBID_REQUIRED',
+        expect: jobId,
+      });
+    }
+    // ③ 确认短语
+    if (confirmPhrase !== 'STOP') {
+      return res.status(400).json({
+        error: '需要在 confirmPhrase 里填入 STOP',
+        code: 'CONFIRM_PHRASE_REQUIRED',
+      });
+    }
+
+    const regionId = String(process.env.OPENLOG_PAI_REGION || req.query.regionId || 'cn-wulanchabu');
+    const workspaceId = resolveWorkspace(req);
+
+    // 停之前先读一次：把「停的是什么」记进审计，出事能回溯
+    const before = await getJob({ credentials, regionId, workspaceId, jobId });
+    const snapshot = before.ok ? {
+      displayName: before.body?.DisplayName,
+      status: before.body?.Status,
+      startedAt: before.body?.GmtRunningTime || before.body?.GmtCreateTime,
+      userId: before.body?.UserId,
+    } : null;
+
+    const r = await stopJob({ credentials, regionId, workspaceId, jobId });
+
+    if (r.ok) {
+      console.log(`[DLC] 停止训练任务 ${jobId}（${snapshot?.displayName || '未知任务'}）由用户确认后执行`);
+      return res.json({ ok: true, jobId, stopped: true, before: snapshot, status: r.status });
+    }
+    return res.status(502).json({
+      ok: false, jobId, code: r.code, error: r.error,
+      permission: explainPermission(r.error),
+      before: snapshot,
     });
   });
 

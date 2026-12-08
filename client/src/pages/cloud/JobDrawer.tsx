@@ -33,6 +33,12 @@ export default function JobDrawer({ jobId, onClose }: { jobId: string; onClose: 
   const [detail, setDetail] = useState<JobDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState('');
+  /** 停止流程：null = 未开始；'confirm' = 第一屏；'final' = 最终确认 */
+  const [stopStep, setStopStep] = useState<null | 'confirm' | 'final'>(null);
+  const [typedId, setTypedId] = useState('');
+  const [ackRisk, setAckRisk] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const [stopMsg, setStopMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -49,7 +55,41 @@ export default function JobDrawer({ jobId, onClose }: { jobId: string; onClose: 
 
   useEffect(() => { void load(); }, [load]);
 
+  const doStop = async () => {
+    setStopping(true);
+    setStopMsg(null);
+    try {
+      const r = await apiFetch<{ ok: boolean; stopped?: boolean; before?: { displayName?: string }; permission?: { hint: string } | null; error?: string; code?: string }>(
+        `/api/cloud/aliyun/jobs/${encodeURIComponent(jobId)}/stop`,
+        { method: 'POST', body: JSON.stringify({ confirmJobId: typedId, confirmPhrase: 'STOP' }) },
+      );
+      if (r.ok) {
+        setStopMsg({ ok: true, text: `已停止：${r.before?.displayName || jobId}` });
+        setStopStep(null);
+        setTypedId('');
+        setAckRisk(false);
+        void load();
+      } else {
+        setStopMsg({ ok: false, text: r.permission?.hint || r.error || `失败（${r.code}）` });
+      }
+    } catch (e) {
+      setStopMsg({ ok: false, text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setStopping(false);
+    }
+  };
+
   const j = detail?.job;
+  /** 已运行时长：让人意识到这次操作要扔掉多少算力 */
+  const ranFor = (() => {
+    const start = j?.GmtRunningTime || j?.GmtCreateTime;
+    if (!start) return '';
+    const ms = Date.now() - new Date(start).getTime();
+    if (!Number.isFinite(ms) || ms <= 0) return '';
+    const h = Math.floor(ms / 3_600_000);
+    const m = Math.floor((ms % 3_600_000) / 60_000);
+    return h > 0 ? `${h} 小时 ${m} 分钟` : `${m} 分钟`;
+  })();
   const statusCls = j?.Status === 'Running' ? 'text-emerald-300'
     : j?.Status === 'Succeeded' ? 'text-sky-300'
       : /Failed|Stopped/i.test(j?.Status || '') ? 'text-red-300' : 'text-dark-400';
@@ -102,16 +142,62 @@ export default function JobDrawer({ jobId, onClose }: { jobId: string; onClose: 
               </section>
             )}
 
-            {/* 停止能力说明 —— 明说为什么没有按钮 */}
-            {detail.capabilities && !detail.capabilities.canStop && (
-              <section className="rounded-lg border border-amber-500/25 bg-amber-500/5 px-3 py-2">
-                <p className="text-[11px] text-amber-200/90 flex items-start gap-1.5">
-                  <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0 mt-0.5" />
-                  <span>{detail.capabilities.stopReason}</span>
-                </p>
-                <p className="text-[10px] text-dark-500 mt-1">
-                  要看训练进度请用下方「事件」与「指标」；确实需要停的话，在 PAI 控制台操作。
-                </p>
+            {/* 停止：能力给全，风险用三次确认挡 */}
+            {j && /Running|Queued|Creating|Pending/i.test(j.Status || '') && (
+              <section>
+                <h3 className="text-[11px] text-dark-500 mb-1.5">危险操作</h3>
+
+                {stopStep === null && (
+                  <button
+                    onClick={() => { setStopStep('confirm'); setStopMsg(null); }}
+                    className="px-3 py-1.5 rounded-lg border border-red-500/40 bg-red-500/10 text-[11px] text-red-300 hover:bg-red-500/20"
+                  >停止训练任务</button>
+                )}
+
+                {stopStep === 'confirm' && (
+                  <div className="rounded-lg border border-red-500/40 bg-red-500/5 px-3 py-2.5 space-y-2">
+                    <p className="text-[11px] text-red-200 font-semibold">第 1/3 步 · 确认后果</p>
+                    <ul className="text-[10px] text-dark-400 space-y-0.5 list-disc pl-4">
+                      <li>停止后 <span className="text-red-300">丢失最后一个 checkpoint 之后的全部训练进度</span>，不可回滚</li>
+                      <li>任务：<span className="font-mono text-dark-300">{j.DisplayName || jobId}</span>{ranFor && <span className="text-amber-300"> · 已运行 {ranFor}</span>}</li>
+                      <li>需要重跑的话，要重新排队等资源</li>
+                    </ul>
+                    <div className="flex gap-2 pt-1">
+                      <button onClick={() => setStopStep(null)} className="px-2.5 py-1 rounded border border-dark-700 text-[10px] text-dark-400">取消</button>
+                      <button onClick={() => setStopStep('final')} className="px-2.5 py-1 rounded border border-red-500/40 text-[10px] text-red-300">我知道了，继续</button>
+                    </div>
+                  </div>
+                )}
+
+                {stopStep === 'final' && (
+                  <div className="rounded-lg border border-red-500/40 bg-red-500/5 px-3 py-2.5 space-y-2">
+                    <p className="text-[11px] text-red-200 font-semibold">第 2/3 步 · 输入任务 ID</p>
+                    <p className="text-[10px] text-dark-500">原样输入下面的 ID，防止点错行：</p>
+                    <code className="block text-[10px] font-mono text-dark-300 bg-dark-950 rounded px-2 py-1 select-all">{jobId}</code>
+                    <input
+                      value={typedId}
+                      onChange={(e) => setTypedId(e.target.value)}
+                      placeholder="粘贴任务 ID"
+                      className="w-full px-2 py-1 rounded bg-dark-800 border border-dark-700 text-[11px] font-mono text-dark-200 outline-none focus:border-red-500/60"
+                    />
+                    <label className="flex items-start gap-1.5 text-[10px] text-dark-400 cursor-pointer">
+                      <input type="checkbox" checked={ackRisk} onChange={(e) => setAckRisk(e.target.checked)} className="mt-0.5" />
+                      <span>第 3/3 步：我确认这次停止会丢失训练进度，且不允许撤回</span>
+                    </label>
+                    <div className="flex gap-2 pt-1">
+                      <button onClick={() => { setStopStep(null); setTypedId(''); setAckRisk(false); }} className="px-2.5 py-1 rounded border border-dark-700 text-[10px] text-dark-400">取消</button>
+                      <button
+                        onClick={() => void doStop()}
+                        disabled={stopping || typedId !== jobId || !ackRisk}
+                        className="px-2.5 py-1 rounded border border-red-500/50 bg-red-500/20 text-[10px] text-red-200 hover:bg-red-500/30 disabled:opacity-40 disabled:cursor-not-allowed"
+                      >{stopping ? '停止中…' : '确认停止'}</button>
+                    </div>
+                  </div>
+                )}
+
+                {stopMsg && (
+                  <p className={`mt-2 text-[10px] ${stopMsg.ok ? 'text-emerald-300' : 'text-amber-300'}`}>{stopMsg.text}</p>
+                )}
               </section>
             )}
 
