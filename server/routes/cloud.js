@@ -25,6 +25,7 @@ import { getAttribution } from '../pai/attribution-live.js';
 import { getJob, getJobEvents, getJobMetrics, stopJob } from '../pai/dlc.js';
 import { operateNode, NODE_OPERATIONS, explainNodeOpError } from '../pai/node-ops.js';
 import { buildSchedulePlans, expandPlanSteps, PLAN_RISK } from '../pai/orchestrator.js';
+import { analyzeUtilization, suggestCards, profileByUser, estimateHeadroom } from '../pai/forecast.js';
 import { DEFAULT_POLICY, normalizePolicy, classifyWaste } from '../pai/policy.js';
 import { buildDailyDigest, consoleUrlFor } from '../pai/digest.js';
 import {
@@ -1246,6 +1247,83 @@ export default function createCloudRouter({ ensureSettings, saveSettings }) {
       ok: false, jobId, code: r.code, error: r.error,
       permission: explainPermission(r.error),
       before: snapshot,
+    });
+  });
+
+  // ══════════════════════════════════════════════════════════════
+  // 资源需求预估
+  //
+  // 用历史数据回答两个问题：
+  //   ① 如果他现在要提交一个 N 卡任务，基于历史该建议几卡？
+  //   ② 扣掉真实需求后，配额里还有多少能给别人？
+  //
+  // 口径说明（重要）：用**稳态利用率**而不是全程平均。
+  // 训练任务前若干分钟在加载数据/编译，利用率极低；把冷启动段算进去
+  // 会把需求估低，导致任务跑到一半变慢或 OOM。
+  // ══════════════════════════════════════════════════════════════
+
+  router.get('/api/cloud/aliyun/forecast', async (req, res) => {
+    if (isDemoMode()) {
+      return res.json(demoJson({
+        ok: true,
+        headroom: { totalCards: 96, allocatedCards: 90, requestedCards: 78, effectiveCards: 66, nominalIdle: 24, freeCards: 6, reclaimableIfRightSized: 12, dataCoverage: 0.9 },
+        users: [
+          { user: '奚兆阳', tasks: 3, requestedCards: 26, effectiveCards: 17, overRequestRatio: 1.5, reclaimableCards: 9, dataCoverage: 1 },
+          { user: '王骁', tasks: 2, requestedCards: 8, effectiveCards: 5, overRequestRatio: 1.6, reclaimableCards: 3, dataCoverage: 1 },
+        ],
+      }));
+    }
+
+    const quotaId = String(process.env.OPENLOG_PAI_QUOTA || req.query.quotaId || '');
+    const regionId = String(process.env.OPENLOG_PAI_REGION || req.query.regionId || 'cn-wulanchabu');
+    const cred = credentialsFromEnv();
+    if (!cred) return res.status(409).json({ error: '没有可用的云凭证', code: 'NO_CREDENTIALS' });
+
+    const [attr, wl, live] = await Promise.all([
+      getAttribution({ quotaId, regionId, windowMinutes: 60 }),
+      import('../pai/quota.js').then((m) => m.listQuotaWorkloads({ credentials: cred, regionId, quotaId, pageSize: 100 })),
+      getLiveSnapshot({ quotaId, regionId, windowMinutes: 60 }),
+    ]);
+    if (!attr.ok) return res.status(502).json({ error: `归因失败：${attr.error}`, code: attr.code });
+
+    const wlById = new Map((wl.workloads || []).map((w) => [w.id, w]));
+    const records = (attr.byWorkload || []).map((w) => {
+      const raw = wlById.get(w.workloadId) || {};
+      return {
+        workloadId: w.workloadId,
+        name: w.workloadName,
+        user: w.userName || raw.user || '',
+        type: w.workloadType,
+        gpuCards: Number(raw.gpuCards || w.sampledCards || 0),
+        steadyUtilization: Number.isFinite(w.avgUtilization) ? w.avgUtilization : null,
+      };
+    });
+
+    /**
+     * 配额总量与已分配从 live 快照取 —— 归因结果里的 summary.totalCards 是
+     * 「采样到的卡数」（77），不是配额总量（96）；用错会让空闲率算得很离谱。
+     */
+    const totalCards = Number(live?.totalCards ?? 0) || 96;
+    const allocatedCards = Number(live?.allocatedCards ?? 0) || 0;
+
+    res.json({
+      ok: true,
+      headroom: estimateHeadroom({ totalCards, allocatedCards, workloads: records }),
+      users: profileByUser(records),
+      /** 逐个任务的可优化空间（只列真有数据、且浪费 ≥1 卡的） */
+      tasks: records
+        .filter((r) => Number.isFinite(r.steadyUtilization) && Number(r.steadyUtilization) > 0 && r.gpuCards > 0)
+        .map((r) => ({
+          ...r,
+          ...suggestCards(r.gpuCards, r.steadyUtilization),
+        }))
+        .filter((r) => r.wasteCards > 0)
+        .sort((a, b) => b.wasteCards - a.wasteCards),
+      explanation: {
+        method: '稳态利用率（剔除前 20% 冷启动段）反推合理卡数',
+        target: '假设目标利用率 75%',
+        limitation: 'PAI 配额是硬限制，不支持动态超卖。这些数字是决策依据，不是自动执行的指令。',
+      },
     });
   });
 

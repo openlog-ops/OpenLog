@@ -123,6 +123,23 @@ interface ScheduleResult {
   warnings?: string[];
   error?: string;
 }
+interface ForecastTask {
+  workloadId: string; name: string; user: string; type: string;
+  gpuCards: number; steadyUtilization: number | null;
+  suggestedCards: number; wasteCards: number; confidence: 'high' | 'medium' | 'low';
+}
+interface ForecastData {
+  ok: boolean;
+  headroom?: {
+    totalCards: number; allocatedCards: number; requestedCards: number;
+    effectiveCards: number; nominalIdle: number; freeCards: number;
+    reclaimableIfRightSized: number; dataCoverage: number;
+  };
+  users?: Array<{ user: string; tasks: number; requestedCards: number; effectiveCards: number; overRequestRatio: number | null; reclaimableCards: number; dataCoverage: number }>;
+  tasks?: ForecastTask[];
+  explanation?: { method: string; target: string; limitation: string };
+  error?: string;
+}
 interface CullerItem {
   instanceId: string; name: string; gpuCards: number; userName: string;
   status?: string; configured: boolean; readError?: string;
@@ -191,6 +208,8 @@ export default function CloudPage() {
   const [cullerPolicy, setCullerPolicy] = useState({ cpu: 20, gpu: 10, minutes: 120 });
   const [cullerMsg, setCullerMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [cullerBusy, setCullerBusy] = useState(false);
+  const [forecast, setForecast] = useState<ForecastData | null>(null);
+  const [forecastBusy, setForecastBusy] = useState(false);
   const [actionMsg, setActionMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   /**
@@ -446,6 +465,19 @@ export default function CloudPage() {
       setCullerMsg({ ok: false, text: err instanceof Error ? err.message : String(err) });
     } finally {
       setCullerBusy(false);
+    }
+  };
+
+  /** 资源需求预估：用历史稳态利用率反推合理卡数 */
+  const loadForecast = async () => {
+    setForecastBusy(true);
+    try {
+      const r = await apiFetch<ForecastData>('/api/cloud/aliyun/forecast');
+      setForecast(r);
+    } catch (err) {
+      setForecast({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setForecastBusy(false);
     }
   };
 
@@ -782,6 +814,100 @@ export default function CloudPage() {
               </div>
             ))}
           </div>
+        )}
+      </section>
+
+      {/* 资源需求预估 */}
+      <section className="glass rounded-xl p-5">
+        <div className="flex items-start justify-between mb-3">
+          <div className="min-w-0">
+            <h2 className="text-sm font-semibold text-dark-200">资源需求预估</h2>
+            <p className="text-[11px] text-dark-600 mt-0.5">
+              用历史<strong>稳态利用率</strong>（剔除前 20% 冷启动段）反推「其实需要几卡」
+            </p>
+          </div>
+          <button
+            onClick={() => void loadForecast()}
+            disabled={forecastBusy}
+            className="flex-shrink-0 px-3 py-1.5 rounded-lg border border-dark-700 text-xs text-dark-400 hover:text-dark-200 disabled:opacity-50"
+          >
+            {forecastBusy ? '计算中…' : '生成预估'}
+          </button>
+        </div>
+
+        {forecast && !forecast.ok && <p className="text-[11px] text-red-300">{forecast.error}</p>}
+
+        {forecast?.headroom && (
+          <>
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mb-3">
+              {[
+                { label: '已分配', value: `${forecast.headroom.allocatedCards}/${forecast.headroom.totalCards}`, cls: 'text-dark-200' },
+                { label: '名义空闲', value: `${forecast.headroom.nominalIdle} 卡`, cls: 'text-amber-300', hint: '已分配但一次没算' },
+                { label: '按真实需求可腾', value: `${forecast.headroom.reclaimableIfRightSized} 卡`, cls: 'text-emerald-300' },
+                { label: '数据覆盖', value: `${Math.round(forecast.headroom.dataCoverage * 100)}%`, cls: 'text-dark-400', hint: '覆盖率低时预估不可信' },
+              ].map((c) => (
+                <div key={c.label} className="rounded-lg border border-dark-700/60 bg-dark-800/40 px-2.5 py-1.5">
+                  <p className="text-[10px] text-dark-600">{c.label}</p>
+                  <p className={`text-sm font-mono ${c.cls}`}>{c.value}</p>
+                  {c.hint && <p className="text-[9px] text-dark-700">{c.hint}</p>}
+                </div>
+              ))}
+            </div>
+
+            {forecast.tasks && forecast.tasks.length > 0 && (
+              <div className="mb-3">
+                <p className="text-[11px] text-dark-500 mb-1">可优化的任务（按可省卡数排序）</p>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-[11px]">
+                    <thead>
+                      <tr className="text-dark-600 border-b border-dark-700/60">
+                        <th className="text-left py-1 pr-2 font-normal">任务</th>
+                        <th className="text-right py-1 pr-2 font-normal">申请</th>
+                        <th className="text-right py-1 pr-2 font-normal">实测</th>
+                        <th className="text-right py-1 pr-2 font-normal">建议</th>
+                        <th className="text-right py-1 font-normal">可省</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {forecast.tasks.map((t) => (
+                        <tr key={t.workloadId} className="border-b border-dark-800/50 last:border-0">
+                          <td className="py-1 pr-2 text-dark-300 truncate max-w-[220px]" title={t.name}>{t.name || t.workloadId}</td>
+                          <td className="py-1 pr-2 text-right font-mono text-dark-400">{t.gpuCards}</td>
+                          <td className="py-1 pr-2 text-right font-mono text-dark-400">{Math.round(t.steadyUtilization || 0)}%</td>
+                          <td className="py-1 pr-2 text-right font-mono text-sky-300">{t.suggestedCards}</td>
+                          <td className="py-1 text-right font-mono text-emerald-300">{t.wasteCards}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {forecast.users && forecast.users.length > 0 && (
+              <div className="mb-2">
+                <p className="text-[11px] text-dark-500 mb-1">按责任人</p>
+                <div className="space-y-0.5">
+                  {forecast.users.filter((u) => u.reclaimableCards > 0).map((u) => (
+                    <div key={u.user} className="flex items-center justify-between text-[10px] text-dark-500 py-0.5">
+                      <span className="truncate max-w-[200px]">{u.user || '未知'}</span>
+                      <span className="font-mono">
+                        申请 {u.requestedCards} → 实际 {u.effectiveCards} · 倍数 {u.overRequestRatio?.toFixed(1) ?? '—'}
+                        <span className="text-amber-300 ml-2">可回收 {u.reclaimableCards} 卡</span>
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {forecast.explanation && (
+              <p className="text-[10px] text-dark-600 border-t border-dark-800 pt-1.5">
+                口径：{forecast.explanation.method}；{forecast.explanation.target}。
+                {forecast.explanation.limitation}
+              </p>
+            )}
+          </>
         )}
       </section>
 
