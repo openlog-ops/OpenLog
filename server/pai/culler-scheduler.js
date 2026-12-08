@@ -18,6 +18,7 @@
  */
 import { listQuotaWorkloads } from './quota.js';
 import { getInstance, createIdleInstanceCuller } from './dsw.js';
+import { sendFeishu, buildCullerNotice } from './notify.js';
 
 const DEFAULT_POLICY = {
   enabled: true,
@@ -145,11 +146,24 @@ export function createCullerScheduler({ logger = console, dataDir = './data', ge
         logger,
       });
       lastRun = new Date().toISOString();
-      // 新配置了实例 → 交给上层通知（飞书/邮件由调用方实现，这里只回传结果）
+
       if (lastResult.newlyConfigured > 0) {
         logger.info?.(`[Culler] 本轮新保护了 ${lastResult.newlyConfigured} 个实例：${
           lastResult.applied.map((a) => `${a.name}(${a.gpuCards}卡/${a.userName || '未知'})`).join(', ')
         }`);
+
+        // 通知：只在真的新配置了实例时才发，避免每 10 分钟一条噪音
+        const webhook = cfg.feishuWebhook;
+        if (cfg.policy?.notify && webhook) {
+          const notice = buildCullerNotice(lastResult.applied, lastResult.policy);
+          if (notice) {
+            const sent = await sendFeishu(webhook, notice);
+            lastResult.notified = sent;
+            if (!sent.ok) logger.warn?.(`[Culler] 飞书通知失败：${sent.code || ''} ${sent.error || ''}`);
+          }
+        } else if (cfg.policy?.notify && !webhook) {
+          logger.info?.('[Culler] 未配置 OPENLOG_PAI_DIGEST_WEBHOOK，跳过通知');
+        }
       }
     } catch (err) {
       logger.warn?.(`[Culler] 巡检异常：${err?.message || err}`);

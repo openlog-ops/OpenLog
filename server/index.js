@@ -1054,6 +1054,7 @@ try {
           gpuPercentThreshold: Number(process.env.OPENLOG_PAI_CULLER_GPU) || 10,
           maxIdleTimeInMinutes: Number(process.env.OPENLOG_PAI_CULLER_IDLE_MINUTES) || 120,
         },
+        feishuWebhook: process.env.OPENLOG_PAI_DIGEST_WEBHOOK || '',
       };
     },
   });
