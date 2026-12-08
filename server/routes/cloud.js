@@ -22,6 +22,7 @@ import { isDemoMode, DEMO_DISABLED, demoJson } from '../demo/mode.js';
 import { demoPaiState, demoLiveSnapshot } from '../demo/fixtures-pai.js';
 import { getLiveSnapshot, credentialsFromEnv, describeCredentials } from '../pai/live.js';
 import { getAttribution } from '../pai/attribution-live.js';
+import { getJob, getJobEvents, getJobMetrics } from '../pai/dlc.js';
 import { operateNode, NODE_OPERATIONS, explainNodeOpError } from '../pai/node-ops.js';
 import { buildSchedulePlans, expandPlanSteps, PLAN_RISK } from '../pai/orchestrator.js';
 import { DEFAULT_POLICY, normalizePolicy, classifyWaste } from '../pai/policy.js';
@@ -1129,6 +1130,58 @@ export default function createCloudRouter({ ensureSettings, saveSettings }) {
       succeeded: okCount,
       failed: results.length - okCount,
       results,
+    });
+  });
+
+  // ══════════════════════════════════════════════════════════════
+  // DLC 训练任务详情
+  //
+  // 一个反直觉的实测结论：`GetJob`（按 ID 查）有权限，`ListJobs`（列全部）返回 0 条。
+  // 所以列表不能用 ListJobs 拿，要用已有的 ListQuotaWorkloads（它本来就能列出
+  // 所有 dsw/dlc 及其卡数）—— 再用这里按 ID 补详情。
+  //
+  // StopJob 仍然 403（OperationForbidden）：这是有意的边界 ——
+  // 训练任务停了会丢 checkpoint 之后的进度，不是"可回滚"的操作。
+  // ══════════════════════════════════════════════════════════════
+
+  router.get('/api/cloud/aliyun/jobs/:id', async (req, res) => {
+    const { credentials, error, code } = dswCredentials(String(req.query.account || ''));
+    if (error) return res.status(409).json({ error, code });
+
+    const jobId = String(req.params.id || '');
+    const base = {
+      credentials,
+      regionId: String(process.env.OPENLOG_PAI_REGION || req.query.regionId || 'cn-wulanchabu'),
+      workspaceId: resolveWorkspace(req),
+      jobId,
+    };
+
+    const [detail, events, metrics] = await Promise.all([
+      getJob(base),
+      getJobEvents({ ...base, pageSize: 50 }),
+      // 指标要 MetricType；不给就跳过（不把"没指标"当成错误）
+      req.query.metricType
+        ? getJobMetrics({ ...base, metricType: String(req.query.metricType) })
+        : Promise.resolve({ ok: false, code: 'SKIPPED', error: '未指定 metricType' }),
+    ]);
+
+    const gaps = [];
+    if (!detail.ok) gaps.push({ api: 'GetJob', code: detail.code, error: detail.error, permission: explainPermission(detail.error) });
+    if (!events.ok && events.code !== 'SKIPPED') gaps.push({ api: 'GetJobEvents', code: events.code, error: events.error });
+
+    res.json({
+      ok: detail.ok,
+      jobId,
+      job: detail.ok ? detail.body : null,
+      events: events.ok ? (events.body?.Events || events.body?.events || []) : null,
+      metrics: metrics.ok ? metrics.body : null,
+      gaps,
+      /** 明确的边界说明：前端据此决定是否显示「停止」 */
+      capabilities: {
+        canRead: detail.ok,
+        canStop: false,
+        stopReason: '训练任务停止会丢 checkpoint 之后的进度，且当前 AK 无 paidlc:StopJob 权限',
+      },
     });
   });
 

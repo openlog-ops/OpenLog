@@ -22,6 +22,7 @@ import { Cloud, FileText, Plug, RefreshCw, Send, Settings2, TrendingDown } from 
 import { apiFetch } from '../api/client';
 import { renderMarkdownToHtml } from '../utils/markdown';
 import InstanceDrawer from './cloud/InstanceDrawer';
+import JobDrawer from './cloud/JobDrawer';
 
 interface QuotaRow {
   quotaName: string; quotaId: string;
@@ -177,6 +178,7 @@ export default function CloudPage() {
   const [webhook, setWebhook] = useState('');
   const [pushMsg, setPushMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [detailFor, setDetailFor] = useState<string>('');
+  const [jobFor, setJobFor] = useState<string>('');
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [batchMsg, setBatchMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [batching, setBatching] = useState(false);
@@ -1120,10 +1122,9 @@ export default function CloudPage() {
                           <td className="py-1.5 pr-3 text-dark-400 truncate max-w-[160px]" title={w.userName}>{w.userName || '—'}</td>
                           <td className="py-1.5 text-right whitespace-nowrap">
                             <button
-                              onClick={() => setDetailFor(w.workloadId)}
-                              disabled={w.workloadType !== 'dsw'}
-                              title={w.workloadType !== 'dsw' ? '训练任务（DLC）不提供实例级操作' : ''}
-                              className="text-[10px] px-2 py-0.5 rounded border border-dark-700 text-dark-400 hover:text-sky-300 hover:border-sky-500/40 disabled:opacity-30 disabled:cursor-not-allowed mr-1"
+                              onClick={() => (w.workloadType === 'dsw' ? setDetailFor(w.workloadId) : setJobFor(w.workloadId))}
+                              title={w.workloadType === 'dsw' ? '实例详情与操作' : '训练任务详情（事件/指标，不含停止）'}
+                              className="text-[10px] px-2 py-0.5 rounded border border-dark-700 text-dark-400 hover:text-sky-300 hover:border-sky-500/40 mr-1"
                             >
                               详情
                             </button>
@@ -1155,6 +1156,9 @@ export default function CloudPage() {
           onActionDone={() => void loadLive(false, true)}
         />
       )}
+
+      {/* 训练任务详情抽屉 */}
+      {jobFor && <JobDrawer jobId={jobFor} onClose={() => setJobFor('')} />}
 
       {/* 停止预览弹窗 */}
       {previewFor && (
