@@ -118,3 +118,37 @@ describe('estimateHeadroom', () => {
     expect(h.freeCards).toBe(0);
   });
 });
+
+describe('buildSchedulePlans · 不可释放的闲置必须可见', () => {
+  it('DLC 的空转卡不计入可释放，但要单独统计', async () => {
+    const { buildSchedulePlans } = await import('../orchestrator.js');
+    const r = buildSchedulePlans({
+      nodes: [{ node: 'n1', freeCards: 2, freeCpu: 10, freeMemGiB: 40, totalCards: 16 }],
+      workloads: [
+        // DSW：利用率低 → 可释放
+        { workloadId: 'dsw-a', workloadName: 'A', userName: '张三', workloadType: 'dsw', cards: 4, idleMinutes: 1440, node: 'n1', idleCards: 4 },
+        // DLC：有 5 卡空转 → 不可释放，但要统计
+        { workloadId: 'dlc-b', workloadName: 'B', userName: '李四', workloadType: 'dlc', cards: 16, idleMinutes: 1440, node: 'n1', idleCards: 5, avgUtilization: 16 },
+      ],
+      queue: [],
+    });
+    expect(r.summary.idleWorkloads).toBe(1);          // 只有 DSW
+    expect(r.summary.idleCards).toBe(4);
+    expect(r.summary.unreleasableWorkloads).toBe(1);  // DLC
+    expect(r.summary.unreleasableIdleCards).toBe(5);  // 5 卡空转被看见
+    // DLC 不产生任何可执行方案
+    expect(r.plans.every((p) => p.kind !== 'release' || !p.id.includes('dlc-b'))).toBe(true);
+  });
+
+  it('没有可释放也没有队列时，方案为空但 summary 仍报出 DLC 空转', async () => {
+    const { buildSchedulePlans } = await import('../orchestrator.js');
+    const r = buildSchedulePlans({
+      nodes: [{ node: 'n1', freeCards: 8, freeCpu: 100, freeMemGiB: 500, totalCards: 16 }],
+      workloads: [{ workloadId: 'dlc-x', workloadType: 'dlc', cards: 8, idleMinutes: 1440, idleCards: 3, avgUtilization: 10 }],
+      queue: [],
+    });
+    expect(r.plans).toHaveLength(0);
+    expect(r.summary.idleWorkloads).toBe(0);
+    expect(r.summary.unreleasableIdleCards).toBe(3);
+  });
+});

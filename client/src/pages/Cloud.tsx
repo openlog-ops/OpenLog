@@ -119,7 +119,7 @@ interface ScheduleResult {
   ok: boolean;
   plans?: SchedulePlan[];
   recommended?: string | null;
-  summary?: { nodeCount: number; freeCardsNow: number; idleWorkloads: number; idleCards: number; queueLength: number; blockedByFragmentation: number };
+  summary?: { nodeCount: number; freeCardsNow: number; idleWorkloads: number; idleCards: number; unreleasableIdleCards?: number; unreleasableWorkloads?: number; queueLength: number; blockedByFragmentation: number };
   warnings?: string[];
   error?: string;
 }
@@ -937,6 +937,11 @@ export default function CloudPage() {
             <span className={schedule.summary.blockedByFragmentation > 0 ? 'text-amber-300' : ''}>
               碎片化阻塞 {schedule.summary.blockedByFragmentation} 个
             </span>
+            {(schedule.summary.unreleasableIdleCards ?? 0) > 0 && (
+              <span className="text-amber-300" title="DLC 训练任务的空转卡：停了会丢训练进度，只能观测不能自动释放">
+                DLC 空转 {schedule.summary.unreleasableIdleCards} 卡（{schedule.summary.unreleasableWorkloads} 个任务，不可自动停）
+              </span>
+            )}
           </div>
         )}
 
@@ -951,6 +956,22 @@ export default function CloudPage() {
             execMsg.ok ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
               : 'border-amber-500/30 bg-amber-500/10 text-amber-300'
           }`}>{execMsg.text}</div>
+        )}
+
+        {schedule?.ok && (schedule.plans?.length ?? 0) === 0 && (
+          <div className="rounded-lg border border-dark-700/60 bg-dark-800/40 px-3 py-2.5">
+            <p className="text-[11px] text-dark-400 mb-1">当前没有可执行的调度方案</p>
+            <ul className="text-[10px] text-dark-500 space-y-0.5 list-disc pl-4">
+              {schedule.summary?.idleWorkloads === 0 && <li>没有可释放的闲置 DSW 实例（空的卡都在正常使用中）</li>}
+              {schedule.summary?.queueLength === 0 && <li>没有排队中的任务，不需要腾资源</li>}
+              {(schedule.summary?.unreleasableIdleCards ?? 0) > 0 && (
+                <li className="text-amber-300/80">
+                  有 {schedule.summary?.unreleasableIdleCards} 张卡在 DLC 上空转 ——
+                  训练任务停了会丢 checkpoint，所以不提供自动释放。要看细节请到 PAI 控制台。
+                </li>
+              )}
+            </ul>
+          </div>
         )}
 
         {schedule?.plans && schedule.plans.length > 0 && (

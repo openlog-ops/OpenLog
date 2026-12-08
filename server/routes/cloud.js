@@ -915,7 +915,12 @@ export default function createCloudRouter({ ensureSettings, saveSettings }) {
       userName: w.userName,
       workloadType: w.workloadType,
       cards: w.sampledCards || 0,
-      idleMinutes: w.avgUtilization <= 0 ? 1440 : 0,
+      // 判定「是否闲置」：有空转卡、或平均利用率 < 20% 都算。
+      // 之前写的是 `avgUtilization <= 0`，但任务平均 16.7% 也意味着大量卡在空转，
+      // 那样判会漏掉真正该处理的实例。
+      idleMinutes: (Number(w.idleCards) > 0 || (Number(w.avgUtilization) >= 0 && Number(w.avgUtilization) < 20)) ? 1440 : 0,
+      idleCards: Number(w.idleCards) || 0,
+      avgUtilization: Number.isFinite(w.avgUtilization) ? w.avgUtilization : null,
       node: nodeOf.get(w.workloadId) || '',
     }));
 

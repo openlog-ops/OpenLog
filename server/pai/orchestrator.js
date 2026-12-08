@@ -51,11 +51,26 @@ export function buildSchedulePlans({
 } = {}) {
   const plans = [];
 
-  // ① 可释放的闲置实例（只 DSW：DLC 停了会丢训练进度）
+  /**
+   * ① 可释放的闲置实例 —— **只 DSW**。
+   *
+   * DLC 不列入可释放：它的低利用率来自数据加载/checkpoint 落盘，
+   * 停掉会丢训练进度，不可回滚。
+   *
+   * 但「不可释放」不等于「不该被看见」—— 下面的 summary 会单独统计
+   * DLC 上的空转卡，否则界面上会显示「闲置 0 个」，而实际上有 8 张卡在空转，
+   * 用户会以为一切正常。
+   */
   const releasable = workloads.filter((w) => (
     String(w.workloadType || '').toLowerCase() === 'dsw'
     && Number(w.cards) > 0
     && Number(w.idleMinutes) >= idleThresholdMinutes
+  ));
+
+  /** 不可释放的闲置（DLC）：只统计，不生成方案 */
+  const unreleasable = workloads.filter((w) => (
+    String(w.workloadType || '').toLowerCase() !== 'dsw'
+    && (Number(w.idleCards) > 0 || (Number(w.avgUtilization) >= 0 && Number(w.avgUtilization) < 20))
   ));
 
   const totalFreeNow = nodes.reduce((s, n) => s + Math.max(0, Number(n.freeCards) || 0), 0);
@@ -136,6 +151,12 @@ export function buildSchedulePlans({
       freeCardsNow: totalFreeNow,
       idleWorkloads: releasable.length,
       idleCards: releasable.reduce((s, w) => s + (Number(w.cards) || 0), 0),
+      /**
+       * DLC 上的空转卡：**不可自动停**，但必须让用户看见。
+       * 不显示这一项，界面就会说「闲置 0 个」—— 那是假象。
+       */
+      unreleasableIdleCards: unreleasable.reduce((s, w) => s + (Number(w.idleCards) || 0), 0),
+      unreleasableWorkloads: unreleasable.length,
       queueLength: queue.length,
       /** 当前有队列任务因「单节点凑不齐」而卡住 */
       blockedByFragmentation: queue.filter((t) => t.needCards > 0 && t.needCards > maxNodeFree(nodes)).length,
