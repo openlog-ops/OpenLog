@@ -120,7 +120,11 @@ interface ScheduleResult {
   ok: boolean;
   plans?: SchedulePlan[];
   recommended?: string | null;
-  summary?: { nodeCount: number; freeCardsNow: number; idleWorkloads: number; idleCards: number; unreleasableIdleCards?: number; unreleasableWorkloads?: number; queueLength: number; blockedByFragmentation: number };
+  queue?: Array<{ taskId: string; name?: string; needCards?: number; reason?: string; code?: string; position?: number }>;
+  demo?: boolean;
+  allocation?: { queueStrategy?: string; allocationStrategy?: string; workloadTypes?: string[];
+    gpuShare?: boolean | null; idleBorrowing?: boolean | null; selfPreemption?: boolean | null; subQuotaPreemption?: boolean | null };
+  summary?: { nodeCount: number; freeCardsNow: number | null; idleWorkloads: number; idleCards: number; unreleasableIdleCards?: number; unreleasableWorkloads?: number; queueLength: number | null; blockedByFragmentation: number | null };
   warnings?: string[];
   error?: string;
 }
@@ -403,6 +407,8 @@ export default function CloudPage() {
 
   /** 执行方案：先干跑确认，再执行；任一步失败就停 */
   const execPlan = async (plan: SchedulePlan, dryRun: boolean) => {
+    const instanceId = plan.steps[0]?.target;
+    if (!dryRun && (!instanceId || window.prompt(`停止会中断实例中的运行状态。请输入实例 ID 确认：${instanceId}`) !== instanceId)) return;
     setExecMsg(null);
     try {
       const r = await apiFetch<{
@@ -411,12 +417,12 @@ export default function CloudPage() {
         error?: string;
       }>(`/api/cloud/aliyun/schedule/execute${dryRun ? '?dryRun=1' : ''}`, {
         method: 'POST',
-        body: JSON.stringify({ plan, resourceGroupId: rgId }),
+        body: JSON.stringify({ planId: plan.id, confirmInstanceId: dryRun ? undefined : instanceId }),
       });
       if (r.dryRun) {
         setExecMsg({ ok: true, text: `将执行 ${r.steps?.length ?? 0} 步：${(r.steps || []).map((x) => x.action).join(' → ')}` });
       } else if (r.ok) {
-        setExecMsg({ ok: true, text: `已执行 ${r.succeeded}/${r.total} 步` });
+        setExecMsg({ ok: true, text: `已向 PAI 提交停止请求（${r.succeeded}/${r.total}）` });
         void loadLive(false, true);
       } else {
         setExecMsg({
@@ -888,7 +894,7 @@ export default function CloudPage() {
           <div className="min-w-0">
             <h2 className="text-sm font-semibold text-dark-200">资源需求预估</h2>
             <p className="text-[11px] text-dark-600 mt-0.5">
-              用历史<strong>稳态利用率</strong>（剔除前 20% 冷启动段）反推「其实需要几卡」
+              用最近 60 分钟的利用率探索规格优化机会；结果需实测验证
             </p>
           </div>
           <button
@@ -907,8 +913,8 @@ export default function CloudPage() {
             <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mb-3">
               {[
                 { label: '已分配', value: `${forecast.headroom.allocatedCards}/${forecast.headroom.totalCards}`, cls: 'text-dark-200' },
-                { label: '名义空闲', value: `${forecast.headroom.nominalIdle} 卡`, cls: 'text-amber-300', hint: '已分配但一次没算' },
-                { label: '按真实需求可腾', value: `${forecast.headroom.reclaimableIfRightSized} 卡`, cls: 'text-emerald-300' },
+                { label: '配额未分配', value: `${forecast.headroom.freeCards} 卡`, cls: 'text-amber-300', hint: '不等于单节点可调度容量' },
+                { label: '假设优化空间', value: `${forecast.headroom.reclaimableIfRightSized} 卡`, cls: 'text-emerald-300' },
                 { label: '数据覆盖', value: `${Math.round(forecast.headroom.dataCoverage * 100)}%`, cls: 'text-dark-400', hint: '覆盖率低时预估不可信' },
               ].map((c) => (
                 <div key={c.label} className="rounded-lg border border-dark-700/60 bg-dark-800/40 px-2.5 py-1.5">
@@ -921,7 +927,7 @@ export default function CloudPage() {
 
             {forecast.tasks && forecast.tasks.length > 0 && (
               <div className="mb-3">
-                <p className="text-[11px] text-dark-500 mb-1">可优化的任务（按可省卡数排序）</p>
+                <p className="text-[11px] text-dark-500 mb-1">待验证的优化候选（按估计差额排序）</p>
                 <div className="overflow-x-auto">
                   <table className="w-full text-[11px]">
                     <thead>
@@ -957,8 +963,8 @@ export default function CloudPage() {
                     <div key={u.user} className="flex items-center justify-between text-[10px] text-dark-500 py-0.5">
                       <span className="truncate max-w-[200px]">{u.user || '未知'}</span>
                       <span className="font-mono">
-                        申请 {u.requestedCards} → 实际 {u.effectiveCards} · 倍数 {u.overRequestRatio?.toFixed(1) ?? '—'}
-                        <span className="text-amber-300 ml-2">可回收 {u.reclaimableCards} 卡</span>
+                        申请 {u.requestedCards} → 估计 {u.effectiveCards} · 倍数 {u.overRequestRatio?.toFixed(1) ?? '—'}
+                        <span className="text-amber-300 ml-2">估计差额 {u.reclaimableCards} 卡</span>
                       </span>
                     </div>
                   ))}
@@ -996,11 +1002,11 @@ export default function CloudPage() {
 
         {schedule?.summary && (
           <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-dark-500 mb-3">
-            <span>空闲 {schedule.summary.freeCardsNow} 卡</span>
+            <span>配额未分配 {schedule.summary.freeCardsNow == null ? '未知' : `${schedule.summary.freeCardsNow} 卡`}</span>
             <span>闲置实例 {schedule.summary.idleWorkloads} 个（{schedule.summary.idleCards} 卡）</span>
-            <span>队列 {schedule.summary.queueLength} 个</span>
-            <span className={schedule.summary.blockedByFragmentation > 0 ? 'text-amber-300' : ''}>
-              碎片化阻塞 {schedule.summary.blockedByFragmentation} 个
+            <span>队列 {schedule.summary.queueLength == null ? '未核全' : `${schedule.summary.queueLength} 个`}</span>
+            <span className={(schedule.summary.blockedByFragmentation ?? 0) > 0 ? 'text-amber-300' : ''}>
+              碎片化阻塞 {schedule.summary.blockedByFragmentation == null ? '待核实' : `${schedule.summary.blockedByFragmentation} 个`}
             </span>
             {(schedule.summary.unreleasableIdleCards ?? 0) > 0 && (
               <span className="text-amber-300" title="DLC 训练任务的空转卡：停了会丢训练进度，只能观测不能自动释放">
@@ -1010,6 +1016,23 @@ export default function CloudPage() {
           </div>
         )}
 
+        {schedule?.allocation && (
+          <p className="mb-2 text-[11px] text-dark-500">
+            配置读回：{schedule.allocation.queueStrategy || '排队策略未知'} · {schedule.allocation.allocationStrategy || '分配策略未知'}
+            {' · '}闲时借用{schedule.allocation.idleBorrowing == null ? '未知' : schedule.allocation.idleBorrowing ? '开启' : '关闭'}
+            {' · '}本配额抢占{schedule.allocation.selfPreemption == null ? '未知' : schedule.allocation.selfPreemption ? '开启' : '关闭'}
+          </p>
+        )}
+        {!!schedule?.queue?.length && (
+          <ul className="mb-3 space-y-1 text-xs text-dark-400" aria-label="已识别的排队任务">
+            {schedule.queue.map((task) => (
+              <li key={task.taskId} className="break-words">
+                {task.name || task.taskId} · {task.needCards ?? '—'} 卡
+                {task.position != null ? ` · 位置 ${task.position}` : ''} · {task.reason || task.code || 'PAI 暂未返回排队原因'}
+              </li>
+            ))}
+          </ul>
+        )}
         {schedule?.warnings?.map((w, i) => (
           <p key={i} className="text-[11px] text-amber-300/80 mb-1">{w}</p>
         ))}
@@ -1027,8 +1050,8 @@ export default function CloudPage() {
           <div className="rounded-lg border border-dark-700/60 bg-dark-800/40 px-3 py-2.5">
             <p className="text-[11px] text-dark-400 mb-1">当前没有可执行的调度方案</p>
             <ul className="text-[10px] text-dark-500 space-y-0.5 list-disc pl-4">
-              {schedule.summary?.idleWorkloads === 0 && <li>没有可释放的闲置 DSW 实例（空的卡都在正常使用中）</li>}
-              {schedule.summary?.queueLength === 0 && <li>没有排队中的任务，不需要腾资源</li>}
+              {schedule.summary?.idleWorkloads === 0 && <li>未发现达到停机复核条件的 DSW 实例</li>}
+              {schedule.summary?.queueLength === 0 && <li>当前可见配额范围内没有识别到排队任务</li>}
               {(schedule.summary?.unreleasableIdleCards ?? 0) > 0 && (
                 <li className="text-amber-300/80">
                   有 {schedule.summary?.unreleasableIdleCards} 张卡在 DLC 上空转 ——
@@ -1057,7 +1080,7 @@ export default function CloudPage() {
                       </p>
                       <p className="text-[10px] text-dark-500 mt-0.5">
                         腾 {p.freedCards} 卡
-                        {p.unblocks && p.unblocks.length > 0 && ` · 可解锁 ${p.unblocks.length} 个排队任务`}
+                        {p.unblocks && p.unblocks.length > 0 && ` · ${p.unblocks.length} 个任务满足模拟卡数条件`}
                         {p.affectedWorkloads && ` · 影响 ${p.affectedWorkloads.length} 个任务`}
                         {' · '}回滚：{p.rollback}
                       </p>

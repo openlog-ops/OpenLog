@@ -15,17 +15,18 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { listInstances, getIdleInstanceCuller } from '../pai/client.js';
-import { summarizeProtection } from '../pai/audit.js';
+import { normalizeCuller, summarizeProtection } from '../pai/audit.js';
 import { parseConsoleText, parseQuotaCards, toSolverInput } from '../pai/parse-console.js';
 import { solveQueue, summarizeWaste } from '../pai/solver.js';
 import { isDemoMode, DEMO_DISABLED, demoJson } from '../demo/mode.js';
 import { demoPaiState, demoLiveSnapshot } from '../demo/fixtures-pai.js';
 import { getLiveSnapshot, credentialsFromEnv, describeCredentials } from '../pai/live.js';
 import { getAttribution } from '../pai/attribution-live.js';
+import { getQuota, listNodes, listQuotaWorkloads } from '../pai/quota.js';
 import { getJob, getJobEvents, getJobMetrics, stopJob } from '../pai/dlc.js';
 import { operateNode, NODE_OPERATIONS, explainNodeOpError } from '../pai/node-ops.js';
-import { buildSchedulePlans, expandPlanSteps, PLAN_RISK } from '../pai/orchestrator.js';
-import { analyzeUtilization, suggestCards, profileByUser, estimateHeadroom } from '../pai/forecast.js';
+import { buildSchedulePlans, expandPlanSteps, PLAN_RISK, observeQueue } from '../pai/orchestrator.js';
+import { suggestCards, profileByUser, estimateHeadroom } from '../pai/forecast.js';
 import { DEFAULT_POLICY, normalizePolicy, classifyWaste } from '../pai/policy.js';
 import { buildDailyDigest, consoleUrlFor } from '../pai/digest.js';
 import {
@@ -871,132 +872,115 @@ export default function createCloudRouter({ ensureSettings, saveSettings }) {
       return res.json(demoJson({ ok: true, quote: liveSnap.quotaId, ...r }));
     }
 
-    const quotaId = String(process.env.OPENLOG_PAI_QUOTA || req.query.quotaId || '');
-    const regionId = String(process.env.OPENLOG_PAI_REGION || req.query.regionId || 'cn-wulanchabu');
-    const cred = credentialsFromEnv();
-    if (!cred) return res.status(409).json({ error: '没有可用的云凭证', code: 'NO_CREDENTIALS' });
-
-    // 采集：节点 + 工作负载 + 归因（拿闲置时长）
-    const [attr, wlRes, nodeRes] = await Promise.all([
-      getAttribution({ quotaId, regionId, windowMinutes: 60 }),
-      import('../pai/quota.js').then((m) => m.listQuotaWorkloads({ credentials: cred, regionId, quotaId, pageSize: 100 })),
-      import('../pai/quota.js').then((m) => m.listNodes({ credentials: cred, regionId, quotaId })),
-    ]);
-    if (!attr.ok) return res.status(502).json({ error: `归因失败：${attr.error}`, code: attr.code });
-
-    // 工作负载 → 节点映射（归因里有 workloadId → nodes）
-    const nodeOf = new Map();
-    for (const w of attr.byWorkload || []) {
-      if (w.nodes?.length) nodeOf.set(w.workloadId, w.nodes[0]);
+    const scope = scheduleScope(req);
+    if (!scope.credentials || !scope.quotaId) return res.status(409).json({ error: '请配置云凭证和配额', code: 'SCOPE_REQUIRED' });
+    const [attr, listing, queuedListing, nodeRes, quotaRes] = await Promise.allSettled([
+      getAttribution({ quotaId: scope.quotaId, regionId: scope.regionId, windowMinutes: 60 }),
+      readScheduleWorkloads(scope, 'Dequeued'),
+      readScheduleWorkloads(scope, 'Enqueued'),
+      listNodes({ ...scope, verbose: true }),
+      getQuota(scope),
+    ]).then((results) => results.map((r) => r.status === 'fulfilled' ? r.value : null));
+    const warnings = [];
+    // Enqueued 在公开接口文档中是排队状态；旧环境可能不接受该过滤。
+    // 退回无过滤查询展示能识别的任务，但不据此宣布队列为空。
+    const queueSupported = queuedListing?.complete === true;
+    const queueFallback = queueSupported ? null : await readScheduleWorkloads(scope).catch(() => null);
+    const observed = observeQueue(queuedListing?.workloads?.length ? queuedListing.workloads : (queueFallback?.workloads || []), queueSupported);
+    if (!observed.complete) warnings.push('队列覆盖不完整：列表读取失败、未读全或含无法分类的状态；已列出可识别的排队任务。');
+    if (!attr?.ok) warnings.push('GPU 归因读取失败，空转观测暂不可用。');
+    const nodes = nodeRes?.nodes || [];
+    if (!nodeRes?.ok) warnings.push('节点列表读取失败。');
+    if (nodes.length && nodes.every((n) => !n.allocatedGpu)) warnings.push('节点的 GPU 申请量未得到有效验证；不据此推算单节点可用卡数。');
+    const quota = quotaRes?.quota;
+    const config = quotaRes?.body?.QuotaConfig;
+    const allocation = { queueStrategy: quotaRes?.body?.QueueStrategy ?? null, allocationStrategy: quotaRes?.body?.AllocateStrategy ?? null,
+      workloadTypes: quota?.workloadTypes ?? [], gpuShare: config?.EnableGPUShare ?? null,
+      idleBorrowing: typeof config?.OversoldUsageConfig?.Disabled === 'boolean' ? !config.OversoldUsageConfig.Disabled : null,
+      selfPreemption: config?.EnableSelfQuotaPreemption ?? null, subQuotaPreemption: config?.EnableSubQuotaPreemption ?? null };
+    const free = quota?.allocatableGpu > 0 && quota?.usedGpu != null
+      ? Math.max(0, quota.allocatableGpu - quota.usedGpu) : null;
+    const observations = (attr?.byWorkload || []).map((w) => ({ ...w, idleMinutes: null }));
+    const r = buildSchedulePlans({ workloads: observations, queue: observed.tasks });
+    // 节点拓扑、可调度状态及驻留负载尚未交叉验证；这一轮只生成已复核的 DSW 停止候选。
+    const scopeWorkloads = listing?.workloads || [];
+    const candidates = scope.workspaceId ? scopeWorkloads.filter((w) => w.id && w.type === 'dsw' && w.workspaceId === scope.workspaceId
+      && w.scheduledGpuCards > 0 && /^running$/i.test(w.phase || w.status || '')) : [];
+    const verified = [];
+    let idleReadFailures = 0;
+    for (const w of candidates.slice(0, 32)) {
+      const idle = await readScheduleIdle(scope, w.id).catch(() => null);
+      if (!idle) idleReadFailures++;
+      if (idle?.eligible) verified.push({ workloadId: w.id, workloadName: w.name, userName: w.user,
+        workloadType: 'dsw', cards: w.scheduledGpuCards, idleMinutes: idle.minutes });
     }
-
-    const nodes = (nodeRes.body?.Nodes || []).map((n) => ({
-      node: n.NodeName || n.NodeId,
-      freeCards: Math.max(0, (n.AllocatableGPU ?? n.GPU ?? 0) - 0),
-      freeCpu: Number(n.AllocatableCPU ?? 0),
-      freeMemGiB: Math.round(Number(String(n.AllocatableMemory ?? '0').replace(/[^\d.]/g, '')) / 1024) || 0,
-      totalCards: Number(n.GPU ?? n.AllocatableGPU ?? 0),
-    }));
-
-    // 用归因结果算「实际空闲」（节点总卡 - 该节点已分配）
-    const allocByNode = new Map();
-    for (const w of wlRes.workloads || []) {
-      const node = nodeOf.get(w.id);
-      if (node) allocByNode.set(node, (allocByNode.get(node) || 0) + (w.gpuCards || 0));
-    }
-    for (const n of nodes) {
-      const alloc = allocByNode.get(n.node) || 0;
-      n.freeCards = Math.max(0, n.totalCards - alloc);
-    }
-
-    const workloads = (attr.byWorkload || []).map((w) => ({
-      workloadId: w.workloadId,
-      workloadName: w.workloadName,
-      userName: w.userName,
-      workloadType: w.workloadType,
-      cards: w.sampledCards || 0,
-      // 判定「是否闲置」：有空转卡、或平均利用率 < 20% 都算。
-      // 之前写的是 `avgUtilization <= 0`，但任务平均 16.7% 也意味着大量卡在空转，
-      // 那样判会漏掉真正该处理的实例。
-      idleMinutes: (Number(w.idleCards) > 0 || (Number(w.avgUtilization) >= 0 && Number(w.avgUtilization) < 20)) ? 1440 : 0,
-      idleCards: Number(w.idleCards) || 0,
-      avgUtilization: Number.isFinite(w.avgUtilization) ? w.avgUtilization : null,
-      node: nodeOf.get(w.workloadId) || '',
-    }));
-
-    // 队列：当前 AK 读不到 DLC 队列（403），这里留空并说明
-    const queue = [];
-
-    const r = buildSchedulePlans({ nodes, workloads, queue });
-    res.json({
-      ok: true,
-      quotaId, regionId, ...r,
-      warnings: queue.length === 0
-        ? ['当前凭证读不到 DLC 队列（paidlc:ListJobs 403），方案里没有"能解锁哪个任务"的信息']
-        : [],
-    });
+    if (!listing?.complete || idleReadFailures || candidates.length > 32 || !scope.workspaceId) warnings.push('DSW 闲置计时覆盖有限；仅读取成功且达到阈值的实例可生成释放方案。');
+    const release = buildSchedulePlans({ workloads: verified });
+    res.json({ ok: true, quotaId: scope.quotaId, regionId: scope.regionId, warnings,
+      queue: observed.tasks, queueComplete: observed.complete, allocation, plans: release.plans, recommended: release.recommended,
+      summary: { ...r.summary, nodeCount: nodeRes?.ok ? nodes.length : null, freeCardsNow: free,
+        idleWorkloads: release.summary.idleWorkloads, idleCards: release.summary.idleCards,
+        blockedByFragmentation: null, queueLength: observed.complete ? observed.tasks.length : null } });
   });
 
-  /** 执行方案：干跑返回步骤；真执行按步走，任一步失败即停 */
+  function scheduleScope(req) {
+    return { credentials: credentialsFromEnv(), quotaId: String(process.env.OPENLOG_PAI_QUOTA || req.query.quotaId || ''),
+      regionId: String(process.env.OPENLOG_PAI_REGION || req.query.regionId || 'cn-wulanchabu'),
+      workspaceId: String(process.env.OPENLOG_PAI_WORKSPACE || '') };
+  }
+
+  async function readScheduleWorkloads(scope, status) {
+    const seen = new Map();
+    for (let pageNumber = 1; pageNumber <= 10; pageNumber++) {
+      const r = await listQuotaWorkloads({ ...scope, status, pageNumber, pageSize: 100 });
+      if (!r.ok || !Array.isArray(r.body?.Workloads)) break;
+      for (const w of r.workloads) if (w.id) seen.set(w.id, w);
+      const total = r.body.TotalCount;
+      if (total != null && total !== '' && Number.isSafeInteger(Number(total)) && seen.size === Number(total)) {
+        return { workloads: [...seen.values()], complete: true };
+      }
+      if (r.workloads.length < 100) break;
+    }
+    return { workloads: [...seen.values()], complete: false };
+  }
+
+  async function readScheduleIdle(scope, instanceId) {
+    const r = await getInstance({ ...scope, instanceId });
+    if (!r.ok || String(r.body?.WorkspaceId || '') !== scope.workspaceId || r.body?.InstanceId !== instanceId) return null;
+    const timer = normalizeCuller(r.body.IdleInstanceCuller);
+    const minutes = timer?.idleMinutes ?? 0;
+    return { eligible: r.body.Status === 'Running' && Number.isFinite(minutes) && minutes >= Math.max(120, timer?.maxIdleMinutes ?? Infinity), minutes };
+  }
+
+  const activeScheduleStops = new Set();
   router.post('/api/cloud/aliyun/schedule/execute', async (req, res) => {
     if (isDemoMode()) return res.status(409).json(DEMO_DISABLED);
-
-    const { credentials, error, code } = dswCredentials(String(req.query.account || ''));
-    if (error) return res.status(409).json({ error, code });
-
-    const plan = req.body?.plan;
-    const dryRun = req.query.dryRun === '1' || req.body?.dryRun === true;
-    if (!plan || !Array.isArray(plan.steps) || plan.steps.length === 0) {
-      return res.status(400).json({ error: '缺少 plan.steps', code: 'INVALID_PLAN' });
-    }
-
-    const steps = expandPlanSteps(plan);
-    if (dryRun) {
-      return res.json({ ok: true, dryRun: true, plan: { id: plan.id, title: plan.title, risk: plan.risk }, steps });
-    }
-
-    const regionId = String(req.query.regionId || process.env.OPENLOG_PAI_REGION || 'cn-wulanchabu');
-    const workspaceId = resolveWorkspace(req);
-    const results = [];
-
-    for (const step of steps) {
-      let r;
-      if (step.action === 'stopInstance') {
-        r = await stopInstance(false, { credentials, regionId, workspaceId, instanceId: step.target });
-      } else if (step.action === 'startInstance') {
-        r = await startInstance(false, { credentials, regionId, workspaceId, instanceId: step.target });
-      } else if (step.action === 'cordon' || step.action === 'drain') {
-        r = await operateNode(false, {
-          nodeId: step.target,
-          operation: step.action === 'cordon' ? 'Cordon' : 'Drain',
-          resourceGroupId: String(req.body?.resourceGroupId || ''),
-          credentials, regionId,
-          drainParameters: step.action === 'drain' ? { force: true } : undefined,
-        });
-      } else {
-        r = { ok: false, code: 'UNKNOWN_ACTION', error: `未知步骤动作：${step.action}` };
+    const scope = scheduleScope(req);
+    if (!scope.credentials || !scope.quotaId || !scope.workspaceId) return res.status(409).json({ error: '请配置云凭证、配额和工作空间', code: 'SCOPE_REQUIRED' });
+    const planId = req.body?.planId;
+    const match = typeof planId === 'string' && /^release:(dsw-[a-z0-9]+)$/i.exec(planId);
+    if (!match) return res.status(400).json({ error: '调度执行仅支持经复核的 DSW 释放；节点驱逐请走独立节点入口。', code: 'INVALID_PLAN' });
+    const instanceId = match[1];
+    const dryRun = req.query.dryRun === '1';
+    if (!dryRun && req.body?.confirmInstanceId !== instanceId) return res.status(400).json({ error: '请输入实例 ID 确认停止。', code: 'CONFIRM_REQUIRED' });
+    const key = JSON.stringify([scope.regionId, scope.workspaceId, instanceId]);
+    if (activeScheduleStops.has(key)) return res.status(409).json({ error: '该实例已有调度请求处理中。', code: 'IN_PROGRESS' });
+    activeScheduleStops.add(key);
+    try {
+      const listing = await readScheduleWorkloads(scope, 'Dequeued');
+      const belongs = listing.workloads.some((w) => w.id === instanceId && w.type === 'dsw'
+        && w.workspaceId === scope.workspaceId && w.scheduledGpuCards > 0 && /^running$/i.test(w.phase || w.status || ''));
+      if (!belongs || !(await readScheduleIdle(scope, instanceId))?.eligible) {
+        return res.status(409).json({ error: '目标范围、运行状态或闲置计时已变化，请重新生成方案。', code: 'PLAN_STALE' });
       }
-
-      results.push({
-        step: step.index, action: step.action, target: step.target,
-        ok: r.ok, status: r.status, code: r.code, error: r.error,
-        permission: r.ok ? undefined : explainPermission(r.error),
-      });
-
-      // 任何一步失败就停 —— 不继续往下改，避免"半完成"状态
-      if (!r.ok) break;
+      const steps = expandPlanSteps({ steps: [{ action: 'stopInstance', target: instanceId, desc: '停止 DSW 实例' }] });
+      if (dryRun) return res.json({ ok: true, dryRun: true, steps });
+      const r = await stopInstance(false, { ...scope, instanceId });
+      if (!r.ok) return res.status(502).json({ ok: false, code: r.code, error: r.error, permission: explainPermission(r.error) });
+      return res.json({ ok: true, planId, total: 1, succeeded: 1, accepted: true });
+    } finally {
+      activeScheduleStops.delete(key);
     }
-
-    const okCount = results.filter((x) => x.ok).length;
-    res.json({
-      ok: okCount === steps.length,
-      planId: plan.id,
-      total: steps.length,
-      succeeded: okCount,
-      failed: steps.length - okCount,
-      results,
-      stoppedAt: okCount < steps.length ? results[results.length - 1] : null,
-    });
   });
 
   // ══════════════════════════════════════════════════════════════
@@ -1182,11 +1166,22 @@ export default function createCloudRouter({ ensureSettings, saveSettings }) {
       events: events.ok ? (events.body?.Events || events.body?.events || []) : null,
       metrics: metrics.ok ? metrics.body : null,
       gaps,
-      /** 明确的边界说明：前端据此决定是否显示「停止」 */
+      /**
+       * 能力声明（前端据此决定是否显示「停止」）。
+       *
+       * canStop 现在由环境变量控制，而不是写死 false：
+       *   · 权限已授予（paidlc:StopJob 实测通过）→ 允许，由三道确认挡风险
+       *   · 未授权环境 → 关掉，避免用户点了才知道失败
+       *
+       * 为什么不做运行期探测：StopJob 是写操作，探测就是真停一个任务。
+       * 宁可让管理员在部署时显式声明，也不拿生产任务当探针。
+       */
       capabilities: {
         canRead: detail.ok,
-        canStop: false,
-        stopReason: '训练任务停止会丢 checkpoint 之后的进度，且当前 AK 无 paidlc:StopJob 权限',
+        canStop: detail.ok && process.env.OPENLOG_DLC_ALLOW_STOP !== '0',
+        stopReason: process.env.OPENLOG_DLC_ALLOW_STOP === '0'
+          ? '当前部署显式关闭了训练任务停止（OPENLOG_DLC_ALLOW_STOP=0）'
+          : '训练任务停止会丢 checkpoint 之后的进度，不可回滚。执行需完成三道确认。',
       },
     });
   });
@@ -1308,8 +1303,10 @@ export default function createCloudRouter({ ensureSettings, saveSettings }) {
      * 配额总量与已分配从 live 快照取 —— 归因结果里的 summary.totalCards 是
      * 「采样到的卡数」（77），不是配额总量（96）；用错会让空闲率算得很离谱。
      */
-    const totalCards = Number(live?.totalCards ?? 0) || 96;
-    const allocatedCards = Number(live?.allocatedCards ?? 0) || 0;
+    if (!wl.ok || !live.ok || !Number.isFinite(live.totalCards) || !Number.isFinite(live.allocatedCards)) {
+      return res.status(502).json({ error: '配额或负载数据不完整，暂不生成预估', code: 'FORECAST_INPUT_INCOMPLETE' });
+    }
+    const { totalCards, allocatedCards } = live;
 
     res.json({
       ok: true,
@@ -1325,9 +1322,9 @@ export default function createCloudRouter({ ensureSettings, saveSettings }) {
         .filter((r) => r.wasteCards > 0)
         .sort((a, b) => b.wasteCards - a.wasteCards),
       explanation: {
-        method: '稳态利用率（剔除前 20% 冷启动段）反推合理卡数',
+        method: '最近 60 分钟归因样本的平均 GPU 利用率，未区分冷启动或训练阶段',
         target: '假设目标利用率 75%',
-        limitation: 'PAI 配额是硬限制，不支持动态超卖。这些数字是决策依据，不是自动执行的指令。',
+        limitation: '这是线性假设下的实验估计，不代表真实卡数需求或可用余量；须以显存、并行拓扑及吞吐测试验证，不用于自动执行。',
       },
     });
   });

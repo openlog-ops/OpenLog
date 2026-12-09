@@ -143,7 +143,7 @@ export default function JobDrawer({ jobId, onClose }: { jobId: string; onClose: 
             )}
 
             {/* 停止：能力给全，风险用三次确认挡 */}
-            {j && /Running|Queued|Creating|Pending/i.test(j.Status || '') && (
+            {j && /Running|Queued|Creating|Pending/i.test(j.Status || '') && detail.capabilities?.canStop && (
               <section>
                 <h3 className="text-[11px] text-dark-500 mb-1.5">危险操作</h3>
 

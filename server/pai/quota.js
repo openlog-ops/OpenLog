@@ -289,7 +289,10 @@ export function normalizeWorkload(w = {}) {
     createdAt: w.WorkloadCreatedTime || null,
     enqueuedAt: w.GmtEnqueuedTime || null,
     dequeuedAt: w.GmtDequeuedTime || null,
-    reason: w.Reason || '',
+    reason: w.Reason || w.QueueInfo?.Reason || '',
+    queueCode: w.Code ?? w.QueueInfo?.Code ?? null,
+    queueCodeType: w.CodeType ?? w.QueueInfo?.CodeType ?? null,
+    queuePosition: w.Position ?? w.QueueInfo?.Position ?? null,
   };
 }
 
@@ -514,7 +517,7 @@ export async function getQuotaActiveUserUsages({ credentials, regionId, quotaId,
  * @returns {Promise<object>} 成功时附带 `nodes`（归一化数组）+ `total`
  */
 export async function listNodes({
-  credentials, regionId, quotaId, resourceGroupIds, pageSize = 100, pageNumber = 1, timeoutMs,
+  credentials, regionId, quotaId, resourceGroupIds, pageSize = 100, pageNumber = 1, verbose = false, timeoutMs,
 }) {
   const groups = Array.isArray(resourceGroupIds) ? resourceGroupIds.join(',') : resourceGroupIds;
   if (!quotaId && !groups) {
@@ -523,7 +526,10 @@ export async function listNodes({
 
   const { size, page } = clampPage(pageSize, pageNumber);
   const params = { PageSize: size, PageNumber: page };
-  if (quotaId) params.QuotaId = quotaId;
+  if (quotaId) {
+    params.QuotaId = quotaId;
+    if (verbose) params.Verbose = true;
+  }
   if (groups) params.ResourceGroupIds = groups;
 
   const r = await callPaiStudio({

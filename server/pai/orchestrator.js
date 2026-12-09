@@ -69,8 +69,8 @@ export function buildSchedulePlans({
 
   /** 不可释放的闲置（DLC）：只统计，不生成方案 */
   const unreleasable = workloads.filter((w) => (
-    String(w.workloadType || '').toLowerCase() !== 'dsw'
-    && (Number(w.idleCards) > 0 || (Number(w.avgUtilization) >= 0 && Number(w.avgUtilization) < 20))
+    String(w.workloadType || '').toLowerCase() === 'dlc'
+    && Number(w.idleCards) > 0
   ));
 
   const totalFreeNow = nodes.reduce((s, n) => s + Math.max(0, Number(n.freeCards) || 0), 0);
@@ -183,4 +183,19 @@ export function expandPlanSteps(plan) {
     desc: s.desc,
     reversible: s.action !== 'drain',
   }));
+}
+
+/** 仅把有明确队列证据、且尚未调度的任务列为排队。未知状态保留为未知。 */
+export function observeQueue(workloads = [], complete = false) {
+  const tasks = [];
+  let unknown = 0;
+  for (const w of workloads) {
+    const status = [w.queueStatus, w.phase, w.status].map((v) => String(v || '').toLowerCase());
+    if (w.scheduled || w.scheduledGpuCards > 0 || status.some((v) => /^(dequeued|running|succeeded|failed|stopped|deleted|terminated|completed|canceled|cancelled)$/.test(v))) continue;
+    if (w.id && (status.some((v) => /^(queued|enqueued|queuing|queueing)$/.test(v)) || (Date.parse(w.enqueuedAt) > 0 && !(Date.parse(w.dequeuedAt) > 0)))) {
+      tasks.push({ taskId: w.id, name: w.name, type: w.type, needCards: w.gpuCards, needCpu: w.cpuCores,
+        waitingSince: w.enqueuedAt, position: w.queuePosition, reason: w.reason, code: w.queueCode, codeType: w.queueCodeType });
+    } else unknown++;
+  }
+  return { tasks, complete: complete && unknown === 0, unknown };
 }
