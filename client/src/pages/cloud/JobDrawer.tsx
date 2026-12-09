@@ -15,6 +15,12 @@ import { AlertTriangle, Loader2, X } from 'lucide-react';
 import { apiFetch } from '../../api/client';
 
 interface JobEvent { Time?: string; Reason?: string; Message?: string; Type?: string }
+interface JobLogs {
+  ok: boolean; jobId: string; podId: string | null; scope: 'job' | 'pod';
+  lineCount: number; lines: string[]; total?: number | null;
+  pageNumber?: number; pageSize?: number; warning?: string;
+  code?: string; error?: string; permission?: { hint: string } | null;
+}
 interface JobDetail {
   ok: boolean;
   jobId: string;
@@ -39,6 +45,9 @@ export default function JobDrawer({ jobId, onClose }: { jobId: string; onClose: 
   const [ackRisk, setAckRisk] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [stopMsg, setStopMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [logs, setLogs] = useState<JobLogs | null>(null);
+  const [logsLoading, setLogsLoading] = useState(false);
+  const [logsOpen, setLogsOpen] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -54,6 +63,19 @@ export default function JobDrawer({ jobId, onClose }: { jobId: string; onClose: 
   }, [jobId]);
 
   useEffect(() => { void load(); }, [load]);
+
+  /** 任务级日志（一次拉一页，默认 200 行） */
+  const loadLogs = async () => {
+    setLogsLoading(true);
+    try {
+      const r = await apiFetch<JobLogs>(`/api/cloud/aliyun/jobs/${encodeURIComponent(jobId)}/logs?pageSize=200`);
+      setLogs(r);
+    } catch (e) {
+      setLogs({ ok: false, jobId, podId: null, scope: 'job', lineCount: 0, lines: [], error: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setLogsLoading(false);
+    }
+  };
 
   const doStop = async () => {
     setStopping(true);
@@ -215,6 +237,41 @@ export default function JobDrawer({ jobId, onClose }: { jobId: string; onClose: 
                 </div>
               </section>
             )}
+
+            {/* 训练日志：排障最常看的东西，放在事件之后 */}
+            <section>
+              <div className="flex items-center justify-between mb-1.5">
+                <h3 className="text-[11px] text-dark-500">训练日志</h3>
+                <button
+                  onClick={() => { setLogsOpen((v) => !v); if (!logs) void loadLogs(); }}
+                  disabled={logsLoading}
+                  className="text-[10px] px-2 py-0.5 rounded border border-dark-700 text-dark-400 hover:text-dark-200 disabled:opacity-50"
+                >
+                  {logsLoading ? '读取中…' : logsOpen ? '收起' : '查看日志'}
+                </button>
+              </div>
+
+              {logsOpen && (
+                <>
+                  {logs && !logs.ok && (
+                    <p className="text-[10px] text-amber-300/80">
+                      {logs.permission?.hint || logs.error || '读不到日志'}
+                    </p>
+                  )}
+                  {logs?.ok && (
+                    <div className="rounded-lg border border-dark-700/60 bg-dark-950 px-2 py-1.5">
+                      <p className="text-[10px] text-dark-600 mb-1">
+                        最近 {logs.lineCount} 行{logs.total ? ` · 共 ${logs.total}` : ''}
+                      </p>
+                      <pre className="max-h-64 overflow-auto text-[10px] leading-relaxed text-dark-300 whitespace-pre-wrap break-all font-mono">
+{logs.lines.join('\n')}
+                      </pre>
+                      <p className="text-[9px] text-amber-300/60 mt-1">{logs.warning}</p>
+                    </div>
+                  )}
+                </>
+              )}
+            </section>
 
             {detail.gaps.length > 0 && (
               <section>

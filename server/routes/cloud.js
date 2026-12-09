@@ -23,7 +23,7 @@ import { demoPaiState, demoLiveSnapshot } from '../demo/fixtures-pai.js';
 import { getLiveSnapshot, credentialsFromEnv, describeCredentials } from '../pai/live.js';
 import { getAttribution } from '../pai/attribution-live.js';
 import { getQuota, listNodes, listQuotaWorkloads } from '../pai/quota.js';
-import { getJob, getJobEvents, getJobMetrics, stopJob } from '../pai/dlc.js';
+import { getJob, getJobEvents, getJobMetrics, stopJob, getJobPagedLogs, getPodLogs } from '../pai/dlc.js';
 import { operateNode, NODE_OPERATIONS, explainNodeOpError } from '../pai/node-ops.js';
 import { buildSchedulePlans, expandPlanSteps, PLAN_RISK, observeQueue } from '../pai/orchestrator.js';
 import { suggestCards, profileByUser, estimateHeadroom } from '../pai/forecast.js';
@@ -591,7 +591,13 @@ export default function createCloudRouter({ ensureSettings, saveSettings }) {
       idleProtection: culler.ok ? culler.body : null,
       shutdownTimer: timer.ok ? timer.body : null,
       events: events.ok ? (events.body?.Events || events.body?.events || []) : null,
-      metrics: metrics.ok ? metrics.body : null,
+      /**
+       * 指标：PodMetrics 可能为 null（任务刚启动、或该 MetricType 本就无数据）。
+       * 返回 hasData 让前端决定「画图」还是「说明暂无」，而不是画一个空坐标系。
+       */
+      metrics: metrics.ok
+        ? { ...metrics.body, hasData: Array.isArray(metrics.body?.PodMetrics) && metrics.body.PodMetrics.length > 0 }
+        : null,
       /** 读不到的项与原因 —— 前端据此显示「缺什么权限」，而不是当页面坏了 */
       gaps,
     });
@@ -1150,9 +1156,8 @@ export default function createCloudRouter({ ensureSettings, saveSettings }) {
       getJob(base),
       getJobEvents({ ...base, pageSize: 50 }),
       // 指标要 MetricType；不给就跳过（不把"没指标"当成错误）
-      req.query.metricType
-        ? getJobMetrics({ ...base, metricType: String(req.query.metricType) })
-        : Promise.resolve({ ok: false, code: 'SKIPPED', error: '未指定 metricType' }),
+      // 默认给一个能直接出图的类型：前端不传也有内容，而不是一片「未指定」
+      getJobMetrics({ ...base, metricType: String(req.query.metricType || 'GpuCoreUsage') }),
     ]);
 
     const gaps = [];
@@ -1326,6 +1331,58 @@ export default function createCloudRouter({ ensureSettings, saveSettings }) {
         target: '假设目标利用率 75%',
         limitation: '这是线性假设下的实验估计，不代表真实卡数需求或可用余量；须以显存、并行拓扑及吞吐测试验证，不用于自动执行。',
       },
+    });
+  });
+
+  /**
+   * DLC 任务日志。
+   *
+   * 两种粒度：
+   *   · 任务级（默认）：`GetJobPagedLogs`，不需要先知道 PodId
+   *   · Pod 级（?podId=xxx）：`GetPodLogs`，PodId 必须来自 GetJob 的 Pods[]
+   *
+   * 安全口径：日志可能含训练代码打印的 token、数据路径，
+   * 所以不写进任何共享缓存、不返回给未授权请求；响应也标注了这一点。
+   */
+  router.get('/api/cloud/aliyun/jobs/:id/logs', async (req, res) => {
+    const { credentials, error, code } = dswCredentials(String(req.query.account || ''));
+    if (error) return res.status(409).json({ error, code });
+
+    const jobId = String(req.params.id || '');
+    const podId = String(req.query.podId || '');
+    const regionId = String(process.env.OPENLOG_PAI_REGION || 'cn-wulanchabu');
+    const workspaceId = resolveWorkspace(req);
+    const pageSize = Math.min(500, Math.max(1, Number(req.query.pageSize) || 200));
+    const pageNumber = Math.max(1, Number(req.query.pageNumber) || 1);
+
+    const r = podId
+      ? await getPodLogs({ credentials, regionId, workspaceId, jobId, podId, line: pageSize, offset: (pageNumber - 1) * pageSize })
+      : await getJobPagedLogs({ credentials, regionId, workspaceId, jobId, pageNumber, pageSize });
+
+    if (!r.ok) {
+      return res.status(502).json({
+        ok: false, jobId, podId: podId || null,
+        code: r.code, error: r.error,
+        permission: explainPermission(r.error),
+      });
+    }
+
+    // 两种接口的日志行字段名不同，且**每行是对象**（实测 {Content, Id}）而不是字符串。
+    // 这里统一成纯文本行，避免前端拿到 [object Object]。
+    const raw = r.body || {};
+    const src = raw.Logs || raw.LogLines || raw.LogsContent || raw.Content || [];
+    const asText = (x) => (typeof x === 'string' ? x : String(x?.Content ?? x?.content ?? x?.Message ?? ''));
+    const lines = (Array.isArray(src) ? src : [src]).map(asText).filter((x) => x !== '');
+    res.json({
+      ok: true,
+      jobId,
+      podId: podId || null,
+      scope: podId ? 'pod' : 'job',
+      lineCount: lines.length,
+      lines,
+      total: raw.TotalCount ?? null,
+      pageNumber, pageSize,
+      warning: '训练日志可能包含数据路径与凭证，请勿外传。',
     });
   });
 
