@@ -18,10 +18,15 @@ describe('DLC 任务详情', () => {
     expect(ROUTES).toContain("router.get('/api/cloud/aliyun/jobs/:id'");
   });
 
-  it('明确返回 canStop:false 与原因（不让前端猜）', () => {
-    expect(ROUTES).toContain('canStop: false');
+  it('canStop 由部署侧开关控制，不写死', () => {
+    // 权限到位后写死 false 会让功能永远不可用；这里守「可配置 + 有原因说明」
+    expect(ROUTES).toContain('OPENLOG_DLC_ALLOW_STOP');
     expect(ROUTES).toMatch(/stopReason/);
     expect(ROUTES).toMatch(/丢 checkpoint|丢训练/);
+  });
+
+  it('不做运行期探测（StopJob 是写操作，探测等于真停任务）', () => {
+    expect(ROUTES).toMatch(/不做运行期探测|不拿生产任务当探针/);
   });
 
   it('抽屉里没有停止按钮', () => {
