@@ -10,7 +10,7 @@
 export const DEFAULT_VISIBLE_COUNT = 60;
 export const LOAD_MORE_STEP = 120;
 
-export type ServerStatusFilter = 'all' | 'connected' | 'error' | 'disconnected';
+export type ServerStatusFilter = 'all' | 'connected' | 'error' | 'disconnected' | 'lost';
 
 export interface FilterableServer {
   id: string;

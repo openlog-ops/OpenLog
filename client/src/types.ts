@@ -17,7 +17,12 @@ export interface RemoteServer {
   logPath: string;
   watchFiles: string;
   lastConnected: string | null;
-  status: 'connected' | 'disconnected' | 'error';
+  /**
+   * lost = 曾经连上、后来异常断开（网络抖动 / 对端重启）。
+   * 与 disconnected 的区别是「谁断的」：disconnected 是用户主动点的，不该自动连回来；
+   * lost 是意外，后台会自动重连。
+   */
+  status: 'connected' | 'disconnected' | 'error' | 'lost';
   /** 最近一次连接失败的原因（连上后清空） */
   lastError?: string | null;
   lastErrorAt?: string | null;

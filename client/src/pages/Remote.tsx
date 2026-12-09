@@ -266,7 +266,10 @@ const ServerCard = ({ server, isActive, selected, onToggleSelect, onConnect, onD
           ? 'bg-green-500 shadow-[0_0_0_3px_rgba(34,197,94,0.15)]'
           : server.status === 'error'
             ? 'bg-red-500 shadow-[0_0_0_3px_rgba(239,68,68,0.15)]'
-            : 'bg-dark-600'
+            : server.status === 'lost'
+              // 异常断线：不是用户主动断的，也不是连不上 —— 用琥珀色表示「掉线重连中」
+              ? 'bg-amber-500 shadow-[0_0_0_3px_rgba(245,158,11,0.15)]'
+              : 'bg-dark-600'
       }`} />
       <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-dark-200">{server.name}</span>
       {/* 编辑/删除按钮：阻止冒泡，避免触发 onSelect */}
@@ -288,14 +291,21 @@ const ServerCard = ({ server, isActive, selected, onToggleSelect, onConnect, onD
     </div>
 
     {/* 失败原因 + 自动重连倒计时：让「红灯」变得可诊断 */}
-    {server.status === 'error' && (
-      <div className="mt-2 rounded-md border border-red-500/20 bg-red-500/10 px-2 py-1.5">
-        <p className="text-[11px] leading-snug text-red-300 break-all line-clamp-2" title={server.lastError || ''}>
-          {server.lastError || '连接失败'}
+    {(server.status === 'error' || server.status === 'lost') && (
+      <div className={`mt-2 rounded-md border px-2 py-1.5 ${
+        server.status === 'lost'
+          ? 'border-amber-500/20 bg-amber-500/10'
+          : 'border-red-500/20 bg-red-500/10'
+      }`}>
+        <p className={`text-[11px] leading-snug break-all line-clamp-2 ${
+          server.status === 'lost' ? 'text-amber-300' : 'text-red-300'
+        }`} title={server.lastError || ''}>
+          {server.status === 'lost' ? '连接中断' : '连接失败'}
+          {server.lastError ? ` · ${server.lastError}` : ''}
         </p>
         <p className="mt-0.5 text-[10px] text-dark-500">
-          {server.lastErrorAt ? `${new Date(server.lastErrorAt).toLocaleTimeString()} 失败` : ''}
-          {server.retryCount ? ` · 已重试 ${server.retryCount} 次，自动重连中` : ' · 自动重连中'}
+          {server.lastErrorAt ? `${new Date(server.lastErrorAt).toLocaleTimeString()}` : ''}
+          {server.retryCount ? ` · 已重试 ${server.retryCount} 次，自动重连中` : ' · 正在自动重连'}
         </p>
       </div>
     )}
@@ -374,7 +384,7 @@ export default function Remote() {
   const [showServerList, setShowServerList] = useState(true);
   // 1000 台规模：一次性渲染全部卡片会卡死浏览器，先按关键字/状态过滤，再做窗口化
   const [serverSearch, setServerSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'connected' | 'error' | 'disconnected'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'connected' | 'error' | 'disconnected' | 'lost'>('all');
   const [visibleCount, setVisibleCount] = useState(DEFAULT_VISIBLE_COUNT);
   const [dragOver, setDragOver] = useState(false);
 
@@ -830,11 +840,13 @@ export default function Remote() {
                 className="w-full rounded-lg border border-dark-800 bg-dark-900 py-1.5 pl-8 pr-2.5 text-xs text-dark-200 placeholder-dark-600 focus:border-accent-500/50 focus:outline-none"
               />
             </div>
-            <div className="grid grid-cols-4 gap-0.5 rounded-lg border border-dark-800 bg-dark-900/50 p-0.5">
+            <div className="grid grid-cols-5 gap-0.5 rounded-lg border border-dark-800 bg-dark-900/50 p-0.5">
               {([
                 ['all', '全部'],
                 ['connected', '已连接'],
                 ['error', '异常'],
+                // 掉线 = 曾连上后异常断开，后台正在自动重连；与「未连接」（用户主动断）区分
+                ['lost', '掉线'],
                 ['disconnected', '未连接'],
               ] as const).map(([value, label]) => (
                 <button

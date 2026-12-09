@@ -529,12 +529,26 @@ export async function connectServer(id) {
     
     // 必须挂：node-ssh 在 'ready' 之后移除了它唯一的 error 监听者，
     // 不挂的话这个连接后续任何 socket 错误都会升级成 uncaughtException 并终止进程。
-    guardSshConnection(ssh, `服务器 ${server.name || id}`, () => {
-      // 连接已不可用：从连接表摘除，让上层按「未连接」处理（UI 会提示重连）
+    guardSshConnection(ssh, `服务器 ${server.name || id}`, (err) => {
+      /**
+       * 连接异常断开。
+       *
+       * 状态必须和「用户主动断开」分开：
+       *   · disconnected = 用户点了「断开」，不该自作主张连回来
+       *   · lost         = 网络抖动 / 对端重启导致，应当自动重连
+       *
+       * 之前两种情况都写 'disconnected'，而自动重连只挑 'error' 的机器重试 ——
+       * 于是异常断线的机器永远停在「已断开」，只能靠人点「重连」。
+       */
       if (sshConnections.get(id) === ssh) {
         sshConnections.delete(id);
         const srv = servers.find(x => x.id === id);
-        if (srv) { srv.status = 'disconnected'; saveServer(id); }
+        if (srv) {
+          srv.status = 'lost';
+          srv.lastError = errorMessage(err);
+          srv.lastErrorAt = new Date().toISOString();
+          saveServer(id);
+        }
       }
     });
     
@@ -631,7 +645,9 @@ const RECONNECT_MAX_PER_PASS = Number(process.env.OPENLOG_RECONNECT_MAX_PER_PASS
 export async function runReconnectPass(now = Date.now(), connect = connectServer) {
   const due = servers
     .filter(s => {
-      if (s.status !== 'error') return false;
+      // 'lost' = 异常断线（网络抖动/对端重启），必须重连；
+      // 'disconnected' = 用户主动断开，不碰它。
+      if (s.status !== 'error' && s.status !== 'lost') return false;
       const st = retryState.get(s.id);
       return !st || !st.nextAt || st.nextAt <= now;
     })
