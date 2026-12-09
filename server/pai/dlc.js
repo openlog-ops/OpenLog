@@ -516,6 +516,75 @@ export async function getPodEvents({ credentials, regionId, jobId, podId, worksp
 }
 
 /**
+ * 任务级聚合日志（分页）。
+ *
+ * 与 Pod 级日志的区别：这里一次拿整个任务的日志行，不需要先知道 PodId，
+ * 排障时最常用。`GetPodLogs` 更细（单 Pod），但要求 PodId 来自 `getJob().Pods[].PodId`。
+ *
+ * 注意：日志内容可能含训练代码打印的路径、token 等敏感信息，
+ * 调用方（路由层）要限制可见范围，不要把它塞进公开响应缓存。
+ *
+ * @param {object} opts
+ * @param {object} opts.credentials
+ * @param {string} opts.regionId
+ * @param {string} opts.jobId
+ * @param {number} [opts.pageNumber=1]
+ * @param {number} [opts.pageSize=100]
+ * @param {string} [opts.startTime] UTC
+ * @param {string} [opts.endTime]   UTC
+ * @param {string} [opts.workspaceId]
+ */
+export async function getJobPagedLogs({
+  credentials, regionId, jobId, pageNumber = 1, pageSize = 100,
+  startTime, endTime, workspaceId, timeoutMs,
+}) {
+  if (!jobId) throw new Error('缺少 jobId');
+  return callDlc({
+    action: 'GetJobPagedLogs',
+    regionId,
+    pathname: `${DLC_API_PREFIX}/jobs/${seg(jobId)}/pagedlogs`,
+    params: compactParams({
+      PageNumber: pageNumber,
+      PageSize: pageSize,
+      StartTime: startTime,
+      EndTime: endTime,
+      WorkspaceId: workspaceId,
+    }),
+    credentials,
+    timeoutMs,
+  });
+}
+
+/**
+ * 单个 Pod 的日志。
+ *
+ * PodId 必须来自 `getJob()` 的 `Pods[].PodId` —— 编一个会吃 400 InvalidParameter。
+ *
+ * @param {object} opts
+ * @param {object} opts.credentials
+ * @param {string} opts.regionId
+ * @param {string} opts.jobId
+ * @param {string} opts.podId
+ * @param {number} [opts.offset]
+ * @param {number} [opts.line]  一次取多少行
+ * @param {string} [opts.workspaceId]
+ */
+export async function getPodLogs({
+  credentials, regionId, jobId, podId, offset, line, workspaceId, timeoutMs,
+}) {
+  if (!jobId) throw new Error('缺少 jobId');
+  if (!podId) throw new Error('缺少 podId（需从 getJob 的 Pods[].PodId 取）');
+  return callDlc({
+    action: 'GetPodLogs',
+    regionId,
+    pathname: `${DLC_API_PREFIX}/jobs/${seg(jobId)}/pods/${seg(podId)}/logs`,
+    params: compactParams({ Offset: offset, Line: line, WorkspaceId: workspaceId }),
+    credentials,
+    timeoutMs,
+  });
+}
+
+/**
  * 可用规格清单（卡型 / CPU / 内存 / 是否可售）。不需要 WorkspaceId —— 实测 200。
  *
  * @param {object} opts
