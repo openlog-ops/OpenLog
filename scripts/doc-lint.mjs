@@ -53,6 +53,27 @@ const extraKeywords = kwIdx >= 0 && args[kwIdx + 1]
 
 let lines = text.split('\n');
 
+/**
+ * 忽略区标记：`<!-- doc-lint:ignore-start -->` 与 `<!-- doc-lint:ignore-end -->` 之间的内容
+ * 不参与任何检查。
+ *
+ * 为什么需要：文档里**描述检查规则**的那一节，必然包含被检查的关键词
+ * （比如「过期标记：需要你决定 / 待定 / TODO」）。
+ * 检查器读到自己要抓的词，就会把规则说明当成实际残留报出来 —— 又一次自指。
+ *
+ * 这跟 prettier-ignore / markdownlint-disable 是同一类解法：
+ * 用显式标记把「元内容」隔离，而不是靠外部参数记得排除。
+ */
+{
+  let skipping = false;
+  for (let i = 0; i < lines.length; i += 1) {
+    if (lines[i].includes('doc-lint:ignore-start')) { skipping = true; lines[i] = ''; continue; }
+    if (lines[i].includes('doc-lint:ignore-end')) { skipping = false; lines[i] = ''; continue; }
+    if (skipping) lines[i] = '';
+  }
+  text = lines.join('\n');
+}
+
 // 排除指定章节（从该标题行起，到下一个同级或更高级标题为止）
 if (excludeSection) {
   const start = lines.findIndex((l) => /^#{2,3}\s/.test(l) && l.includes(excludeSection));
