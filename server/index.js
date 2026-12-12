@@ -4140,6 +4140,7 @@ function startMaintenance() {
       mode: process.env.OPENLOG_PAI_ZOMBIE_MODE === 'full' ? 'full' : 'notify',
       state: paiZombieState,
       intervalMs: envPositiveInt(process.env.OPENLOG_PAI_ZOMBIE_INTERVAL_MS, 10 * 60_000),
+      // 启动阶段告警阈值（默认 20 分钟，只告警不停止）
       getContext: () => {
         const cred = credentialsFromEnv();
         if (!cred) return null;

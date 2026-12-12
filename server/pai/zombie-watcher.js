@@ -49,6 +49,20 @@ async function readProgress(scope, jobId, workspaceId) {
   }
 }
 
+/**
+ * 启动阶段的告警阈值（派单 2026-12-12 批准）。
+ *
+ * 背景：镜像不可用时任务会停在 `EnvPreparing` 十几分钟不前进，而僵尸检测靠
+ * 训练日志进度，这个阶段根本没有日志 → 走「抽不到进度跳过」的保守分支 → 抓不到。
+ *
+ * **硬约束（管理员 2026-12-12）**：这条只告警，**永不调用 stopJob**。
+ * 阈值 20 分钟（正常 EnvPreparing 约 1–3 分钟）。
+ */
+export const STARTUP_WARN_MS = Number(process.env.OPENLOG_PAI_STARTUP_WARN_MINUTES || 20) * 60_000;
+
+/** 处于这些状态的任务属于「启动中」 */
+const STARTUP_STATES = new Set(['Creating', 'EnvPreparing']);
+
 export function createZombieWatcher({
   enabled = false,
   /**
@@ -153,6 +167,61 @@ export function createZombieWatcher({
           status: 'Running',
           progress,
         });
+      }
+
+      /**
+       * 启动阶段超时检测（只告警，绝不停止）。
+       *
+       * 与僵尸检测完全独立：
+       *   · 判据不同：这个是「状态停留时长」，僵尸是「训练进度是否前进」
+       *   · 处置不同：这个**永不 stopJob**，僵尸在 full 模式下会停
+       * 状态用独立前缀 `startup:` 存，避免与僵尸状态互相污染。
+       */
+      const startupAlerts = [];
+      for (const w of candidates) {
+        const jobId = String(w.id);
+        const detail = await getJob({ ...scope, jobId }).catch(() => null);
+        if (!detail?.ok) continue;
+        const status = String(detail.body?.Status || '');
+        const key = `startup:${jobId}`;
+        if (!STARTUP_STATES.has(status)) {
+          // 已经离开启动阶段，清掉计时
+          state.delete(key);
+          continue;
+        }
+        const prev = state.get(key);
+        const enteredAt = prev?.enteredAt ?? now();
+        if (!prev) state.set(key, { enteredAt, notified: false });
+        const stuckMs = now() - enteredAt;
+        if (stuckMs >= STARTUP_WARN_MS && !prev?.notified) {
+          startupAlerts.push({
+            jobId,
+            name: detail.body?.DisplayName || w.name || jobId,
+            status,
+            minutes: Math.round(stuckMs / 60000),
+          });
+          state.set(key, { enteredAt, notified: true });
+          // 只告警一次；恢复后重新计时（离开启动阶段会删键）
+        }
+      }
+
+      for (const a of startupAlerts) {
+        const message = {
+          title: `任务启动超时：${a.name}`,
+          markdown: [
+            `**任务**：${a.name}（\`${a.jobId}\`）`,
+            `**当前状态**：${a.status}`,
+            `**停留时长**：${a.minutes} 分钟（阈值 ${STARTUP_WARN_MS / 60000} 分钟）`,
+            '',
+            '常见原因：镜像拉取失败、镜像不存在、节点资源不足。',
+            '**本告警只提示，不会自动停止任务。** 请人工确认。',
+          ].join('\n'),
+          level: 'warning',
+        };
+        if (ctx.webhook) {
+          await sendFeishu(ctx.webhook, message).catch(() => null);
+        }
+        logger.warn?.(`[僵尸巡检][启动超时] ${a.jobId} 停在 ${a.status} ${a.minutes} 分钟（仅告警，不停止）`);
       }
 
       const { actions, nextState, notes } = detectZombies(observed, state, { now: now() });

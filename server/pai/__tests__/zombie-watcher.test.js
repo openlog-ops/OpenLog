@@ -291,3 +291,70 @@ describe('取数可信度（本轮修正）', () => {
     expect(r.checked).toBe(0);
   });
 });
+
+describe('启动阶段超时（管理员批准：只告警，永不停止）', () => {
+  const STARTUP_WARN_MS = 20 * 60_000;
+
+  it('停在 EnvPreparing 超阈值 → 发告警，但 stopJob 一次都不调', async () => {
+    reset();
+    jobs.push({ JobId: 'stuck1', JobType: 'DLC', Status: 'EnvPreparing', DisplayName: 'bad-image', ResourceConfig: { GPU: 8 } });
+    logs.set('stuck1', []);   // 启动阶段没有进度日志
+    const state = new Map();
+    let t = 1_800_000_000_000;
+    const w = createZombieWatcher({ enabled: true, mode: 'full', getContext: ctx, logger: silent, state, now: () => t });
+
+    await w.tick();                    // 首次：记录进入时间
+    t += STARTUP_WARN_MS + 60_000;     // 超过 20 分钟
+    await w.tick();                    // 应告警
+
+    expect(stops).toEqual([]);         // ← 硬约束：永不停止
+    expect(state.get('startup:stuck1')?.notified).toBe(true);
+  });
+
+  it('未到阈值时不告警', async () => {
+    reset();
+    jobs.push({ JobId: 'stuck2', JobType: 'DLC', Status: 'Creating', DisplayName: 'starting', ResourceConfig: { GPU: 8 } });
+    const state = new Map();
+    let t = 1_800_000_000_000;
+    const lines = [];
+    const w = createZombieWatcher({ enabled: true, getContext: ctx, logger: { log: (m) => lines.push(String(m)), warn: (m) => lines.push(String(m)) }, state, now: () => t });
+    await w.tick();
+    t += 5 * 60_000;                   // 只有 5 分钟
+    await w.tick();
+    expect(lines.some((l) => l.includes('启动超时'))).toBe(false);
+    expect(stops).toEqual([]);
+  });
+
+  it('进入 Running 后清掉启动计时', async () => {
+    reset();
+    const job = { JobId: 'stuck3', JobType: 'DLC', Status: 'EnvPreparing', DisplayName: 'x', ResourceConfig: { GPU: 8 } };
+    jobs.push(job);
+    logs.set('stuck3', ['PROGRESS {"step":1,"epoch":1}']);
+    const state = new Map();
+    let t = 1_800_000_000_000;
+    const w = createZombieWatcher({ enabled: true, getContext: ctx, logger: silent, state, now: () => t });
+    await w.tick();
+    expect(state.has('startup:stuck3')).toBe(true);
+    job.Status = 'Running';            // 起来了
+    t += 60_000;
+    await w.tick();
+    expect(state.has('startup:stuck3')).toBe(false);
+  });
+
+  it('只告警一次，不每轮重复刷', async () => {
+    reset();
+    jobs.push({ JobId: 'stuck4', JobType: 'DLC', Status: 'EnvPreparing', DisplayName: 'x', ResourceConfig: { GPU: 8 } });
+    const state = new Map();
+    let t = 1_800_000_000_000;
+    const warns = [];
+    const w = createZombieWatcher({ enabled: true, getContext: ctx, logger: { log: () => {}, warn: (m) => warns.push(String(m)) }, state, now: () => t });
+    await w.tick();
+    t += STARTUP_WARN_MS + 60_000;
+    await w.tick();                    // 第一次告警
+    const first = warns.filter((m) => m.includes('启动超时')).length;
+    t += 10 * 60_000;
+    await w.tick();                    // 再过 10 分钟
+    const second = warns.filter((m) => m.includes('启动超时')).length;
+    expect(second).toBe(first);        // 没有新增
+  });
+});
