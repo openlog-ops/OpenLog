@@ -156,7 +156,7 @@ try {
     const js = sentBody.body.JobSpecs?.[0] || {};
     log(`  AssignNodeSpec 入参：${js.AssignNodeSpec ? JSON.stringify(js.AssignNodeSpec) : '(未指定)'}`);
     log(`  ResourceConfig 入参：${JSON.stringify(js.ResourceConfig)}`);
-    log(`  EcsSpec 入参：${JSON.stringify(js.EcsSpec)}　ResourceId：${sentBody.body.ResourceId}`);
+    log(`  EcsSpec 入参：${JSON.stringify(js.EcsSpec)} ResourceId：${sentBody.body.ResourceId}`);
   }
   const created = await createJob({ ...scope, spec, allowCreate: true });
   if (!created.ok) {
