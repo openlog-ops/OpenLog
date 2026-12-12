@@ -59,22 +59,54 @@ let lines = text.split('\n');
  *
  * 为什么需要：文档里**描述检查规则**的那一节，必然包含被检查的关键词
  * （比如「过期标记：需要你决定 / 待定 / TODO」）。
- * 检查器读到自己要抓的词，就会把规则说明当成实际残留报出来 —— 又一次自指。
+ * 检查器读到自己要抓的词，就会把规则说明当成实际残留报出来 —— 自指。
  *
- * 这跟 prettier-ignore / markdownlint-disable 是同一类解法：
- * 用显式标记把「元内容」隔离，而不是靠外部参数记得排除。
+ * **但豁免必须留痕。** 对抗测试发现的问题：不加护栏时，把真问题塞进 ignore 区
+ * 就能让「② 过期标记 ✓」通过，而文档外观完全正常 —— 这是静默失败。
+ *
+ * 所以这里做三件事：
+ *   ① 记录每个 ignore 区的起止行号与行数
+ *   ② 运行结束统一打印「跳过 N 行（Lx-Ly）」
+ *   ③ 超过阈值（默认 20 行）或超过全文 10% 时告警
  */
+const ignoreRanges = [];
+let unclosedIgnoreAt = 0;
+const IGNORE_MAX_LINES = Number(process.env.DOC_LINT_IGNORE_MAX || 20);
 {
-  let skipping = false;
+  let openAt = -1;
   for (let i = 0; i < lines.length; i += 1) {
-    if (lines[i].includes('doc-lint:ignore-start')) { skipping = true; lines[i] = ''; continue; }
-    if (lines[i].includes('doc-lint:ignore-end')) { skipping = false; lines[i] = ''; continue; }
-    if (skipping) lines[i] = '';
+    if (lines[i].includes('doc-lint:ignore-start')) {
+      openAt = i;
+      lines[i] = '';
+      continue;
+    }
+    if (lines[i].includes('doc-lint:ignore-end')) {
+      lines[i] = '';
+      if (openAt >= 0) {
+        ignoreRanges.push({ from: openAt + 1, to: i + 1, lines: i - openAt - 1 });
+        openAt = -1;
+      }
+      continue;
+    }
+    if (openAt >= 0) lines[i] = '';
   }
+  /**
+   * 未闭合的 ignore-start 是**硬错误**：它会让其后全部内容静默失效 ——
+   * 等于把整篇文档从检查里摘出去，而外观毫无异常。
+   * 这里只记录，计入 hardErrors 放在下面统一处理（那时 counters 已就绪）。
+   */
+  if (openAt >= 0) unclosedIgnoreAt = openAt + 1;
   text = lines.join('\n');
 }
 
-// 排除指定章节（从该标题行起，到下一个同级或更高级标题为止）
+/**
+ * `--exclude-section <标题关键词>`：按标题排除整节。
+ *
+ * 与 ignore 区并存，因为用途不同：
+ *   · ignore 区：作者显式标记「这段是元内容」，跟着文件走
+ *   · --exclude-section：读者临时排除某节做对照，不用改文件
+ * 两者都会在「⑤.5 ignore 区」段留痕（见下方），不允许静默豁免。
+ */
 if (excludeSection) {
   const start = lines.findIndex((l) => /^#{2,3}\s/.test(l) && l.includes(excludeSection));
   if (start >= 0) {
@@ -84,14 +116,22 @@ if (excludeSection) {
       const m = /^(#+)\s/.exec(lines[i]);
       if (m && m[1].length <= level) { end = i; break; }
     }
-    // 用空行占位，保持行号不变（where() 输出的 L 号仍然对得上原文）
     for (let i = start; i < end; i += 1) lines[i] = '';
     text = lines.join('\n');
-    console.log(`（已排除章节「${excludeSection}」L${start + 1}-L${end}，避免自指）\n`);
+    ignoreRanges.push({ from: start + 1, to: end, lines: end - start - 1, via: 'exclude-section' });
+    console.log(`（已按 --exclude-section 排除「${excludeSection}」L${start + 1}-L${end}）\n`);
   }
 }
 
 let hardErrors = 0;
+
+// 未闭合 ignore 区：最先计入，且必须单独可见
+if (unclosedIgnoreAt) {
+  hardErrors += 1;
+  console.log('=== ⓪ ignore 区完整性 ===');
+  console.log(`  ✗ 未闭合的 ignore-start（L${unclosedIgnoreAt}）—— 其后所有内容都不会被检查`);
+  console.log('    这通常意味着有人想把整篇文档排除在检查之外');
+}
 
 /**
  * 统计某关键词出现次数。
@@ -198,6 +238,40 @@ if (extraKeywords.length) {
     console.log(`  ${kw}\t${count(kw)}`);
   }
   console.log('  ↑ 以上由脚本现算，不是手写');
+}
+
+// ── ⑤.5 ignore 区留痕（豁免必须可见）───────────────────
+console.log('=== ⑤.5 ignore 区 ===');
+{
+  // 用 unclosedIgnoreAt 判断，不能再看 lines —— 处理阶段已把标记行清空
+  if (!ignoreRanges.length && !unclosedIgnoreAt) {
+    console.log('  ✓ 无 ignore 区（全文均参与检查）');
+  } else {
+    const totalSkipped = ignoreRanges.reduce((a, r) => a + r.lines, 0);
+    for (const r of ignoreRanges) {
+      const via = r.via === 'exclude-section' ? '（--exclude-section）' : '（ignore 区）';
+      console.log(`  · L${r.from}-L${r.to} 跳过 ${r.lines} 行${via}`);
+    }
+    console.log(`  合计跳过 ${totalSkipped} 行 / 全文 ${lines.length} 行`
+      + `（${(totalSkipped / Math.max(1, lines.length) * 100).toFixed(1)}%）`);
+    /**
+     * 长度告警只针对**文件内的 ignore 区**，不针对 `--exclude-section`。
+     *
+     * 区别在豁免的性质：
+     *   · ignore 区是作者写进文件的永久豁免 —— 藏真问题的风险在这里
+     *   · --exclude-section 是读者临时做的对照排除（跑完就没了）
+     * 所以前者超长要拦，后者超长只是覆盖度低，由下面的比例检查统一管。
+     */
+    const authorIgnores = ignoreRanges.filter((r) => r.via !== 'exclude-section');
+    if (authorIgnores.some((r) => r.lines > IGNORE_MAX_LINES)) {
+      console.log(`  ⚠ 文件内的 ignore 区超过 ${IGNORE_MAX_LINES} 行 —— 确认里面没有藏真问题`);
+      hardErrors += 1;
+    }
+    if (totalSkipped / Math.max(1, lines.length) > 0.1) {
+      console.log('  ⚠ 跳过内容超过全文 10% —— 检查覆盖度不足，请缩小 ignore 区');
+      hardErrors += 1;
+    }
+  }
 }
 
 // ── ⑥ 结构指纹 ──────────────────────────────────────────
