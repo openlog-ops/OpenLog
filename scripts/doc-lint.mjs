@@ -250,7 +250,11 @@ console.log('=== ⑤.5 ignore 区 ===');
     const totalSkipped = ignoreRanges.reduce((a, r) => a + r.lines, 0);
     for (const r of ignoreRanges) {
       const via = r.via === 'exclude-section' ? '（--exclude-section）' : '（ignore 区）';
-      console.log(`  · L${r.from}-L${r.to} 跳过 ${r.lines} 行${via}`);
+      // 两种口径都给：区间长度（含标记行）与实际未检查的内容行数
+      // 只给一个会让读者数出不同的数，进而怀疑整份输出
+      const span = r.to - r.from + 1;
+      const markNote = r.via === 'exclude-section' ? '' : `（区间 ${span} 行 − 2 行标记 = ${r.lines} 行内容）`;
+      console.log(`  · L${r.from}-L${r.to} 跳过 ${r.lines} 行内容${markNote}${via}`);
     }
     console.log(`  合计跳过 ${totalSkipped} 行 / 全文 ${lines.length} 行`
       + `（${(totalSkipped / Math.max(1, lines.length) * 100).toFixed(1)}%）`);
