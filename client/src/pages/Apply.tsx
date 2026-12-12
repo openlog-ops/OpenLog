@@ -181,7 +181,15 @@ export default function ApplyPage() {
   };
 
   if (loading) {
-    return <p className="flex items-center gap-2 text-sm text-dark-500"><Loader2 className="h-4 w-4 animate-spin" />读取中…</p>;
+    // 骨架而不是一行「读取中」：申请页首屏要等资格检查 + 列表两个接口，
+    // 骨架能让布局先稳住，不会先闪一下空页再跳出内容
+    return (
+      <div className="space-y-4">
+        <div className="h-8 w-40 animate-pulse rounded bg-dark-800/50" />
+        <div className="h-32 animate-pulse rounded-xl bg-dark-800/40" />
+        <div className="h-48 animate-pulse rounded-xl bg-dark-800/40" />
+      </div>
+    );
   }
 
   return (
@@ -196,6 +204,8 @@ export default function ApplyPage() {
       {msg && (
         <p role="status" className={`rounded-lg border px-3 py-2 text-xs ${msg.ok ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300' : 'border-amber-500/40 bg-amber-500/10 text-amber-300'}`}>
           {msg.text}
+          {/* 失败时告诉人「表单内容还在」—— 否则会以为要重新填一遍 */}
+          {!msg.ok && elig?.eligible && <span className="ml-1 text-dark-400">（表单内容已保留，修改后可再次提交）</span>}
         </p>
       )}
 

@@ -60,8 +60,68 @@ async function readProgress(scope, jobId, workspaceId) {
  */
 export const STARTUP_WARN_MS = Number(process.env.OPENLOG_PAI_STARTUP_WARN_MINUTES || 20) * 60_000;
 
+/**
+ * 巡检取数的并发度（P2.2 第 2 项）。
+ *
+ * 为什么要并发：一轮巡检要对每个候选任务调一次 `GetJob` 核实状态。
+ * 串行时 18 个任务 ≈ 18 × 单次耗时；任务涨到几百就会把一轮拖到超过巡检间隔，
+ * 结果是「轮次重叠 / 永远跑不完」。
+ *
+ * 为什么是 6 而不是更高：PAI 的 API 有 QPS 限制，撞限会返回 429/Throttling，
+ * 反而更慢。6 是经验值 —— 单轮 18 个任务约 3 批。
+ */
+export const GETJOB_CONCURRENCY = Number(process.env.OPENLOG_PAI_GETJOB_CONCURRENCY || 6);
+
+/** 单个 GetJob 的退避：失败一次后等这么久再试一次 */
+export const GETJOB_RETRY_DELAY_MS = Number(process.env.OPENLOG_PAI_GETJOB_RETRY_DELAY_MS || 250);
+
 /** 处于这些状态的任务属于「启动中」 */
 const STARTUP_STATES = new Set(['Creating', 'EnvPreparing']);
+
+/**
+ * 限并发映射。
+ *
+ * 语义保证：
+ *   · 任一项抛错**不影响其它项**（该项结果为 undefined，由调用方跳过）
+ *   · 输出顺序与输入顺序一致
+ *   · 并发数不超过 limit
+ *
+ * @param {Array} items
+ * @param {number} limit
+ * @param {(item:any, index:number)=>Promise<any>} fn
+ */
+export async function mapLimit(items, limit, fn) {
+  const list = Array.isArray(items) ? items : [];
+  const results = new Array(list.length);
+  const width = Math.max(1, Math.min(Number(limit) || 1, list.length));
+  let cursor = 0;
+  const workers = Array.from({ length: width }, async () => {
+    for (;;) {
+      const i = cursor++;
+      if (i >= list.length) return;
+      try {
+        results[i] = await fn(list[i], i);
+      } catch {
+        results[i] = undefined;   // 单项失败不传播
+      }
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
+/**
+ * 带一次退避重试的 GetJob。
+ *
+ * 为什么要重试：巡检是后台循环，偶发网络抖动会让任务被误判成「查不到」，
+ * 而查不到 = 跳过判定 = 漏检。一次短退避重试能吃掉大部分抖动。
+ */
+async function getJobWithRetry(scope, jobId, { delayMs = GETJOB_RETRY_DELAY_MS } = {}) {
+  const first = await getJob({ ...scope, jobId }).catch(() => null);
+  if (first?.ok) return first;
+  if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs));
+  return getJob({ ...scope, jobId }).catch(() => null);
+}
 
 export function createZombieWatcher({
   enabled = false,
@@ -129,15 +189,17 @@ export function createZombieWatcher({
         .filter((w) => String(w.id || '') && !/^dsw-/i.test(String(w.id)))
         .filter((w) => !/DSW/i.test(String(w.type || '')));
 
-      const running = [];
-      for (const w of candidates) {
-        const jobId = String(w.id);
-        // 用 GetJob 核实真实状态；拿不到就跳过（不猜测）
-        const detail = await getJob({ ...scope, jobId }).catch(() => null);
-        if (!detail?.ok) continue;
-        if (String(detail.body?.Status || '') !== 'Running') continue;
-        running.push({ ...w, _detail: detail.body });
-      }
+      /**
+       * 并发核实真实状态（P2.2 第 2 项）。
+       *
+       * 串行时一轮 18 个任务要 18 次串行往返；任务涨到几百就拖垮一轮。
+       * 改并发后顺序不变、单项失败不影响其它（mapLimit 保证）。
+       */
+      const verified = await mapLimit(candidates, GETJOB_CONCURRENCY, async (w) => {
+        const detail = await getJobWithRetry(scope, String(w.id));
+        return detail?.ok ? { ...w, _detail: detail.body } : null;
+      });
+      const running = verified.filter((w) => w && String(w._detail?.Status || '') === 'Running');
 
       // 逐个读进度：串行 + 小幅并发会让这段代码更难读，任务数是几十级，串行可接受
       const observed = [];
@@ -178,10 +240,15 @@ export function createZombieWatcher({
        * 状态用独立前缀 `startup:` 存，避免与僵尸状态互相污染。
        */
       const startupAlerts = [];
-      for (const w of candidates) {
+      /**
+       * 启动阶段检测复用上面 `verified` 的 GetJob 结果 ——
+       * 同一轮里对同一个任务查两次是浪费，而且第二次可能拿到不同状态，
+       * 导致「僵尸判定」与「启动超时」看到不一致的事实。
+       */
+      for (const w of verified) {
+        if (!w) continue;
         const jobId = String(w.id);
-        const detail = await getJob({ ...scope, jobId }).catch(() => null);
-        if (!detail?.ok) continue;
+        const detail = { ok: true, body: w._detail };
         const status = String(detail.body?.Status || '');
         const key = `startup:${jobId}`;
         if (!STARTUP_STATES.has(status)) {

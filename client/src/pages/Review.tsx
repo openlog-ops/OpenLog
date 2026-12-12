@@ -252,17 +252,38 @@ export default function Review() {
       </header>
 
       {msg && (
-        <p role="status" className={`rounded-lg border px-3 py-2 text-xs ${msg.ok ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300' : 'border-amber-500/40 bg-amber-500/10 text-amber-300'}`}>
-          {msg.text}
-        </p>
+        <div role="status" className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${msg.ok ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300' : 'border-amber-500/40 bg-amber-500/10 text-amber-300'}`}>
+          <span>{msg.text}</span>
+          {!msg.ok && (
+            <button type="button" className={btn} onClick={() => void load()} disabled={loading}>
+              重试
+            </button>
+          )}
+        </div>
       )}
 
       <div className="grid gap-4 lg:grid-cols-[300px_1fr]">
         {/* 待审列表 */}
         <section className="glass max-h-[70vh] space-y-1 overflow-y-auto rounded-xl p-3">
           <h2 className="mb-2 text-xs font-semibold text-dark-300">申请（{rows.length}）</h2>
-          {loading && <p className="flex items-center gap-2 text-xs text-dark-500"><Loader2 className="h-3 w-3 animate-spin" />读取中…</p>}
-          {!loading && rows.length === 0 && <p className="text-xs text-dark-500">{filter === 'pending' ? '没有待审批的申请。' : '还没有申请。'}</p>}
+          {loading && (
+            <div className="space-y-1.5" aria-label="加载中">
+              {[0, 1, 2].map((i) => (
+                <div key={i} className="h-12 animate-pulse rounded border border-dark-700/40 bg-dark-800/40" />
+              ))}
+            </div>
+          )}
+          {/* 空态要区分「筛选后为空」与「真的没有」—— 否则管理员会以为系统没数据 */}
+          {!loading && rows.length === 0 && (
+            <div className="py-2 text-xs text-dark-500">
+              {filter === 'pending' ? (
+                <>
+                  <p>没有待审批的申请。</p>
+                  <button type="button" className={`${btn} mt-1.5`} onClick={() => setFilter('all')}>看全部申请</button>
+                </>
+              ) : <p>还没有任何申请。</p>}
+            </div>
+          )}
           {rows.map((r) => (
             <button
               key={r.id}
@@ -282,7 +303,13 @@ export default function Review() {
 
         {/* 复核面板 */}
         <section className="glass space-y-3 rounded-xl p-4">
-          {!selected && <p className="text-xs text-dark-500">从左边选择一条申请。</p>}
+          {!selected && (
+            <div className="py-8 text-center text-xs text-dark-500">
+              {rows.length === 0
+                ? '当前没有可复核的申请。'
+                : '从左边选择一条申请开始复核。'}
+            </div>
+          )}
           {selected && (
             <>
               <div>
@@ -319,8 +346,22 @@ export default function Review() {
                 </div>
               </div>
 
+              {/*
+                stale 视觉反馈（P2.2 第 3 项）：
+                改规格后三块结论整块变灰 + 顶部一条醒目提示。
+                原来只有一行小字「规格已改，结论作废」，很容易被忽略 ——
+                而这三块结论是批准的依据，用错结论比看不到结论更危险。
+              */}
+              {stale && (advice || precheck) && (
+                <p className="rounded border border-amber-500/50 bg-amber-500/10 px-2 py-1.5 text-[11px] text-amber-300">
+                  ⚠ 规格已修改，下面三块结论是基于**旧规格**的，已失效。请点「重新预检」。
+                </p>
+              )}
+
               {/* ① 大模型意见 */}
-              <div className="rounded border border-sky-500/30 bg-sky-500/5 p-2">
+              <div className={`rounded border p-2 transition-opacity ${
+                stale && advice ? 'border-dark-700/40 opacity-40' : 'border-sky-500/30 bg-sky-500/5'
+              }`}>
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-[10px] text-sky-300">① 大模型复核</span>
                   {advice && <span className={`rounded px-1.5 py-0.5 text-[10px] ${VERDICT[advice.verdict].cls}`}>{VERDICT[advice.verdict].label}</span>}
@@ -336,7 +377,9 @@ export default function Review() {
               </div>
 
               {/* ② 准入校验 */}
-              <div className="rounded border border-dark-700/60 p-2">
+              <div className={`rounded border border-dark-700/60 p-2 transition-opacity ${
+                stale && advice ? 'opacity-40' : ''
+              }`}>
                 <span className="text-[10px] text-dark-400">② 准入校验（输出路径 / 时长）</span>
                 {!advice && <p className="mt-1 text-[11px] text-dark-500">未预检</p>}
                 {advice && advice.admission.ok && advice.checks.length === 0 && (
@@ -357,7 +400,9 @@ export default function Review() {
               </div>
 
               {/* ③ 资源预检 */}
-              <div className="rounded border border-dark-700/60 p-2">
+              <div className={`rounded border border-dark-700/60 p-2 transition-opacity ${
+                stale && precheck ? 'opacity-40' : ''
+              }`}>
                 <span className="text-[10px] text-dark-400">③ 资源预检（实时节点余量）</span>
                 {!precheck && <p className="mt-1 text-[11px] text-dark-500">未预检</p>}
                 {precheck && (

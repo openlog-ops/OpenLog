@@ -358,3 +358,115 @@ describe('启动阶段超时（管理员批准：只告警，永不停止）', (
     expect(second).toBe(first);        // 没有新增
   });
 });
+
+describe('GetJob 并发与退避（P2.2 第 2 项）', () => {
+  it('mapLimit 输出顺序与输入一致', async () => {
+    const { mapLimit } = await import('../zombie-watcher.js');
+    const out = await mapLimit([1, 2, 3, 4, 5], 2, async (n) => {
+      await new Promise((r) => setTimeout(r, (6 - n) * 5)); // 故意乱序完成
+      return n * 10;
+    });
+    expect(out).toEqual([10, 20, 30, 40, 50]);
+  });
+
+  it('mapLimit 单项抛错不影响其它项', async () => {
+    const { mapLimit } = await import('../zombie-watcher.js');
+    const out = await mapLimit([1, 2, 3, 4], 2, async (n) => {
+      if (n === 2) throw new Error('boom');
+      return n;
+    });
+    expect(out).toEqual([1, undefined, 3, 4]);
+  });
+
+  it('并发数不超过上限', async () => {
+    const { mapLimit } = await import('../zombie-watcher.js');
+    let peak = 0;
+    let active = 0;
+    await mapLimit(Array.from({ length: 20 }, (_, i) => i), 4, async () => {
+      active += 1;
+      peak = Math.max(peak, active);
+      await new Promise((r) => setTimeout(r, 5));
+      active -= 1;
+      return true;
+    });
+    expect(peak).toBeLessThanOrEqual(4);
+    expect(peak).toBeGreaterThan(1);   // 确实是并发，不是串行
+  });
+
+  it('某台 GetJob 一直失败 → 该任务被跳过，其它任务照常判定', async () => {
+    reset();
+    jobs.push(
+      { JobId: 'ok1', JobType: 'DLC', Status: 'Running', DisplayName: 'a', ResourceConfig: { GPU: 8 } },
+      { JobId: 'bad1', JobType: 'DLC', Status: 'Running', DisplayName: 'b', ResourceConfig: { GPU: 8 } },
+      { JobId: 'ok2', JobType: 'DLC', Status: 'Running', DisplayName: 'c', ResourceConfig: { GPU: 8 } },
+    );
+    logs.set('ok1', ['PROGRESS {"step":1,"epoch":1}']);
+    logs.set('ok2', ['PROGRESS {"step":1,"epoch":1}']);
+    const dlc = await import('../dlc.js');
+    const realGet = dlc.getJob.getMockImplementation();
+    dlc.getJob.mockImplementation(async ({ jobId }) => {
+      if (jobId === 'bad1') throw new Error('network');
+      return realGet({ jobId });
+    });
+
+    const w = createZombieWatcher({ enabled: true, getContext: ctx, logger: silent, state: new Map(), now: () => 1e12 });
+    const r = await w.tick();
+    // 两个好的仍然被核实到；坏的那个被跳过，没有让整轮失败
+    expect(r.checked).toBe(2);
+
+    dlc.getJob.mockImplementation(realGet);
+  });
+
+  it('GetJob 失败一次会退避重试（不是立刻放弃）', async () => {
+    reset();
+    jobs.push({ JobId: 'retry1', JobType: 'DLC', Status: 'Running', DisplayName: 'r', ResourceConfig: { GPU: 8 } });
+    logs.set('retry1', ['PROGRESS {"step":1,"epoch":1}']);
+    const dlc = await import('../dlc.js');
+    const realGet = dlc.getJob.getMockImplementation();
+    let calls = 0;
+    dlc.getJob.mockImplementation(async ({ jobId }) => {
+      calls += 1;
+      if (calls === 1) throw new Error('transient');   // 第一次抖动
+      return realGet({ jobId });                        // 重试成功
+    });
+    const w = createZombieWatcher({ enabled: true, getContext: ctx, logger: silent, state: new Map(), now: () => 1e12 });
+    const r = await w.tick();
+    expect(r.checked).toBe(1);      // 重试后拿到了
+    expect(calls).toBeGreaterThanOrEqual(2);
+
+    dlc.getJob.mockImplementation(realGet);
+  });
+});
+
+describe('并发上限触发时的行为：排队而非丢弃（P2.2 派单要求写明）', () => {
+  it('任务数远超并发上限时，全部都会被处理（不是只处理前 N 个）', async () => {
+    const { mapLimit } = await import('../zombie-watcher.js');
+    const seen = [];
+    const items = Array.from({ length: 25 }, (_, i) => i);
+    const out = await mapLimit(items, 4, async (n) => {
+      seen.push(n);
+      await new Promise((r) => setTimeout(r, 2));
+      return n;
+    });
+    // 25 个任务、并发 4 → 分 7 批排队跑完，没有丢弃
+    expect(seen).toHaveLength(25);
+    expect(new Set(seen).size).toBe(25);
+    expect(out).toEqual(items);
+  });
+
+  it('每个任务恰好被处理一次（不重复、不遗漏）', async () => {
+    const { mapLimit } = await import('../zombie-watcher.js');
+    const counts = new Map();
+    await mapLimit([1, 2, 3, 4, 5, 6, 7], 3, async (n) => {
+      counts.set(n, (counts.get(n) || 0) + 1);
+    });
+    expect([...counts.keys()].sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    expect([...counts.values()].every((c) => c === 1)).toBe(true);
+  });
+
+  it('空输入与单个输入都不崩', async () => {
+    const { mapLimit } = await import('../zombie-watcher.js');
+    expect(await mapLimit([], 5, async (x) => x)).toEqual([]);
+    expect(await mapLimit([42], 5, async (x) => x * 2)).toEqual([84]);
+  });
+});

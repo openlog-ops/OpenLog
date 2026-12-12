@@ -26,12 +26,23 @@
 // .env 必须最先加载：credentialsFromEnv() 在模块求值时就可能读 process.env
 import 'dotenv/config';
 import { createJob, getJob, stopJob, buildCreateJobBody } from '../server/pai/dlc.js';
-import { listQuotaWorkloads, getQuota } from '../server/pai/quota.js';
+import { listQuotaWorkloads, getQuota, listNodePods, listNodes } from '../server/pai/quota.js';
 import { credentialsFromEnv } from '../server/pai/live.js';
 
 const args = process.argv.slice(2);
 const confirm = args.includes('--confirm');
 const badImage = args.includes('--bad-image');
+/**
+ * 显式指定落点节点（P2.2 第 1 项）。
+ *
+ * 为什么需要它：走 `SchedulingStrategy: Auto` 时 PAI 自己挑节点，任务详情里
+ * **不回写实际落点**，事后无法回答「它当时跑在哪台」。指定节点后落点是确定的，
+ * 审计和排障都能对上。代价是那个节点必须真的有空闲卡。
+ *
+ * 用法：--node <节点名>  或  环境变量 OPENLOG_PAI_SMOKE_NODE
+ */
+const nodeArgIdx = args.indexOf('--node');
+const smokeNode = (nodeArgIdx >= 0 ? args[nodeArgIdx + 1] : '') || process.env.OPENLOG_PAI_SMOKE_NODE || '';
 const timeoutMin = 12;
 
 const regionId = process.env.OPENLOG_PAI_REGION || 'cn-wulanchabu';
@@ -61,6 +72,8 @@ const spec = {
   maxRunningMinutes: 10,
   // 灵骏的 WorkspaceId 是 206821（DSW 用的是 200001，别混）
   workspaceId: process.env.OPENLOG_PAI_JOB_WORKSPACE || process.env.OPENLOG_PAI_WORKSPACE || '206821',
+  // 指定落点（留空则走 Auto，届时落点不可回显）
+  nodeNames: smokeNode || null,
 };
 
 // ── ① dry-run：只打印请求体 ────────────────────────────────
@@ -79,6 +92,7 @@ log(`  时长上限    ${spec.maxRunningMinutes} 分钟`);
 log(`  命令        ${spec.command}`);
 log(`  镜像        ${spec.image}`);
 log(`  任务名      ${spec.displayName}`);
+log(`  落点        ${smokeNode ? `指定节点 ${smokeNode}` : 'Auto（不指定，事后无法回显实际节点）'}`);
 
 if (!confirm) {
   log('\n（dry-run）没有发送任何请求。要真实创建请加 --confirm，并确保 OPENLOG_PAI_CREATEJOB=1。');
@@ -130,6 +144,20 @@ try {
   // ── ③ 创建 ────────────────────────────────────────────
   phase = 'create';
   log('\n=== 创建任务 ===');
+  /**
+   * 真实创建时也把**实际发送的请求体**打出来。
+   *
+   * 为什么不能只靠 dry-run：dry-run 的 body 是我在本地拼的，
+   * 而真实链路会经过 createJob → buildCreateJobBody 可能再加工。
+   * 审计时要看的是「真正发出去的那份」，不是「我以为要发的那份」。
+   */
+  const sentBody = buildCreateJobBody({ ...spec, workspaceId: scope.workspaceId });
+  if (sentBody.ok) {
+    const js = sentBody.body.JobSpecs?.[0] || {};
+    log(`  AssignNodeSpec 入参：${js.AssignNodeSpec ? JSON.stringify(js.AssignNodeSpec) : '(未指定)'}`);
+    log(`  ResourceConfig 入参：${JSON.stringify(js.ResourceConfig)}`);
+    log(`  EcsSpec 入参：${JSON.stringify(js.EcsSpec)}　ResourceId：${sentBody.body.ResourceId}`);
+  }
   const created = await createJob({ ...scope, spec, allowCreate: true });
   if (!created.ok) {
     fail(`创建失败：${created.error || created.code || '未知原因'}\n  requestId: ${created.requestId || '-'}`);
@@ -137,6 +165,17 @@ try {
   }
   createdId = created.body?.JobId || created.body?.jobId;
   log(`  ✓ 已创建，JobId = ${createdId}`);
+
+  // 回显落点：优先读 GetJob 的 AssignNodeSpec，没有再列出候选节点上的 Pod
+  try {
+    const d = await getJob({ ...scope, jobId: createdId });
+    const assigned = d?.body?.JobSpecs?.[0]?.AssignNodeSpec;
+    if (assigned?.NodeNames) {
+      log(`  落点（请求值）：${assigned.NodeNames}`);
+    } else {
+      log('  落点（请求值）：未指定（Auto 调度）');
+    }
+  } catch { /* 回显失败不影响短测本身 */ }
 
   // ── ④ 轮询到 Running ──────────────────────────────────
   phase = 'wait-running';
@@ -157,6 +196,44 @@ try {
   if (status !== 'Running') {
     fail(`超时：${timeoutMin} 分钟内没有进入 Running（最后状态 ${status || '未知'}）`);
     throw new Error('timeout waiting running');
+  }
+
+  /**
+   * 核实**实际落点**（P2.2 第 1 项的核心）。
+   *
+   * 关键事实：`GetJob` 只会原样回写 `AssignNodeSpec.NodeNames`（请求值），
+   * 顶层的 `NodeNames` 是 null —— **PAI 不会回写「调度器实际选了哪台」**。
+   * 所以「实际落点」只能靠在 Running 期间查节点上的 Pod 来确认。
+   *
+   * 如果不做这一步，"落点回显"就只是把我自己填的请求值念一遍，
+   * 证明不了任务真的跑在那台节点上。
+   */
+  if (smokeNode) {
+    log('\n=== 核实实际落点 ===');
+    try {
+      const nodeId = smokeNode;
+      const ns = await listNodes({ ...scope, verbose: false, pageSize: 100 });
+      const target = (ns?.body?.Nodes || []).find((n) => String(n.NodeName) === String(nodeId));
+      const rg = target?.ResourceGroupId;
+      if (!rg) {
+        log(`  ! 节点 ${nodeId} 在 ListNodes 里找不到，无法核实 Pod（可能已下线或权限不足）`);
+      } else {
+        const pods = await listNodePods({ ...scope, nodeId, resourceGroupId: rg, pageSize: 100, pageNumber: 1 });
+        const infos = pods?.body?.NodePodInfos || [];
+        const hit = infos.filter((pd) => String(pd.WorkloadId || '') === String(createdId));
+        if (hit.length) {
+          log(`  ✓ 实际落点已确认：任务 ${createdId} 的 Pod 在 ${nodeId} 上（${hit.length} 个）`);
+        } else {
+          log(`  ! 在 ${nodeId} 上没找到该任务的 Pod（可能是查询时机/Pod 尚未上场），请人工复核`);
+          log(`    该节点当前 Pod 数：${infos.length}`);
+        }
+      }
+    } catch (err) {
+      log(`  ! 落点核实失败：${String(err?.message || err).slice(0, 120)}`);
+    }
+  } else {
+    log('\n=== 实际落点 ===');
+    log('  未指定 --node，走 Auto 调度；PAI 不回写实际节点，本项无法核实');
   }
 
   // ── ⑤ 停止 ────────────────────────────────────────────
