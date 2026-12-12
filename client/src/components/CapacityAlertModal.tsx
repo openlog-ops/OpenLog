@@ -219,7 +219,8 @@ export default function CapacityAlertModal({
      * 但 Esc 可以关，且关闭一定会写 snooze。
      */
     <div
-      className="fixed inset-0 z-[100] flex items-center justify-center bg-black/70 backdrop-blur-sm p-4"
+      className="fixed inset-0 z-[100] flex items-center justify-center p-4 backdrop-blur-sm"
+      style={{ background: 'var(--modal-backdrop)' }}
       role="alertdialog"
       aria-modal="true"
       aria-labelledby="capacity-alert-title"

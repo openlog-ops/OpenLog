@@ -26,26 +26,43 @@ import clsx from 'clsx';
 import GlobalStatusBar from './GlobalStatusBar';
 import DemoBanner from './DemoBanner';
 import { useDemoMode } from '../hooks/useDemoMode';
+import { useRole } from '../hooks/useRole';
+import { useUnseenResults } from '../hooks/useUnseenResults';
+import { ROUTE_PERMISSIONS } from '../auth/route-permissions';
 import AIAnalysisToast from './AIAnalysisToast';
+import { ClipboardList, ClipboardCheck } from 'lucide-react';
 import CapacityAlertModal from './CapacityAlertModal';
 import { withWsToken, wsProtocols } from '../api/auth';
 
-const navItems = [
-  { path: '/monitor', icon: Activity, label: '系统监控' },
-  { path: '/gpu', icon: Cpu, label: '算力监控' },
-  { path: '/dashboard', icon: LayoutDashboard, label: '仪表盘' },
-  { path: '/logs', icon: FileText, label: '日志流' },
-  { path: '/remote', icon: Server, label: '远程服务器' },
-  { path: '/docker', icon: Boxes, label: 'Docker 容器' },
-  { path: '/k8s', icon: Layers, label: 'K8s 集群' },
-  { path: '/cloud', icon: Cloud, label: '云服务' },
-  { path: '/infra', icon: Cpu, label: 'AI Infra' },
+/**
+ * 侧栏菜单。
+ *
+ * `need` 是该菜单要求的权限点；没有就不显示。
+ *
+ * 为什么菜单要按权限过滤而不是全显示：申请者（算法组只读）看到「K8s 集群」
+ * 「Docker 容器」「技能管理」这些平台运维菜单，点进去是空的或 403 ——
+ * 界面在骗人。菜单应该只列这个人真能用的东西。
+ *
+ * `open: true` 表示登录即可（申请页：能不能提交由组织判定，不由权限点判定）。
+ */
+const navItems: Array<{ path: string; icon: typeof Activity; label: string; need?: string; open?: boolean }> = [
+  { path: '/apply', icon: ClipboardList, label: '申请算力', need: 'apply.request' },
+  { path: '/review', icon: ClipboardCheck, label: '算力审批', need: 'apply.review' },
+  { path: '/monitor', icon: Activity, label: '系统监控', need: 'cloud.view' },
+  { path: '/gpu', icon: Cpu, label: '算力监控', need: 'cloud.view' },
+  { path: '/dashboard', icon: LayoutDashboard, label: '仪表盘', need: 'cloud.view' },
+  { path: '/logs', icon: FileText, label: '日志流', need: 'cloud.view' },
+  { path: '/remote', icon: Server, label: '远程服务器', need: 'remote.manage' },
+  { path: '/docker', icon: Boxes, label: 'Docker 容器', need: 'docker.manage' },
+  { path: '/k8s', icon: Layers, label: 'K8s 集群', need: 'k8s.manage' },
+  { path: '/cloud', icon: Cloud, label: '云服务', need: 'cloud.view' },
+  { path: '/infra', icon: Cpu, label: 'AI Infra', need: 'cloud.view' },
   // { path: '/dev-assistant', icon: Code2, label: '开发助手' },
-  { path: '/analytics', icon: Brain, label: 'AI 分析' },
-  { path: '/analysis-history', icon: History, label: '分析历史' },
-  { path: '/assistant', icon: MessageSquare, label: '运维助手' },
-  { path: '/skills', icon: BookOpen, label: '技能管理' },
-  { path: '/settings', icon: Settings, label: '设置' },
+  { path: '/analytics', icon: Brain, label: 'AI 分析', need: 'assistant.use' },
+  { path: '/analysis-history', icon: History, label: '分析历史', need: 'assistant.use' },
+  { path: '/assistant', icon: MessageSquare, label: '运维助手', need: 'assistant.use' },
+  { path: '/skills', icon: BookOpen, label: '技能管理', need: 'assistant.use' },
+  { path: '/settings', icon: Settings, label: '设置', need: 'settings.view' },
 ];
 
 function LayoutContent() {
@@ -269,6 +286,27 @@ function LayoutContent() {
     return () => window.removeEventListener('resize', handleResize);
   }, []);
 
+  /**
+   * 按权限过滤菜单。
+   *
+   * 读不到角色时（roleLoading）只保留 open 项：宁可少显示，
+   * 也不要给申请者摆一堆点进去 403 的平台运维入口 —— 界面不该骗人。
+   */
+  const { can, isRoot } = useRole();
+  /** 待告知的审批结果数量：侧栏「申请算力」上的红点 */
+  const unseenResults = useUnseenResults();
+  /**
+   * 菜单可见性 = 路由权限。
+   *
+   * 从 ROUTE_PERMISSIONS 取，而不是各写一份 —— 否则迟早出现
+   * 「菜单里没有、URL 却进得去」或反过来的错位。
+   */
+  const visibleNav = navItems.filter((item) => {
+    if (isRoot) return true;
+    const need = ROUTE_PERMISSIONS[item.path] ?? item.need;
+    return need ? can(need) : false;
+  });
+
   return (
     <div className="flex min-h-screen flex-col bg-dark-950">
       {/* 演示横幅：通栏置顶，独立于侧边栏与内容区（不属于任何模块） */}
@@ -295,7 +333,7 @@ function LayoutContent() {
           
           {/* Navigation */}
           <nav className="flex-1 px-2 py-4 space-y-1">
-            {navItems.map((item) => (
+            {visibleNav.map((item) => (
               // 侧边栏折叠时文字节点不渲染，只剩图标 —— 给链接一个稳定的可访问名
               <NavLink
                 key={item.path}
@@ -310,8 +348,18 @@ function LayoutContent() {
                   )
                 }
               >
-                <item.icon className="w-5 h-5 flex-shrink-0" />
-                {sidebarOpen && <span className="ml-3">{item.label}</span>}
+                <span className="relative">
+                  <item.icon className="w-5 h-5 flex-shrink-0" />
+                  {/* 有审批结果没看时打红点：申请人不必反复刷新猜结果 */}
+                  {item.path === '/apply' && unseenResults > 0 && (
+                    <span className="absolute -right-1 -top-1 h-2 w-2 rounded-full bg-red-500"
+                      aria-label={`${unseenResults} 条申请有结果`} />
+                  )}
+                </span>
+                {sidebarOpen && <span className="ml-3 flex-1">{item.label}</span>}
+                {sidebarOpen && item.path === '/apply' && unseenResults > 0 && (
+                  <span className="rounded-full bg-red-500/20 px-1.5 text-[10px] text-red-300">{unseenResults}</span>
+                )}
               </NavLink>
             ))}
           </nav>
@@ -331,7 +379,8 @@ function LayoutContent() {
       {/* Mobile Overlay */}
       {mobileOpen && (
         <div 
-          className={clsx("fixed inset-0 z-40 bg-black/50 md:hidden", demo ? "top-8" : "top-0")}
+          className={clsx("fixed inset-0 z-40 md:hidden", demo ? "top-8" : "top-0")}
+          style={{ background: 'var(--modal-backdrop)' }}
           onClick={() => setMobileOpen(false)}
         />
       )}
@@ -359,7 +408,7 @@ function LayoutContent() {
           {/* Device Selector (mobile) - removed as per user request */}
           
           <nav className="flex-1 px-2 py-4 space-y-1">
-            {navItems.map((item) => (
+            {visibleNav.map((item) => (
               <NavLink
                 key={item.path}
                 to={item.path}
@@ -373,7 +422,12 @@ function LayoutContent() {
                   )
                 }
               >
-                <item.icon className="w-5 h-5" />
+                <span className="relative">
+                  <item.icon className="w-5 h-5" />
+                  {item.path === '/apply' && unseenResults > 0 && (
+                    <span className="absolute -right-1 -top-1 h-2 w-2 rounded-full bg-red-500" />
+                  )}
+                </span>
                 <span className="ml-3">{item.label}</span>
               </NavLink>
             ))}

@@ -17,29 +17,107 @@
  *   · 失败不重试（下一轮自然会再试），且不会因为一个实例失败就中断整轮
  */
 import { listQuotaWorkloads } from './quota.js';
-import { getInstance, createIdleInstanceCuller } from './dsw.js';
+import { getInstance, createIdleInstanceCuller, deleteIdleInstanceCuller } from './dsw.js';
 import { sendFeishu, buildCullerNotice } from './notify.js';
+
+/**
+ * 「永不自动停」的闲置上限（分钟）= 1 年。
+ *
+ * 现在默认就是它：DSW 是交互式开发环境，写代码/看文档/开会时 GPU 恒为 0%，
+ * 任何基于利用率自动回收的判据都会误杀，而停一次就丢容器本地盘上没提交的代码。
+ * 要恢复自动回收，把下面两处 maxIdleTimeInMinutes 调回小时级即可（或设环境变量）。
+ */
+export const NEVER_IDLE_MINUTES = 525600;
 
 const DEFAULT_POLICY = {
   enabled: true,
   /** 巡检间隔（分钟）。实例创建是低频事件，10 分钟够用 */
   intervalMinutes: 10,
-  cpuPercentThreshold: 20,
+  /**
+   * CPU 阈值。**0 = 关闭该维度判据**，默认就是关的。
+   *
+   * 为什么默认关：PAI 的闲置判定是「任一维度低于阈值即算闲置」（OR），不是
+   * 「两个都低」（AND）。而 0 在 OR 下是「永不成立」—— 正好用来关掉这一维。
+   * 原来默认 20 的后果是：GPU 满载（40–95%）、但 CPU 因为数据加载/单线程推理
+   * 只有十几个百分点时，实例从启动那一刻就被判闲置，计时器一路累加到 120 分钟
+   * 准点被停（243 上 LiuZezhou20261112 就是这么没的）。
+   */
+  cpuPercentThreshold: 0,
+  /** GPU 阈值。保留 10：显卡真闲着才回收，这是唯一该看的维度 */
   gpuPercentThreshold: 10,
-  maxIdleTimeInMinutes: 120,
+  maxIdleTimeInMinutes: NEVER_IDLE_MINUTES,
+  /**
+   * 纯 CPU 实例（gpuCards = 0）的阈值，与 GPU 实例分开。
+   *
+   * 为什么必须分开：PAI 对非 GPU 实例**强制要求** CPU 阈值 > 0，直接给 0 会被拒
+   * （`ValidationError: Cpu threshold is required for non-GPU instances`）。
+   * 而这类实例又没有任何 GPU 维度可看 —— 唯一的杠杆就是闲置时长，所以默认给到
+   * 24 小时，别让「没有显卡」等于「两小时准点阵亡」。
+   */
+  cpuOnlyCpuPercentThreshold: 20,
+  cpuOnlyMaxIdleTimeInMinutes: NEVER_IDLE_MINUTES,
+  /**
+   * 是否把「已存在但和策略不一致」的配置收敛过来。
+   *
+   * 原来一律「已配置就不动」——出发点是尊重手工调参，但代价是：
+   * 别人配过 120 分钟的实例会永远保持 120，我们的策略对它形同虚设
+   * （LiuZezhou20261112 重启后仍会在 2 小时准点被停，就是这个缺口）。
+   * 置 false 可退回旧的「只增不改」行为。
+   */
+  enforceExisting: true,
   /** 自动配置后是否通知（飞书/邮件等），由调用方决定怎么发 */
   notify: true,
 };
+
+/**
+ * 按工作负载挑选阈值。
+ *
+ * 两个维度的默认值不能一刀切 —— 见 DEFAULT_POLICY 里 cpuOnly* 的说明。
+ * 判定依据是 `gpuCards`（ListQuotaWorkloads 直接给，不必额外请求）。
+ */
+export function thresholdsFor(workload, policy) {
+  const gpuCards = Number(workload?.gpuCards) || 0;
+  if (gpuCards > 0) {
+    return {
+      cpuPercentThreshold: policy.cpuPercentThreshold,
+      gpuPercentThreshold: policy.gpuPercentThreshold,
+      maxIdleTimeInMinutes: policy.maxIdleTimeInMinutes,
+    };
+  }
+  return {
+    // 纯 CPU 实例：CPU 阈值必须 > 0，所以不能走「关闭该维度」
+    cpuPercentThreshold: policy.cpuOnlyCpuPercentThreshold,
+    gpuPercentThreshold: 0,
+    maxIdleTimeInMinutes: policy.cpuOnlyMaxIdleTimeInMinutes,
+  };
+}
+
+/** 百分比阈值合法区间：0（关闭）..100（恒成立） */
+function clampPercent(value, fallback) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(100, Math.max(0, Math.floor(n)));
+}
 
 export function normalizeCullerPolicy(p = {}) {
   const n = (v, d) => (Number.isFinite(Number(v)) ? Number(v) : d);
   return {
     enabled: p.enabled !== false,
     intervalMinutes: Math.max(1, n(p.intervalMinutes, DEFAULT_POLICY.intervalMinutes)),
-    cpuPercentThreshold: Math.max(0, n(p.cpuPercentThreshold, DEFAULT_POLICY.cpuPercentThreshold)),
-    gpuPercentThreshold: Math.max(0, n(p.gpuPercentThreshold, DEFAULT_POLICY.gpuPercentThreshold)),
+    cpuPercentThreshold: clampPercent(p.cpuPercentThreshold, DEFAULT_POLICY.cpuPercentThreshold),
+    gpuPercentThreshold: clampPercent(p.gpuPercentThreshold, DEFAULT_POLICY.gpuPercentThreshold),
     maxIdleTimeInMinutes: Math.max(1, n(p.maxIdleTimeInMinutes, DEFAULT_POLICY.maxIdleTimeInMinutes)),
+    // 纯 CPU 实例单独一套 —— PAI 拒收 cpu=0（见 DEFAULT_POLICY 注释）
+    cpuOnlyCpuPercentThreshold: Math.max(
+      1, // 下界是 1 而不是 0：0 会被 PAI 直接判非法
+      clampPercent(p.cpuOnlyCpuPercentThreshold, DEFAULT_POLICY.cpuOnlyCpuPercentThreshold),
+    ),
+    cpuOnlyMaxIdleTimeInMinutes: Math.max(
+      1,
+      n(p.cpuOnlyMaxIdleTimeInMinutes, DEFAULT_POLICY.cpuOnlyMaxIdleTimeInMinutes),
+    ),
     notify: p.notify !== false,
+    enforceExisting: p.enforceExisting !== false,
   };
 }
 
@@ -56,7 +134,17 @@ export async function runCullerSweep({
 } = {}) {
   const p = normalizeCullerPolicy(policy);
   if (!p.enabled) {
-    return { scanned: 0, alreadyConfigured: 0, newlyConfigured: 0, skippedDlc: 0, failed: 0, applied: [], errors: [], disabled: true };
+    return { scanned: 0, alreadyConfigured: 0, newlyConfigured: 0, converged: 0, skippedDlc: 0, failed: 0, applied: [], errors: [], disabled: true };
+  }
+
+  // 两个维度都设为 0 = 「任何负载都不算闲置」：OR 语义下条件恒假，配上去等于没配。
+  // 这种配置不报错，但一定是手滑 —— 直接跳过并留一条可读原因，别让它静默生效。
+  if (p.cpuPercentThreshold === 0 && p.gpuPercentThreshold === 0) {
+    logger.warn?.('[Culler] CPU 与 GPU 阈值都为 0（任何负载都不会判定闲置），本轮跳过；请至少保留一个维度');
+    return {
+      scanned: 0, alreadyConfigured: 0, newlyConfigured: 0, converged: 0, skippedDlc: 0, failed: 0,
+      applied: [], errors: [], disabled: true, reason: 'cpu/gpu 阈值都为 0',
+    };
   }
 
   const wl = await listQuotaWorkloads({ credentials, regionId, quotaId, pageSize: 100 });
@@ -65,6 +153,7 @@ export async function runCullerSweep({
   const skippedDlc = all.length - dsws.length;
 
   let alreadyConfigured = 0;
+  let converged = 0;
   let newlyConfigured = 0;
   let failed = 0;
   const applied = [];
@@ -79,16 +168,41 @@ export async function runCullerSweep({
       continue;
     }
     const existing = cur.body?.IdleInstanceCuller;
+    const target = thresholdsFor(w, p);
     if (existing && existing.MaxIdleTimeInMinutes > 0) {
-      alreadyConfigured += 1;
+      // 已有配置：默认尊重（用户可能手工调过）。开启 enforceExisting 后，
+      // 只要和策略不一致就收敛 —— 否则别人配过的 120 分钟会一直生效，
+      // 新建/重启的实例照样在 2 小时准点被停（LiuZezhou20261112 就是这种）。
+      const same = existing.MaxIdleTimeInMinutes === target.maxIdleTimeInMinutes
+        && existing.CpuPercentThreshold === target.cpuPercentThreshold
+        && existing.GpuPercentThreshold === target.gpuPercentThreshold;
+      if (same || !p.enforceExisting) {
+        alreadyConfigured += 1;
+        continue;
+      }
+      // PAI 没有 update：改阈值只能删了重建
+      await deleteIdleInstanceCuller(false, { credentials, regionId, workspaceId, instanceId: w.id });
+      const rc = await createIdleInstanceCuller(false, { credentials, regionId, workspaceId, instanceId: w.id, ...target });
+      if (rc.ok) {
+        converged += 1;
+        applied.push({
+          instanceId: w.id,
+          name: cur.body?.InstanceName || w.name || w.id,
+          userName: cur.body?.UserName || w.user || '',
+          gpuCards: Number(cur.body?.RequestedResource?.GPU ?? 0) || 0,
+          convergedFrom: { cpu: existing.CpuPercentThreshold, gpu: existing.GpuPercentThreshold, maxIdle: existing.MaxIdleTimeInMinutes },
+        });
+      } else {
+        failed += 1;
+        errors.push({ instanceId: w.id, stage: 'converge', code: rc.code, error: rc.error });
+      }
       continue;
     }
 
     const r = await createIdleInstanceCuller(false, {
       credentials, regionId, workspaceId, instanceId: w.id,
-      cpuPercentThreshold: p.cpuPercentThreshold,
-      gpuPercentThreshold: p.gpuPercentThreshold,
-      maxIdleTimeInMinutes: p.maxIdleTimeInMinutes,
+      // 按实例有没有 GPU 选阈值：纯 CPU 实例给 cpu=0 会被 PAI 直接拒
+      ...thresholdsFor(w, p),
     });
 
     if (r.ok) {
@@ -106,7 +220,7 @@ export async function runCullerSweep({
   }
 
   const summary = {
-    scanned: dsws.length, alreadyConfigured, newlyConfigured, skippedDlc, failed, applied, errors,
+    scanned: dsws.length, alreadyConfigured, newlyConfigured, converged, skippedDlc, failed, applied, errors,
     policy: p,
   };
   if (logger?.info) {

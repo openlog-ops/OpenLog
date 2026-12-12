@@ -5,6 +5,8 @@ import { RemoteProvider } from './contexts/RemoteContext';
 import { DeviceProvider } from './contexts/DeviceContext';
 import { ToastProvider } from './contexts/ToastContext';
 import { AnalysisProvider } from './contexts/AnalysisContext';
+import RequirePermission from './components/RequirePermission';
+import { ROUTE_PERMISSIONS } from './auth/route-permissions';
 
 /**
  * 路由级懒加载。
@@ -29,6 +31,8 @@ const Remote = lazy(() => import('./pages/Remote'));
 const Skills = lazy(() => import('./pages/Skills'));
 const GPU = lazy(() => import('./pages/GPU'));
 const Cloud = lazy(() => import('./pages/Cloud'));
+const Apply = lazy(() => import('./pages/Apply'));
+const Review = lazy(() => import('./pages/Review'));
 
 /** 页面切换时的占位（放在 Layout 的 Outlet 里，外壳不闪） */
 
@@ -42,20 +46,22 @@ function App() {
               <Routes>
                 <Route path="/" element={<Layout />}>
                   <Route index element={<Navigate to="/monitor" replace />} />
-                  <Route path="dashboard" element={<Dashboard />} />
-                  <Route path="logs" element={<Logs />} />
-                  <Route path="remote" element={<Remote />} />
-                  <Route path="docker" element={<Docker />} />
-                  <Route path="k8s" element={<K8s />} />
-                  <Route path="cloud" element={<Cloud />} />
-                  <Route path="infra" element={<InfraPanel />} />
-                  <Route path="analytics" element={<Analytics />} />
-                  <Route path="analysis-history" element={<AnalysisHistory />} />
-                  <Route path="assistant" element={<Assistant />} />
-                  <Route path="skills" element={<Skills />} />
-                  <Route path="monitor" element={<Monitor />} />
-                  <Route path="gpu" element={<GPU />} />
-                  <Route path="settings" element={<Settings />} />
+                  <Route path="dashboard" element={<RequirePermission need={ROUTE_PERMISSIONS['/dashboard']}><Dashboard /></RequirePermission>} />
+                  <Route path="logs" element={<RequirePermission need={ROUTE_PERMISSIONS['/logs']}><Logs /></RequirePermission>} />
+                  <Route path="remote" element={<RequirePermission need={ROUTE_PERMISSIONS['/remote']}><Remote /></RequirePermission>} />
+                  <Route path="docker" element={<RequirePermission need={ROUTE_PERMISSIONS['/docker']}><Docker /></RequirePermission>} />
+                  <Route path="k8s" element={<RequirePermission need={ROUTE_PERMISSIONS['/k8s']}><K8s /></RequirePermission>} />
+                  <Route path="cloud" element={<RequirePermission need={ROUTE_PERMISSIONS['/cloud']}><Cloud /></RequirePermission>} />
+                  <Route path="apply" element={<RequirePermission need={ROUTE_PERMISSIONS['/apply']}><Apply /></RequirePermission>} />
+                  <Route path="review" element={<RequirePermission need={ROUTE_PERMISSIONS['/review']}><Review /></RequirePermission>} />
+                  <Route path="infra" element={<RequirePermission need={ROUTE_PERMISSIONS['/infra']}><InfraPanel /></RequirePermission>} />
+                  <Route path="analytics" element={<RequirePermission need={ROUTE_PERMISSIONS['/analytics']}><Analytics /></RequirePermission>} />
+                  <Route path="analysis-history" element={<RequirePermission need={ROUTE_PERMISSIONS['/analysis-history']}><AnalysisHistory /></RequirePermission>} />
+                  <Route path="assistant" element={<RequirePermission need={ROUTE_PERMISSIONS['/assistant']}><Assistant /></RequirePermission>} />
+                  <Route path="skills" element={<RequirePermission need={ROUTE_PERMISSIONS['/skills']}><Skills /></RequirePermission>} />
+                  <Route path="monitor" element={<RequirePermission need={ROUTE_PERMISSIONS['/monitor']}><Monitor /></RequirePermission>} />
+                  <Route path="gpu" element={<RequirePermission need={ROUTE_PERMISSIONS['/gpu']}><GPU /></RequirePermission>} />
+                  <Route path="settings" element={<RequirePermission need={ROUTE_PERMISSIONS['/settings']}><Settings /></RequirePermission>} />
                   {/* 未知路径必须显式处理。
                       原来没有这一条，任何不存在的路径（拼错的链接、旧书签、
                       官网页脚里的示意路径）都会匹配到 Layout 但没有任何子路由命中，

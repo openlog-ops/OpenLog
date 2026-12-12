@@ -17,6 +17,7 @@ import {
   Search, Filter,
 } from 'lucide-react';
 import { useToast } from '../contexts/ToastContext';
+import { useRole } from '../hooks/useRole';
 import { apiFetch } from '../api/client';
 import {
   formatNotificationTime, filterNotifications, listNotificationSources, isFilterActive,
@@ -53,6 +54,19 @@ function downloadBlob(name: string, data: string | Uint8Array, mime: string) {
 }
 
 export default function NotificationCenter() {
+  /**
+   * 通知的「管理能力」与「阅读能力」分开。
+   *
+   * 算力申请者（applicant）只是消费方：他需要知道「有什么发生了」，
+   * 不需要按级别/机器筛选、全选忽略、删除、导出 —— 那些是运维的动作。
+   * 把管理工具摆给他看，会让一个只想知道「我的东西有没有炸」的人
+   * 面对一排他看不懂也用不上的按钮。
+   *
+   * 判定复用 cloud.view：它代表「平台运维视角」，与侧栏菜单一致。
+   */
+  const { can } = useRole();
+  const canManageNotifications = can('cloud.view');
+
   const {
     notifications, unread, markAllRead,
     ignoreNotifications, deleteNotifications, clearNotifications,
@@ -220,7 +234,7 @@ export default function NotificationCenter() {
           不 portal 的话抽屉会被压缩成顶栏那么高。 */}
       {open && createPortal(
         <>
-          <div className="fixed inset-0 z-[90] bg-black/40" onClick={() => setOpen(false)} />
+          <div className="fixed inset-0 z-[90]" style={{ background: 'var(--modal-backdrop)' }} onClick={() => setOpen(false)} />
           <div
             ref={panelRef}
             className="fixed right-0 top-0 bottom-0 z-[95] w-96 max-w-[92vw] flex flex-col bg-dark-900 border-l border-dark-800 shadow-2xl animate-slide-in"
@@ -241,7 +255,11 @@ export default function NotificationCenter() {
               </button>
             </div>
 
-            {/* 筛选 / 搜索：告警一多就得能快速定位（按级别/机器/未读/关键词） */}
+            {/*
+              筛选 / 搜索：告警一多就得能快速定位。
+              只给需要「处理告警」的人；申请者看通知只是了解发生了什么。
+            */}
+            {canManageNotifications && (
             <div className="px-4 py-2 border-b border-dark-800 flex-shrink-0 space-y-1.5">
               <div className="flex items-center gap-1.5 text-xs">
                 <div className="flex items-center gap-0.5 rounded bg-dark-800 p-0.5">
@@ -317,7 +335,10 @@ export default function NotificationCenter() {
               )}
             </div>
 
-            {/* 批量操作 */}
+            )}
+
+            {/* 批量操作（全选/忽略/删除/导出）——运维动作，申请者不需要 */}
+            {canManageNotifications && (
             <div className="flex items-center gap-2 px-4 py-2 border-b border-dark-800 flex-shrink-0 text-xs">
               <label className="flex items-center gap-1.5 text-dark-400 cursor-pointer select-none">
                 <input
@@ -406,6 +427,7 @@ export default function NotificationCenter() {
                 )}
               </div>
             </div>
+            )}
 
             {/* 列表 */}
             <div className="flex-1 overflow-y-auto">

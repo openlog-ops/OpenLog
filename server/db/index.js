@@ -596,6 +596,101 @@ export function buildSchemaSql(type) {
     )
   `);
 
+  /**
+   * 用户与角色。
+   *
+   * 和其它表一起在这里建，而不是在 auth 模块里另起一轮 DDL —— 原因是
+   * 多个进程（测试并行、蓝绿部署）同时启动时，独立的一轮建表会额外抢
+   * SQLite 写锁（busy_timeout 5s），把启动拖长到超时。
+   * 并入统一建表流程后，锁竞争窗口和原来一样。
+   */
+  statements.push(`
+    CREATE TABLE IF NOT EXISTS app_users (
+      id ${d.id} PRIMARY KEY,
+      username ${d.text} NOT NULL UNIQUE,
+      display_name ${d.text} NOT NULL DEFAULT '',
+      password_hash ${d.text} NOT NULL,
+      role ${d.text} NOT NULL DEFAULT 'viewer',
+      org_id ${d.text},
+      type ${d.text} NOT NULL DEFAULT 'human',
+      enabled INTEGER NOT NULL DEFAULT 1,
+      created_at ${d.epoch} DEFAULT (${d.now}),
+      updated_at ${d.epoch} DEFAULT (${d.now}),
+      last_login_at ${d.epoch}
+    )
+  `);
+
+  statements.push(`
+    CREATE TABLE IF NOT EXISTS app_orgs (
+      id ${d.id} PRIMARY KEY,
+      name ${d.text} NOT NULL UNIQUE,
+      description ${d.text} DEFAULT '',
+      can_apply INTEGER NOT NULL DEFAULT 0,
+      created_at ${d.epoch} DEFAULT (${d.now})
+    )
+  `);
+
+  /**
+   * 算力申请单。
+   *
+   * 为什么要落库而不是直接建单：申请是「有人要、有人批」的流程，
+   * 必须留下谁申请的、谁批的、批了多少。直接建单就没有这条链。
+   *
+   * 状态机：pending → approved / rejected。approved 之后再改单要重新走一遍。
+   */
+  statements.push(`
+    CREATE TABLE IF NOT EXISTS app_requests (
+      id ${d.id} PRIMARY KEY,
+      user_id ${d.id} NOT NULL,
+      org_id ${d.id},
+      title ${d.text} NOT NULL,
+      purpose ${d.text} DEFAULT '',
+      replicas INTEGER NOT NULL DEFAULT 1,
+      gpu INTEGER NOT NULL DEFAULT 1,
+      cpu INTEGER NOT NULL DEFAULT 8,
+      memory INTEGER NOT NULL DEFAULT 64,
+      hours INTEGER,
+      priority INTEGER NOT NULL DEFAULT 0,
+      status ${d.text} NOT NULL DEFAULT 'pending',
+      reviewer_id ${d.id},
+      review_note ${d.text},
+      created_at ${d.epoch} DEFAULT (${d.now}),
+      reviewed_at ${d.epoch},
+      user_seen_at ${d.epoch},
+      workload_id ${d.text},
+      create_error ${d.text},
+      output_path ${d.text}
+    )
+  `);
+
+  /**
+   * 内置角色的权限覆盖。
+   *
+   * 内置角色（admin/operator/viewer/applicant）的默认权限写在代码里，
+   * 但部署之间的差异是真实的：有的团队要 admin 也能提交申请，
+   * 有的要 operator 不能停训练。所以允许 root 覆盖**单个内置角色**的权限集合。
+   *
+   * 安全边界：root 自己的权限不参与覆盖（root 是身份不是权限集合），
+   * 且任何覆盖都不能包含 root-only 权限点。
+   */
+  statements.push(`
+    CREATE TABLE IF NOT EXISTS app_role_permissions (
+      role ${d.key} PRIMARY KEY,
+      permissions ${d.text} NOT NULL DEFAULT '[]',
+      updated_at ${d.epoch} DEFAULT (${d.now})
+    )
+  `);
+
+  statements.push(`
+    CREATE TABLE IF NOT EXISTS app_roles (
+      id ${d.id} PRIMARY KEY,
+      name ${d.text} NOT NULL UNIQUE,
+      description ${d.text} DEFAULT '',
+      permissions ${d.text} NOT NULL DEFAULT '[]',
+      created_at ${d.epoch} DEFAULT (${d.now})
+    )
+  `);
+
   return statements;
 }
 
@@ -603,6 +698,10 @@ const CREATE_INDEXES = [
   `CREATE INDEX IF NOT EXISTS idx_log_records_machine ON log_records(machine_id)`,
   `CREATE INDEX IF NOT EXISTS idx_log_records_timestamp ON log_records(timestamp)`,
   `CREATE INDEX IF NOT EXISTS idx_analysis_records_log ON analysis_records(log_record_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_app_users_username ON app_users(username)`,
+  `CREATE INDEX IF NOT EXISTS idx_app_users_org ON app_users(org_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_app_requests_status ON app_requests(status)`,
+  `CREATE INDEX IF NOT EXISTS idx_app_requests_user ON app_requests(user_id)`,
 ];
 
 // ─── 幂等补列（先探测，绝不盲改）──────────────────────────────────────────────
@@ -852,6 +951,39 @@ async function runMigrations() {
 
   // 兼容旧数据：补列。先探测再决定，缺哪列补哪列（各库都不支持 ADD COLUMN IF NOT EXISTS）
   await ensureColumns({ db, dbType });
+
+  /**
+   * app_users 的增量列。
+   *
+   * 这张表比 skills 晚引入，早期库里的 admin 账号没有 org_id / type。
+   * 不补的话，老部署升级后登录会报「列不存在」。
+   * 用同一套「先探测再补」的机制，避免每次启动刷 ALTER 报错。
+   */
+  const d = schemaDialect(dbType);
+  await ensureColumns({
+    db, dbType, table: 'app_users',
+    specs: [
+      { name: 'org_id', definition: d.text },
+      { name: 'type', definition: `${d.text} DEFAULT 'human'` },
+    ],
+  });
+
+  // app_orgs / app_requests 也会随功能演进加列：同样「先探测再补」，
+  // 否则老库升级后 UPDATE 会因缺列失败（表已存在时 CREATE TABLE IF NOT EXISTS 不会加列）。
+  await ensureColumns({
+    db, dbType, table: 'app_orgs',
+    specs: [{ name: 'can_apply', definition: 'INTEGER NOT NULL DEFAULT 0' }],
+  });
+
+  await ensureColumns({
+    db, dbType, table: 'app_requests',
+    specs: [
+      { name: 'user_seen_at', definition: 'INTEGER' },
+      { name: 'workload_id', definition: d.text },
+      { name: 'create_error', definition: d.text },
+      { name: 'output_path', definition: d.text },
+    ],
+  });
 
   // 播种默认 machines 行：machines 表刚建好时是空的，而 log_records 的
   // machine_id 外键要求它存在。失败只 warn —— 播种失败不该让启动失败，

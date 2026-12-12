@@ -23,6 +23,8 @@ import { apiFetch } from '../api/client';
 import { renderMarkdownToHtml } from '../utils/markdown';
 import InstanceDrawer from './cloud/InstanceDrawer';
 import JobDrawer from './cloud/JobDrawer';
+import AllocationPlan from './cloud/AllocationPlan';
+import { useRole } from '../hooks/useRole';
 import { Bar, MetricCardSkeleton, TableSkeleton, SectionSkeleton } from './cloud/Skeleton';
 
 interface QuotaRow {
@@ -181,6 +183,10 @@ const fmtGiB = (v: number | null | undefined) => {
 };
 
 export default function CloudPage() {
+  /** 角色只用于「要不要显示危险按钮」；真正的判定在服务端 RBAC */
+  const { can } = useRole();
+  /** 写类云操作（停/启实例、节点调度、批量）—— 与后端 cloud.operate 权限点对应 */
+  const canOperate = can('cloud.operate');
   const [state, setState] = useState<ClusterState | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -211,7 +217,9 @@ export default function CloudPage() {
   const [scheduleLoading, setScheduleLoading] = useState(false);
   const [execMsg, setExecMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [cullerStatus, setCullerStatus] = useState<CullerStatus | null>(null);
-  const [cullerPolicy, setCullerPolicy] = useState({ cpu: 20, gpu: 10, minutes: 120 });
+  // cpu=0 表示「关闭 CPU 判据」：PAI 的闲置判定是「任一维度低于阈值」，
+  // 默认给 20 会把 GPU 满载但 CPU 低的训练任务判死（2 小时准点被停）。
+  const [cullerPolicy, setCullerPolicy] = useState({ cpu: 0, gpu: 10, minutes: 120 });
   const [cullerMsg, setCullerMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [cullerBusy, setCullerBusy] = useState(false);
   const [forecast, setForecast] = useState<ForecastData | null>(null);
@@ -468,7 +476,7 @@ export default function CloudPage() {
       if (r.message) {
         setCullerMsg({ ok: true, text: r.message });
       } else if (dryRun) {
-        setCullerMsg({ ok: true, text: `将给 ${r.total} 个实例配置：CPU<${cullerPolicy.cpu}% 且 GPU<${cullerPolicy.gpu}% 持续 ${cullerPolicy.minutes} 分钟` });
+        setCullerMsg({ ok: true, text: `将给 ${r.total} 个实例配置：${cullerPolicy.cpu === 0 ? 'CPU 判据关闭' : `CPU<${cullerPolicy.cpu}%`} 或 ${cullerPolicy.gpu === 0 ? 'GPU 判据关闭' : `GPU<${cullerPolicy.gpu}%`}，持续 ${cullerPolicy.minutes} 分钟即停` });
       } else {
         const firstFail = r.results.find((x) => !x.ok);
         setCullerMsg(r.ok
@@ -808,6 +816,8 @@ export default function CloudPage() {
         ))}
       </div>
 
+      <div hidden={activeTab !== 'govern'}><AllocationPlan /></div>
+
       {/* 自动治理：闲置自动停止 */}
       <section hidden={activeTab !== 'govern'} className="glass rounded-xl p-5">
         <div className="flex items-start justify-between mb-3">
@@ -858,11 +868,13 @@ export default function CloudPage() {
                 disabled={cullerBusy}
                 className="px-3 py-1 rounded border border-dark-700 text-[11px] text-dark-400 hover:text-dark-200 disabled:opacity-50"
               >干跑</button>
-              <button
-                onClick={() => void runBatchCuller(false)}
-                disabled={cullerBusy || cullerStatus.unconfigured === 0}
-                className="px-3 py-1 rounded border border-emerald-500/40 bg-emerald-500/10 text-[11px] text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-40"
-              >给未配置的 {cullerStatus.unconfigured} 个配置</button>
+              {canOperate ? (
+                <button
+                  onClick={() => void runBatchCuller(false)}
+                  disabled={cullerBusy || cullerStatus.unconfigured === 0}
+                  className="px-3 py-1 rounded border border-emerald-500/40 bg-emerald-500/10 text-[11px] text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-40"
+                >给未配置的 {cullerStatus.unconfigured} 个配置</button>
+              ) : <span className="text-[10px] text-dark-600">下发策略需要运维权限</span>}
             </div>
           </>
         )}
@@ -1090,14 +1102,16 @@ export default function CloudPage() {
                         onClick={() => void execPlan(p, true)}
                         className="text-[10px] px-2 py-0.5 rounded border border-dark-700 text-dark-400 hover:text-dark-200"
                       >干跑</button>
-                      <button
-                        onClick={() => void execPlan(p, false)}
-                        className={`text-[10px] px-2 py-0.5 rounded border ${
-                          p.risk === 'high'
-                            ? 'border-red-500/40 text-red-300 hover:bg-red-500/20'
-                            : 'border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/20'
-                        }`}
-                      >执行</button>
+                      {canOperate ? (
+                        <button
+                          onClick={() => void execPlan(p, false)}
+                          className={`text-[10px] px-2 py-0.5 rounded border ${
+                            p.risk === 'high'
+                              ? 'border-red-500/40 text-red-300 hover:bg-red-500/20'
+                              : 'border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/20'
+                          }`}
+                        >执行</button>
+                      ) : <span className="text-[10px] text-dark-600">执行需运维权限</span>}
                     </div>
                   </div>
                   <ul className="mt-1 space-y-0.5">
@@ -1290,6 +1304,8 @@ export default function CloudPage() {
                   {selected.size > 0 && (
                     <div className="flex items-center gap-2">
                       <span className="text-[11px] text-dark-400">已选 {selected.size} 个</span>
+                      {!canOperate && <span className="text-[10px] text-dark-600">批量停/启需要运维权限</span>}
+                      {canOperate && (<>
                       <button
                         onClick={() => void runBatch('stop')}
                         disabled={batching}
@@ -1300,6 +1316,7 @@ export default function CloudPage() {
                         disabled={batching}
                         className="px-2 py-0.5 rounded border border-emerald-500/40 bg-emerald-500/10 text-[10px] text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50"
                       >批量启动</button>
+                      </>)}
                       <button
                         onClick={() => setSelected(new Set())}
                         className="px-2 py-0.5 rounded border border-dark-700 text-[10px] text-dark-500 hover:text-dark-300"
@@ -1526,6 +1543,7 @@ export default function CloudPage() {
                       </td>
                       <td className={`py-2 pr-3 text-right font-mono ${n.zeroUtilCards > 0 ? 'text-red-300' : 'text-dark-600'}`}>{n.zeroUtilCards}</td>
                       <td className="py-2 text-right whitespace-nowrap">
+                        {canOperate ? (<>
                         <button
                           disabled={nodeBusy === `${n.nodeId}:Cordon`}
                           onClick={() => void doNodeOp(n.nodeId, 'Cordon')}
@@ -1544,6 +1562,7 @@ export default function CloudPage() {
                           title="驱逐该节点上的 Pod（会中断正在跑的任务，需手输节点名确认）"
                           className="text-[10px] px-1.5 py-0.5 rounded border border-dark-700 text-dark-400 hover:text-red-300 disabled:opacity-40"
                         >清空</button>
+                        </>) : <span className="text-[10px] text-dark-600">需要运维权限</span>}
                       </td>
                     </tr>
                   );

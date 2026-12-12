@@ -4,6 +4,7 @@ import App from './App'
 import './index.css'
 import { bootstrapAuth, whenTokenReady } from './api/auth'
 import AuthGate from './components/AuthGate'
+import VersionBanner from './components/VersionBanner'
 
 /**
  * 旧 chunk 404 的自动恢复。
@@ -56,6 +57,8 @@ async function start() {
       {/* 生产模式下远端浏览器拿不到自动令牌，AuthGate 负责要求用户输入一次 */}
       <AuthGate>
         <App />
+        {/* 版本变更提示：发版后页面不刷新时由它提醒，避免「改了却看不到」 */}
+        <VersionBanner />
       </AuthGate>
     </React.StrictMode>,
   )

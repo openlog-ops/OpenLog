@@ -1,3 +1,4 @@
+import { registerSizing } from '../pai/sizing.js';
 /**
  * 云服务路由 —— 公有云账号与算力观测（目前只有阿里云 PAI）。
  *
@@ -22,7 +23,11 @@ import { isDemoMode, DEMO_DISABLED, demoJson } from '../demo/mode.js';
 import { demoPaiState, demoLiveSnapshot } from '../demo/fixtures-pai.js';
 import { getLiveSnapshot, credentialsFromEnv, describeCredentials } from '../pai/live.js';
 import { getAttribution } from '../pai/attribution-live.js';
-import { getQuota, listNodes, listQuotaWorkloads } from '../pai/quota.js';
+import { getQuota, listNodes, listNodePods, listQuotaWorkloads } from '../pai/quota.js';
+import { allocationNode, allocationSpecs, estimateAllocation } from '../pai/allocation-plan.js';
+import { randomUUID } from 'node:crypto';
+import { EMPTY_RESERVE, reserveScope, readReservePolicy, saveReservePolicy, isReserveNode, sendReserveError } from '../pai/reserve-policy.js';
+import { compareAllocations, modelFacts, explainAllocation } from '../pai/allocation-assistant.js';
 import { getJob, getJobEvents, getJobMetrics, stopJob, getJobPagedLogs, getPodLogs } from '../pai/dlc.js';
 import { operateNode, NODE_OPERATIONS, explainNodeOpError } from '../pai/node-ops.js';
 import { buildSchedulePlans, expandPlanSteps, PLAN_RISK, observeQueue } from '../pai/orchestrator.js';
@@ -615,15 +620,39 @@ export default function createCloudRouter({ ensureSettings, saveSettings }) {
     const { credentials, error, code } = dswCredentials(String(req.query.account || ''));
     if (error) return res.status(409).json({ error, code });
     const base = { credentials, regionId: String(req.query.regionId || 'cn-wulanchabu'), workspaceId: resolveWorkspace(req), instanceId: String(req.params.id || '') };
-    const body = {
-      cpuPercentThreshold: Number(req.body?.cpuPercentThreshold ?? 20),
-      gpuPercentThreshold: Number(req.body?.gpuPercentThreshold ?? 10),
-      maxIdleTimeInMinutes: Number(req.body?.maxIdleTimeInMinutes ?? 120),
+
+    /** 百分比阈值：缺省回落策略默认值，非法/越界夹到 0..100（0 = 关闭该维度） */
+    const pct = (v, fallback) => {
+      if (v === undefined || v === null || v === '') return fallback;
+      const n = Number(v);
+      if (!Number.isFinite(n)) return fallback;
+      return Math.min(100, Math.max(0, Math.floor(n)));
     };
+    /** 分钟数：只夹下界 1，上界不设（1440 = 24 小时是合法配置） */
+    const minutes = (v, fallback) => {
+      if (v === undefined || v === null || v === '') return fallback;
+      const n = Number(v);
+      if (!Number.isFinite(n)) return fallback;
+      return Math.max(1, Math.floor(n));
+    };
+    const body = {
+      // 默认关掉 CPU、只认 GPU —— 见 culler-scheduler.js 里 DEFAULT_POLICY 的说明：
+      // PAI 是「任一维度低于阈值」即算闲置，CPU<20% 会把 GPU 满载的训练任务判死。
+      cpuPercentThreshold: pct(req.body?.cpuPercentThreshold, 0),
+      gpuPercentThreshold: pct(req.body?.gpuPercentThreshold, 10),
+      maxIdleTimeInMinutes: minutes(req.body?.maxIdleTimeInMinutes, 120),
+    };
+    if (body.cpuPercentThreshold === 0 && body.gpuPercentThreshold === 0) {
+      return res.status(400).json({
+        error: 'CPU 与 GPU 阈值不能同时为 0：任一维度为 0 即该维度关闭，两个都关等于策略永不生效',
+        code: 'CULLER_NO_THRESHOLD',
+      });
+    }
     const dryRun = req.query.dryRun === '1';
     return wrapDsw(res, () => createIdleInstanceCuller(dryRun, { ...base, ...body }), {
       action: 'PaiDSW:CreateIdleInstanceCuller',
-      detail: `闲置策略：CPU<${body.cpuPercentThreshold}% 且 GPU<${body.gpuPercentThreshold}% 持续 ${body.maxIdleTimeInMinutes} 分钟自动停止`,
+      // 注意是「或」不是「且」：实测 PAI 任一维度低于阈值即累计闲置时长。
+      detail: `闲置策略：CPU<${body.cpuPercentThreshold}% 或 GPU<${body.gpuPercentThreshold}% 持续 ${body.maxIdleTimeInMinutes} 分钟自动停止`,
     });
   });
 
@@ -949,6 +978,132 @@ export default function createCloudRouter({ ensureSettings, saveSettings }) {
     }
     return { workloads: [...seen.values()], complete: false };
   }
+
+  registerSizing(router, ensureSettings);
+  const planningSnapshots = new Map();
+  const snapshotTTL = 5 * 60_000;
+  let lastSnapshot = null;
+  let observationSequence = 0;
+  const allocationScope = () => ({ regionId: process.env.OPENLOG_PAI_REGION || 'cn-wulanchabu',
+    quotaId: process.env.OPENLOG_PAI_QUOTA || '', workspaceId: process.env.OPENLOG_PAI_WORKSPACE || '' });
+  const currentScope = () => { const { regionId, quotaId } = allocationScope(); return reserveScope(regionId, quotaId); };
+  const fresh = entry => entry && Date.now() >= entry.time && Date.now() - entry.time <= snapshotTTL
+    && entry.demo === isDemoMode() && (entry.demo || entry.scope === currentScope());
+
+  router.post('/api/cloud/aliyun/allocation-reserve', (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    if (isDemoMode()) return res.status(409).json(DEMO_DISABLED);
+    const entry = planningSnapshots.get(req.body?.snapshotId);
+    if (!fresh(entry) || lastSnapshot !== entry) {
+      return res.status(409).json({ error: '规划快照已过期或配额范围已变化，请重新采集。' });
+    }
+    try { return res.json({ reservePolicy: saveReservePolicy(dataDir, entry.scope, entry.data, req.body) }); }
+    catch (err) { return sendReserveError(res, err); }
+  });
+
+  router.post('/api/cloud/aliyun/allocation-assistant', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const entry = planningSnapshots.get(req.body?.snapshotId);
+    if (!fresh(entry)) {
+      return res.status(409).json({ error: '规划快照已过期，请关闭助手并刷新。' });
+    }
+    let comparison;
+    try { comparison = compareAllocations(entry.data, { ...req.body, priorityJobId:entry.priorityJobId }); }
+    catch (err) { return res.status(400).json({ error: err.message }); }
+    if (req.body?.explain !== true) return res.json(comparison);
+    if (entry.demo) return res.json({ ...comparison, explanation:'演示模式仅展示本地规则结果，未请求模型。' });
+    try { return res.json({ ...comparison, explanation:await explainAllocation(ensureSettings(), modelFacts(entry.data,comparison)) }); }
+    catch { return res.status(502).json({ error: '模型未配置、超时或未返回解读。本地规则方案仍然可用。' }); }
+  });
+
+  router.post('/api/cloud/aliyun/allocation-plan', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const time = Date.now();
+    const sequence = ++observationSequence;
+    const demo = isDemoMode();
+    const base = allocationScope();
+    const scopeKey = reserveScope(base.regionId, base.quotaId);
+    const followId = typeof req.body?.followId === 'string' ? req.body.followId.trim() : '';
+    const draft = req.body?.draft;
+    const draftSpecs = draft ? allocationSpecs([{ Type: 'Worker', PodCount: draft.replicas,
+      ResourceConfig: { GPU: draft.gpu, CPU: draft.cpu, Memory: `${draft.memory}Gi` } }]) : null;
+    if (draft && !draftSpecs) return res.status(400).json({ error: '请填写有效的 Worker 数、GPU、CPU 和 GiB 内存。' });
+    const summarize = (data) => {
+      const { nodes, free, queue, active, complete } = data;
+      if (demo !== isDemoMode() || (!demo && scopeKey !== currentScope())) {
+        return res.status(409).json({ error: '采集期间配额范围已变化，请刷新。' });
+      }
+      let reservePolicy;
+      try { reservePolicy = demo ? EMPTY_RESERVE : readReservePolicy(dataDir, scopeKey); }
+      catch (err) { return sendReserveError(res, err); }
+      const requested = complete.nodes && isReserveNode(nodes, reservePolicy.nodeId) ? reservePolicy.nodeId : '';
+      const planned = (specs, priority = false) => complete.nodes ? estimateAllocation(nodes, specs, requested, free, priority)
+        : { status: 'unknown', reason: '节点清单未核全。', placements: [] };
+      const snapshotId = randomUUID();
+      const sampledAt = new Date(time).toISOString();
+      for (const [id, entry] of planningSnapshots) if (!fresh(entry)) planningSnapshots.delete(id);
+      if (planningSnapshots.size >= 32) planningSnapshots.delete(planningSnapshots.keys().next().value);
+      const entry = { time, sequence, demo, scope: scopeKey, priorityJobId: req.body?.priorityJobId,
+        data: { ...data, sampledAt, reservePolicy } };
+      planningSnapshots.set(snapshotId, entry);
+      if (!lastSnapshot || sequence > lastSnapshot.sequence) lastSnapshot = entry;
+      const response = { ...data, snapshotId, sampledAt, protectedId: requested, reservePolicy,
+        queue: queue.map(t => ({ ...t, plan: planned(t.specs, req.body?.priorityJobId === t.id) })),
+        draft: draftSpecs ? { specs: draftSpecs, plan: planned(draftSpecs, req.body?.draftLane === 'priority') } : null,
+        follow: followId ? [...queue, ...active].find(t => t.id === followId) || null : null };
+      return res.json(demo ? demoJson(response) : response);
+    };
+    if (isDemoMode()) {
+      const nodes = [16, 13, 16, 10, 16, 16].map((usedGpu, i) => ({ id: `demo-node-${i + 1}`, status: 'Ready', gpuType: '演示卡型',
+        cap: { gpu: 16, cpu: 184, memory: 1800 }, usedGpu, workloads: [`demo-running-${i + 1}`],
+        free: { gpu: 16 - usedGpu, cpu: 184 - usedGpu * 9, memory: 1800 - usedGpu * 90 } }));
+      const specs = (replicas, targets = []) => [{ role: 'Worker', replicas, gpu: 16, cpu: 120, memory: 1200, targets, excluded: [] }];
+      return summarize({ scope: 'demo', capacity: 96, used: 87, free: 9, nodes,
+        queue: [{ id: 'demo-queue-1', name: '16 卡指定节点示例', position: 1, status: 'Queuing', specs: specs(1, ['demo-node-5']), reason: '演示排队原因' },
+          { id: 'demo-queue-2', name: '32 卡多 Worker 示例', position: 2, status: 'Queuing', specs: specs(2), reason: '演示排队原因' }],
+        active: nodes.map((n,i) => ({ id: n.workloads[0], name: `运行示例 ${i + 1}`, type: 'dlc', status: 'Running', gpu: n.usedGpu, nodes: [n.id] })),
+        complete: { nodes: true, queue: true, active: true } });
+    }
+    const credentials = credentialsFromEnv();
+    if (!credentials || !base.quotaId) return res.status(409).json({ error: '请先配置本机 PAI 云凭证和配额。' });
+    const scope = { ...base, credentials, timeoutMs: 8000 };
+    const settled = promise => promise.catch(() => null);
+    const [ns, qr, queued, running] = await Promise.all([
+      settled(listNodes({ ...scope, verbose: true, pageSize: 100 })), settled(getQuota(scope)),
+      settled(readScheduleWorkloads(scope, 'Enqueued')), settled(readScheduleWorkloads(scope, 'Dequeued')),
+    ]);
+    const rawNodes = Array.isArray(ns?.body?.Nodes) ? ns.body.Nodes : [];
+    const readyNodes = rawNodes.filter(n => n.NodeName).slice(0, 24);
+    async function batches(items, fn) {
+      const result = [];
+      for (let i = 0; i < items.length; i += 6) result.push(...await Promise.all(items.slice(i, i + 6).map(fn)));
+      return result;
+    }
+    const observed = observeQueue(queued?.workloads || [], queued?.complete === true);
+    const [nodes, queue] = await Promise.all([
+      batches(readyNodes, async n => allocationNode(n, n.ResourceGroupId ? await settled(listNodePods({ ...scope,
+        nodeId: n.NodeName, resourceGroupId: n.ResourceGroupId, pageSize: 100, pageNumber: 1 })) : null)),
+      batches(observed.tasks.slice(0, 24), async t => {
+        const w = queued.workloads.find(row => row.id === t.taskId);
+        const j = t.type === 'dlc' ? await settled(getJob({ ...scope, workspaceId: w?.workspaceId || scope.workspaceId, jobId: t.taskId })) : null;
+        return { id: t.taskId, type: t.type, name: t.name, position: t.position, reason: t.reason || t.codeType || t.code,
+          status: j?.ok ? j.body?.Status : w?.queueStatus, gpu: t.needCards,
+          specs: j?.ok ? allocationSpecs(j.body?.JobSpecs) : null };
+      }),
+    ]);
+    queue.sort((a,b) => (a.position ?? Infinity) - (b.position ?? Infinity));
+    const quota = qr?.quota;
+    const capacity = quota?.allocatableGpu ?? null;
+    const used = quota?.usedGpu ?? null;
+    const free = capacity != null && used != null && used <= capacity ? capacity - used : null;
+    const active = (running?.workloads || []).map(w => ({ id: w.id, name: w.name, owner: w.user || '', type: w.type, status: w.status || w.phase,
+      gpu: w.scheduledGpuCards, nodes: nodes.filter(n => n.workloads.includes(w.id)).map(n => n.id) }));
+    return summarize({ scope: `${scope.regionId}:${scope.quotaId}`, capacity, used, free, nodes, queue, active,
+      complete: { nodes: !!ns?.ok && Array.isArray(ns?.body?.Nodes) && ns.body.TotalCount != null && ns.body.TotalCount !== ''
+        && nodes.length === rawNodes.length && nodes.length === Number(ns.body.TotalCount)
+        && new Set(nodes.map(n => n.id)).size === nodes.length,
+        queue: observed.complete && observed.tasks.length === queue.length, active: running?.complete === true } });
+  });
 
   async function readScheduleIdle(scope, instanceId) {
     const r = await getInstance({ ...scope, instanceId });
@@ -1448,6 +1603,13 @@ export default function createCloudRouter({ ensureSettings, saveSettings }) {
 
   // ── 资源预检：CI 提交前问一句「现在能提吗」──
   router.post('/api/cloud/aliyun/reserve', (req, res) => {
+    // Imported tables may be stale or refer to another resource pool. Never use
+    // them to issue placement advice that contradicts an active shared reserve.
+    try {
+      if (!isDemoMode() && readReservePolicy(dataDir, currentScope()).nodeId) {
+        return res.status(409).json({ code: 'LIVE_ALLOCATION_REQUIRED', error: '已启用高速通道保留规则，请使用「治理 → 分配计划」按实时节点白名单预检。' });
+      }
+    } catch (err) { return sendReserveError(res, err); }
     const state = readImportState();
     if (!state) {
       return res.status(409).json({

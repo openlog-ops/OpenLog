@@ -13,6 +13,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, Loader2, X } from 'lucide-react';
 import { apiFetch } from '../../api/client';
+import { useRole } from '../../hooks/useRole';
 
 interface JobEvent { Time?: string; Reason?: string; Message?: string; Type?: string }
 interface JobLogs {
@@ -40,6 +41,9 @@ export default function JobDrawer({ jobId, onClose }: { jobId: string; onClose: 
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState('');
   /** 停止流程：null = 未开始；'confirm' = 第一屏；'final' = 最终确认 */
+  const { can, user, loading: roleLoading } = useRole();
+  /** 停止训练是不可逆动作，单独一个权限点（cloud.stop_job），不与普通运维共用 */
+  const canOperate = can('cloud.stop_job');
   const [stopStep, setStopStep] = useState<null | 'confirm' | 'final'>(null);
   const [typedId, setTypedId] = useState('');
   const [ackRisk, setAckRisk] = useState(false);
@@ -169,12 +173,18 @@ export default function JobDrawer({ jobId, onClose }: { jobId: string; onClose: 
               <section>
                 <h3 className="text-[11px] text-dark-500 mb-1.5">危险操作</h3>
 
-                {stopStep === null && (
+                {stopStep === null && (canOperate ? (
                   <button
                     onClick={() => { setStopStep('confirm'); setStopMsg(null); }}
                     className="px-3 py-1.5 rounded-lg border border-red-500/40 bg-red-500/10 text-[11px] text-red-300 hover:bg-red-500/20"
                   >停止训练任务</button>
-                )}
+                ) : (
+                  // 角色不够就不显示按钮：让人去点一个注定 403 的按钮只会以为系统坏了
+                  <p className="text-[11px] text-dark-500">
+                    {roleLoading ? '正在确认你的权限…'
+                      : `当前角色「${user?.role || '未知'}」没有「停止训练任务」权限。`}
+                  </p>
+                ))}
 
                 {stopStep === 'confirm' && (
                   <div className="rounded-lg border border-red-500/40 bg-red-500/5 px-3 py-2.5 space-y-2">

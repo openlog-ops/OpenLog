@@ -1,0 +1,451 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { AlertTriangle, Check, ClipboardCheck, Loader2, RefreshCw, X } from 'lucide-react';
+import { apiFetch, apiJson } from '../api/client';
+
+/**
+ * 算力审批复核台（`/review`）。
+ *
+ * **这不是申请页的翻版。** `/apply` 回答「你要什么」，这里回答
+ * 「该不该给、给了能不能放下、谁负责」—— 三块信息缺一不可：
+ *
+ *   ① 大模型复核意见  卡数/规格是否合理（`ok / wait / no` + 理由）
+ *   ② 准入校验        输出路径是否合规、时长是否超 7 天（硬门禁）
+ *   ③ 资源预检        当前节点余量放不放得下、落到哪台、要不要排队
+ *
+ * 三条设计约束（派单明确要求）：
+ *
+ * 1. **改规格必须重新预检**。改完沿用旧结论等于没改 —— 所以任何字段变动都会
+ *    把三块结论全部作废（`stale` 标记），必须重新跑。
+ * 2. **通过 = 真实创建**。走 `review` 带 `create: true`，成功展示 workloadId，
+ *    失败展示 create_error 且状态回滚成 pending（服务端保证）。
+ * 3. **申请人在 `/apply` 看不到这里**。靠 `apply.review` 权限点 +
+ *    `ROUTE_PERMISSIONS` 双重控制，不是靠藏按钮。
+ */
+
+interface Row {
+  id: string;
+  userName: string;
+  orgName: string;
+  title: string;
+  purpose: string;
+  replicas: number;
+  gpu: number;
+  cpu: number;
+  memory: number;
+  hours: number | null;
+  outputPath?: string;
+  status: 'pending' | 'approved' | 'rejected';
+  reviewNote: string;
+  createdAt: number | null;
+  reviewedAt: number | null;
+  totalCards: number;
+  workloadId: string | null;
+  createError: string;
+}
+
+interface Advice {
+  verdict: 'ok' | 'wait' | 'no' | 'unknown';
+  reason: string;
+  checks: Array<{ level: string; title: string; detail: string }>;
+  admission: { ok: boolean; blockers: Array<{ field: string; reason: string }> };
+  model: string | null;
+  modelError?: string;
+}
+
+interface Precheck {
+  status: 'candidate' | 'wait' | 'unknown';
+  reason: string;
+  placements: string[];
+}
+
+/**
+ * 资源预检的完整结果。
+ *
+ * 派单的四条要求全部体现在这里：
+ *   ① unknown 必须显示成「无法预检」而不是绿勾
+ *   ② 必须带 sampledAt —— 用户可能在页面上停留很久，不显示采样时间等于让人拿旧数当实时
+ *   ③ 规格映射要对（replicas/gpu/cpu/memory，memory 不带单位）
+ *   ④ 落点（placements）要展示
+ * 另外 protectedId 为空说明「未设高速通道」，要注明，否则结论容易被误读成「已排除保留节点」。
+ */
+interface PrecheckResult {
+  plan: Precheck;
+  sampledAt: string | null;
+  reserveNode: string;
+}
+
+const VERDICT: Record<Advice['verdict'], { label: string; cls: string }> = {
+  ok: { label: '可以放行', cls: 'bg-emerald-500/15 text-emerald-300' },
+  wait: { label: '需要排队', cls: 'bg-amber-500/15 text-amber-300' },
+  no: { label: '不应放行', cls: 'bg-red-500/15 text-red-300' },
+  unknown: { label: '待核实', cls: 'bg-dark-700/60 text-dark-300' },
+};
+
+const input = 'w-full rounded border border-dark-700 bg-dark-950 px-2 py-1.5 text-xs text-dark-100';
+const btn = 'rounded border border-dark-700 px-2.5 py-1 text-xs text-dark-300 hover:bg-dark-800 disabled:opacity-40';
+const fmt = (sec: number | null) => (sec ? new Date(sec * 1000).toLocaleString() : '—');
+
+type Draft = { replicas: string; gpu: string; cpu: string; memory: string; hours: string; outputPath: string };
+const draftOf = (r: Row): Draft => ({
+  replicas: String(r.replicas), gpu: String(r.gpu), cpu: String(r.cpu),
+  memory: String(r.memory), hours: r.hours == null ? '' : String(r.hours),
+  outputPath: r.outputPath || '',
+});
+
+export default function Review() {
+  const [rows, setRows] = useState<Row[]>([]);
+  const [filter, setFilter] = useState<'pending' | 'all'>('pending');
+  const [selectedId, setSelectedId] = useState('');
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [advice, setAdvice] = useState<Advice | null>(null);
+  const [precheck, setPrecheck] = useState<PrecheckResult | null>(null);
+  /** 改过规格 → 三块结论全部作废，必须重新预检 */
+  const [stale, setStale] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState('');
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [note, setNote] = useState('');
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const d = await apiFetch<{ requests: Row[] }>(`/api/requests${filter === 'pending' ? '?status=pending' : ''}`);
+      const list = d.requests || [];
+      setRows(list);
+      // 选中的单子如果不在列表里了（刚被处理），清掉选择
+      setSelectedId((prev) => (list.some((r) => r.id === prev) ? prev : (list[0]?.id || '')));
+    } catch (err) {
+      setMsg({ ok: false, text: err instanceof Error ? err.message : String(err) });
+    } finally { setLoading(false); }
+  }, [filter]);
+
+  useEffect(() => { void load(); }, [load]);
+
+  const selected = useMemo(() => rows.find((r) => r.id === selectedId) || null, [rows, selectedId]);
+
+  // 切换选中单子时重置三块结论
+  useEffect(() => {
+    if (!selected) { setDraft(null); return; }
+    setDraft(draftOf(selected));
+    setAdvice(null); setPrecheck(null); setStale(false); setNote(selected.reviewNote || ''); setMsg(null);
+  }, [selectedId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const patchDraft = (patch: Partial<Draft>) => {
+    setDraft((d) => (d ? { ...d, ...patch } : d));
+    // 改一个字段就作废全部结论 —— 这是「不能沿用旧结论」的实现点
+    setStale(true);
+    setAdvice(null); setPrecheck(null); setMsg(null);
+  };
+
+  /** 重新预检：三块一起跑（大模型 + 准入 + 资源） */
+  const runPrecheck = async () => {
+    if (!selected || !draft) return;
+    setBusy('precheck');
+    setMsg(null);
+    try {
+      const payload = {
+        title: selected.title, purpose: selected.purpose,
+        replicas: Number(draft.replicas), gpu: Number(draft.gpu),
+        cpu: Number(draft.cpu), memory: Number(draft.memory),
+        hours: draft.hours ? Number(draft.hours) : null,
+        outputPath: draft.outputPath,
+        explain: true,
+      };
+      const [a, p] = await Promise.all([
+        apiJson<Advice>('/api/requests/review-advice', 'POST', payload),
+        /**
+         * 规格映射（要求 ③）：allocation-plan 的 draft 入参是
+         * { replicas, gpu, cpu, memory }（memory 不带单位，内部拼 GiB）。
+         * 「8 卡 × 2 副本」= replicas:2, gpu:8 —— 卡数绝不能塞进 replicas。
+         */
+        apiJson<{
+          draft?: { plan?: Precheck } | null;
+          sampledAt?: string;
+          protectedId?: string;
+        }>('/api/cloud/aliyun/allocation-plan', 'POST', {
+          draft: {
+            replicas: draft.replicas, gpu: draft.gpu,
+            cpu: draft.cpu, memory: draft.memory,
+          },
+        }).catch(() => null),
+      ]);
+      setAdvice(a);
+      setPrecheck(p?.draft?.plan ? {
+        plan: p.draft.plan,
+        sampledAt: p.sampledAt || null,
+        reserveNode: p.protectedId || '',
+      } : null);
+      setStale(false);
+      setMsg({ ok: true, text: '预检完成。三块结论都基于当前规格与实时资源。' });
+    } catch (err) {
+      setMsg({ ok: false, text: err instanceof Error ? err.message : String(err) });
+    } finally { setBusy(''); }
+  };
+
+  const approve = async () => {
+    if (!selected) return;
+    setBusy('approve');
+    setMsg(null);
+    try {
+      const out = await apiJson<{ request: Row & { createFailed?: boolean; createError?: string } }>(
+        `/api/requests/${selected.id}/review`, 'POST',
+        {
+          status: 'approved',
+          note,
+          create: true,
+          // 改过规格就把新规格带上（服务端按这个创建，不是按原申请）
+          ...(stale ? {
+            override: {
+              replicas: Number(draft?.replicas), gpu: Number(draft?.gpu),
+              cpu: Number(draft?.cpu), memory: Number(draft?.memory),
+              hours: draft?.hours ? Number(draft.hours) : null,
+            },
+          } : {}),
+        },
+      );
+      const r = out.request;
+      if (r.createFailed) {
+        setMsg({ ok: false, text: `已批准但创建失败，状态已回滚：${r.createError}` });
+      } else {
+        setMsg({ ok: true, text: `已批准并创建成功，workloadId = ${r.workloadId || '（未返回）'}` });
+      }
+      await load();
+    } catch (err) {
+      setMsg({ ok: false, text: err instanceof Error ? err.message : String(err) });
+    } finally { setBusy(''); }
+  };
+
+  const reject = async () => {
+    if (!selected) return;
+    if (!note.trim()) { setMsg({ ok: false, text: '驳回必须填写理由，申请人要知道为什么不通过。' }); return; }
+    setBusy('reject');
+    setMsg(null);
+    try {
+      await apiJson(`/api/requests/${selected.id}/review`, 'POST', { status: 'rejected', note });
+      setMsg({ ok: true, text: '已驳回，理由已回传给申请人。' });
+      await load();
+    } catch (err) {
+      setMsg({ ok: false, text: err instanceof Error ? err.message : String(err) });
+    } finally { setBusy(''); }
+  };
+
+  const canApprove = advice?.admission.ok === true && advice?.verdict !== 'no' && !stale;
+
+  return (
+    <div className="space-y-4">
+      <header className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h1 className="flex items-center gap-2 text-2xl font-bold text-dark-100">
+            <ClipboardCheck className="h-6 w-6 text-accent-500" />算力审批
+          </h1>
+          <p className="mt-1 text-dark-400">
+            复核大模型意见、准入校验与资源预检，通过后才会真实创建任务。
+          </p>
+        </div>
+        <div className="flex gap-1">
+          <button type="button" className={btn} disabled={filter === 'pending'} onClick={() => setFilter('pending')}>待审批</button>
+          <button type="button" className={btn} disabled={filter === 'all'} onClick={() => setFilter('all')}>全部</button>
+          <button type="button" className={btn} onClick={() => void load()} disabled={loading}>
+            <RefreshCw className="mr-1 inline h-3 w-3" />刷新
+          </button>
+        </div>
+      </header>
+
+      {msg && (
+        <p role="status" className={`rounded-lg border px-3 py-2 text-xs ${msg.ok ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300' : 'border-amber-500/40 bg-amber-500/10 text-amber-300'}`}>
+          {msg.text}
+        </p>
+      )}
+
+      <div className="grid gap-4 lg:grid-cols-[300px_1fr]">
+        {/* 待审列表 */}
+        <section className="glass max-h-[70vh] space-y-1 overflow-y-auto rounded-xl p-3">
+          <h2 className="mb-2 text-xs font-semibold text-dark-300">申请（{rows.length}）</h2>
+          {loading && <p className="flex items-center gap-2 text-xs text-dark-500"><Loader2 className="h-3 w-3 animate-spin" />读取中…</p>}
+          {!loading && rows.length === 0 && <p className="text-xs text-dark-500">{filter === 'pending' ? '没有待审批的申请。' : '还没有申请。'}</p>}
+          {rows.map((r) => (
+            <button
+              key={r.id}
+              type="button"
+              onClick={() => setSelectedId(r.id)}
+              className={`w-full rounded border p-2 text-left text-xs transition-colors ${
+                r.id === selectedId ? 'border-accent-500/50 bg-accent-500/10' : 'border-dark-700/60 hover:bg-dark-800'
+              }`}
+            >
+              <span className="block truncate text-dark-100">{r.title}</span>
+              <span className="mt-0.5 block text-[10px] text-dark-500">
+                {r.userName} · {r.totalCards} 卡 · {r.status === 'pending' ? '待审批' : r.status === 'approved' ? '已批准' : '未通过'}
+              </span>
+            </button>
+          ))}
+        </section>
+
+        {/* 复核面板 */}
+        <section className="glass space-y-3 rounded-xl p-4">
+          {!selected && <p className="text-xs text-dark-500">从左边选择一条申请。</p>}
+          {selected && (
+            <>
+              <div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-sm font-semibold text-dark-100">{selected.title}</h2>
+                  <span className="text-[10px] text-dark-500">提交 {fmt(selected.createdAt)}</span>
+                </div>
+                <p className="mt-1 text-xs text-dark-400">
+                  {selected.userName} · {selected.orgName || '无组织'} · 申请 {selected.replicas} × {selected.gpu} 卡 = {selected.totalCards} 卡
+                </p>
+                {selected.purpose && <p className="mt-1 whitespace-pre-wrap text-xs text-dark-400">{selected.purpose}</p>}
+              </div>
+
+              {/* 改规格 */}
+              <div className="rounded border border-dark-700/60 p-2">
+                <p className="mb-2 text-[11px] text-dark-400">
+                  规格（改任意字段都会作废下面三块结论，必须重新预检）
+                </p>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+                  {([['replicas', 'Worker 数'], ['gpu', '每 Worker 卡数'], ['cpu', 'CPU 核'], ['memory', '内存 GiB'], ['hours', '时长(小时)']] as const).map(([k, label]) => (
+                    <label key={k} className="text-[10px] text-dark-500">{label}
+                      <input className={input} value={draft?.[k] ?? ''} onChange={(e) => patchDraft({ [k]: e.target.value })} />
+                    </label>
+                  ))}
+                  <label className="text-[10px] text-dark-500">输出路径
+                    <input className={input} value={draft?.outputPath ?? ''} placeholder="/mnt/data/…" onChange={(e) => patchDraft({ outputPath: e.target.value })} />
+                  </label>
+                </div>
+                <div className="mt-2 flex items-center gap-2">
+                  <button type="button" className={btn} disabled={busy !== ''} onClick={() => void runPrecheck()}>
+                    {busy === 'precheck' ? '预检中…' : stale ? '重新预检' : '跑预检'}
+                  </button>
+                  {stale && <span className="text-[10px] text-amber-300">规格已改，结论作废</span>}
+                </div>
+              </div>
+
+              {/* ① 大模型意见 */}
+              <div className="rounded border border-sky-500/30 bg-sky-500/5 p-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[10px] text-sky-300">① 大模型复核</span>
+                  {advice && <span className={`rounded px-1.5 py-0.5 text-[10px] ${VERDICT[advice.verdict].cls}`}>{VERDICT[advice.verdict].label}</span>}
+                </div>
+                {!advice && <p className="mt-1 text-[11px] text-dark-500">未预检</p>}
+                {advice && (
+                  <>
+                    <p className="mt-1 text-[11px] text-dark-300">{advice.reason}</p>
+                    {advice.model && <p className="mt-1 whitespace-pre-wrap border-t border-sky-500/20 pt-1 text-[10px] text-dark-400">{advice.model}</p>}
+                    {advice.modelError && <p className="mt-1 text-[10px] text-amber-300">{advice.modelError}</p>}
+                  </>
+                )}
+              </div>
+
+              {/* ② 准入校验 */}
+              <div className="rounded border border-dark-700/60 p-2">
+                <span className="text-[10px] text-dark-400">② 准入校验（输出路径 / 时长）</span>
+                {!advice && <p className="mt-1 text-[11px] text-dark-500">未预检</p>}
+                {advice && advice.admission.ok && advice.checks.length === 0 && (
+                  <p className="mt-1 text-[11px] text-emerald-300">✓ 通过</p>
+                )}
+                {advice && (!advice.admission.ok || advice.checks.length > 0) && (
+                  <ul className="mt-1 space-y-1">
+                    {advice.admission.blockers.map((b, i) => (
+                      <li key={`b${i}`} className="text-[11px] text-red-300">✕ {b.reason}</li>
+                    ))}
+                    {advice.checks.map((c, i) => (
+                      <li key={`c${i}`} className={`text-[11px] ${c.level === 'warn' ? 'text-amber-300' : 'text-dark-400'}`}>
+                        {c.level === 'warn' ? '!' : '·'} {c.title}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              {/* ③ 资源预检 */}
+              <div className="rounded border border-dark-700/60 p-2">
+                <span className="text-[10px] text-dark-400">③ 资源预检（实时节点余量）</span>
+                {!precheck && <p className="mt-1 text-[11px] text-dark-500">未预检</p>}
+                {precheck && (
+                  <>
+                    {/* 要求 ①：unknown 绝不能显示成绿勾 —— 那是「没核全」，不是「能放下」 */}
+                    <p className={`mt-1 text-[11px] ${
+                      precheck.plan.status === 'candidate' ? 'text-emerald-300'
+                        : precheck.plan.status === 'wait' ? 'text-amber-300' : 'text-amber-300'
+                    }`}>
+                      {precheck.plan.status === 'candidate' ? '账面可安排'
+                        : precheck.plan.status === 'wait' ? '需要排队'
+                          : '无法预检，请刷新'}
+                      ：{precheck.plan.reason}
+                    </p>
+                    {precheck.plan.placements.length > 0 && (
+                      <p className="mt-1 break-all text-[10px] text-dark-500">
+                        预计落点：{precheck.plan.placements.join('、')}
+                      </p>
+                    )}
+                    {/* 要求 ②：采样时间必须可见，否则会被当成实时数 */}
+                    {precheck.sampledAt && (
+                      <p className="mt-1 text-[10px] text-dark-600">
+                        采样于 {new Date(precheck.sampledAt).toLocaleString()}（即时快照，不缓存；改规格后请重新预检）
+                      </p>
+                    )}
+                    {/* protectedId 为空 = 未设高速通道，结论没排除任何节点 */}
+                    {!precheck.reserveNode && (
+                      <p className="mt-0.5 text-[10px] text-dark-600">
+                        当前未设高速通道（本结论未排除任何节点）
+                      </p>
+                    )}
+                    {precheck.reserveNode && (
+                      <p className="mt-0.5 break-all text-[10px] text-dark-600">
+                        已排除高速通道保留节点：{precheck.reserveNode}
+                      </p>
+                    )}
+                  </>
+                )}
+              </div>
+
+              {/* 操作 */}
+              <div className="space-y-2 border-t border-dark-800 pt-3">
+                <input
+                  className={input}
+                  aria-label="审批意见"
+                  placeholder="审批意见（驳回时必填，会回传给申请人）"
+                  value={note}
+                  onChange={(e) => setNote(e.target.value)}
+                />
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={busy !== '' || !canApprove || selected.status !== 'pending'}
+                    onClick={() => void approve()}
+                    className={`${btn} border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/10`}
+                  >
+                    <Check className="mr-1 inline h-3 w-3" />
+                    {busy === 'approve' ? '创建中…' : '通过并创建'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy !== '' || selected.status !== 'pending'}
+                    onClick={() => void reject()}
+                    className={`${btn} border-red-500/40 text-red-300 hover:bg-red-500/10`}
+                  >
+                    <X className="mr-1 inline h-3 w-3" />驳回
+                  </button>
+                  {!canApprove && selected.status === 'pending' && (
+                    <span className="flex items-center gap-1 text-[10px] text-amber-300">
+                      <AlertTriangle className="h-3 w-3" />
+                      {stale ? '规格已改，需先重新预检' : '准入未通过或结论为 no，不能批准'}
+                    </span>
+                  )}
+                </div>
+
+                {selected.workloadId && (
+                  <p className="text-[11px] text-emerald-300">
+                    已创建任务：<code className="text-dark-200">{selected.workloadId}</code>
+                  </p>
+                )}
+                {selected.createError && (
+                  <p className="text-[11px] text-red-300">上次创建失败（状态已回滚）：{selected.createError}</p>
+                )}
+              </div>
+            </>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}

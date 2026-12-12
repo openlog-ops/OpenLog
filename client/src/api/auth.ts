@@ -382,7 +382,17 @@ export function installFetchInterceptor(): void {
 
     const response = await originalFetch(targetInput, targetInit);
 
-    if (!isTokenRequest && (response.status === 401 || response.status === 403)) {
+    /*
+      只有 401 才算「登录失效」。
+
+      403 是「登录了但权限不够」—— 在当前权限模型下这是**正常业务结果**
+      （只读用户点了运维按钮、非算法组用户来看申请页都会 403）。
+      把 403 也当成登录失效，结果是：任何一次权限不足都会把用户踢回登录页，
+      而且提示「登录状态已失效」—— 一句完全误导人的话。
+
+      401 才是真的需要重新登录（token 过期、账号被删）。
+    */
+    if (!isTokenRequest && response.status === 401) {
       notifyAuthError({ status: response.status, url: rawUrl });
     }
 

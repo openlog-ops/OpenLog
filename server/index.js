@@ -53,6 +53,8 @@ import createRemoteRouter from './routes/remote.js';
 import { createStatsScheduler } from './stats-scheduler.js';
 import { createDigestScheduler } from './pai/digest-scheduler.js';
 import { createCullerScheduler } from './pai/culler-scheduler.js';
+import { createDswDailyReporter } from './pai/dsw-daily-report.js';
+import { createZombieWatcher } from './pai/zombie-watcher.js';
 import { credentialsFromEnv } from './pai/live.js';
 import { getLiveSnapshot } from './pai/live.js';
 import { getAttribution } from './pai/attribution-live.js';
@@ -68,6 +70,10 @@ import { isDemoMode } from './demo/mode.js';
 import createChatRouter from './routes/chat.js';
 import { AGENT_TOOL_NAMES, executeAgentTool } from './agent-tools.js';
 import createAuthRouter from './routes/auth.js';
+import createUserAuthRouter from './auth/routes.js';
+import { authenticate, parseSession } from './auth/session.js';
+import { rbacMiddleware } from './auth/rbac.js';
+import { ensureUserSchema, bootstrapFirstAdmin } from './auth/users.js';
 import { isLoopbackAddress } from './security/loopback.js';
 import { migrateWatchSourceFields } from './settings-migrations.js';
 import { initDb, getDb, getDbType, getDbInfo, getRawDb, getSqlitePath, getKv, setKv, insertLogRecord, upsertMachine, getAlertConfig, closeDb, pruneOldRecords, checkpoint, ensureBuiltinSkills, isDbReady, setSlowQuerySink } from './db/index.js';
@@ -88,6 +94,7 @@ import createDbMonitorRouter from './routes/db-monitor.js';
 import createApiMonitorRouter from './routes/api-monitor.js';
 import createOpenApiRouter from './routes/openapi.js';
 import { createVerifyClient, createHandleProtocols, evaluateUpgradeRequest } from './ws-auth.js';
+import { shouldDeliver } from './ws-broadcast.js';
 import { startMonitoring, stopMonitoring } from './monitoring.js';
 // ── 外部数据源（切机器看数据的落地方式：登记别人的库 + 探别人的 swagger）──
 import { createDatasourceStore } from './datasource/store.js';
@@ -98,8 +105,17 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 // ─── 鉴权 ──────────────────────────────────────────────────
-const TOKEN_FILE = path.join(__dirname, '..', 'data', '.auth_token');
-const AUTH_TOKEN = loadOrCreateToken();
+/**
+ * 内部自检凭据（**不再是对外访问令牌**）。
+ *
+ * 原来的 data/.auth_token 是全家共用的一把钥匙：谁都能拿它进来，
+ * 且它绕过所有角色判定（等于人人 root）。现在对外鉴权只认每账号的会话令牌。
+ *
+ * 这个 token 只剩一个用途：本机对自身的健康探针（probeFetch）。
+ * 它不作为任何用户的登录凭据，也不通过任何 HTTP 端点发出去。
+ */
+const TOKEN_FILE = path.join(__dirname, '..', 'data', '.internal_probe_token');
+const INTERNAL_PROBE_TOKEN = loadOrCreateToken();
 
 function loadOrCreateToken() {
   if (process.env.OPENLOG_TOKEN) return process.env.OPENLOG_TOKEN;
@@ -117,7 +133,7 @@ function loadOrCreateToken() {
 // 生产模式鉴权提示：只提示令牌位置，不打印令牌本身。
 // 远端浏览器访问时，前端会自动弹出「需要访问令牌」入口，输入这里的令牌即可。
 if (process.env.NODE_ENV === 'production' && !process.env.OPENLOG_TOKEN) {
-  console.log(`[Auth] 生产模式已启用鉴权；访问令牌在 ${TOKEN_FILE}（浏览器首次访问需输入）`);
+  console.log('[Auth] 生产模式已启用鉴权；请用账号密码登录（共享访问令牌已移除）');
 }
 
 // 判断是否为回环地址（仅开发模式下用于免鉴权）
@@ -131,17 +147,37 @@ function tokenMatches(candidate, expected) {
   return crypto.timingSafeEqual(a, b);
 }
 
-function authMiddleware(req, res, next) {
-  // 仅非生产环境允许回环地址免鉴权；生产环境始终要求有效 token
+/**
+ * 鉴权中间件。
+ *
+ * 两种凭据都接受（详见 auth/session.js 的 authenticate）：
+ *   · 用户会话 token（v1.…）：按该用户的真实角色授权
+ *   · 共享 token（data/.auth_token）：视为服务账号，按 admin —— 保留给监控拨测、CI、部署脚本
+ *
+ * 认证与授权分开：这里只做认证（你是谁），授权由紧随其后的 rbacMiddleware 做（你能干什么）。
+ * 拆开的好处是「未登录」返回 401、「角色不足」返回 403，前端能分别处理。
+ */
+async function authMiddleware(req, res, next) {
   const ip = req.ip || req.socket?.remoteAddress || req.connection?.remoteAddress;
-  if (process.env.NODE_ENV !== 'production' && isLoopbackAddress(ip)) return next();
   const auth = req.headers.authorization;
   // 只接受 Authorization 头。不接受 ?token= —— query string 会进入浏览器历史、
   // Referer、代理与访问日志，等于把长期凭据写进各处日志。
   // WebSocket 升级请求无法自定义头，其 query token 在 upgrade 处理里单独校验。
   const token = auth?.startsWith('Bearer ') ? auth.slice(7) : undefined;
-  if (tokenMatches(token, AUTH_TOKEN)) return next();
-  res.status(401).json({ error: 'Unauthorized — 需要有效的访问令牌' });
+  try {
+    const identity = await authenticate(token, {
+      isLoopback: isLoopbackAddress(ip),
+      allowLoopback: process.env.NODE_ENV !== 'production',
+    });
+    if (!identity) {
+      return res.status(401).json({ error: 'Unauthorized — 需要有效的访问令牌或登录会话' });
+    }
+    req.auth = identity;
+    return next();
+  } catch (err) {
+    console.error('[Auth] 鉴权异常:', errorMessage(err));
+    return res.status(503).json({ error: '鉴权服务暂不可用' });
+  }
 }
 
 // ─── Settings 敏感字段加密（文件落盘用）────────────────────
@@ -351,7 +387,7 @@ function probeFetch(url, init = {}) {
   try {
     if (/^https?:\/\//i.test(String(url))) {
       // 本机自检与内网引擎都可能要求鉴权；带上不会有害（对方的 /models 若不需要会忽略）
-      headers.Authorization = `Bearer ${AUTH_TOKEN}`;
+      headers.Authorization = `Bearer ${INTERNAL_PROBE_TOKEN}`;
       const s = ensureSettings();
       if (s.openaiApiKey && String(url).startsWith(String(s.openaiBaseUrl || '').replace(/\/+$/, ''))) {
         headers.Authorization = `Bearer ${s.openaiApiKey}`;
@@ -397,6 +433,20 @@ async function initDatabase() {
     ensureSettings();
     // 加速卡资源键：DB 就绪后再应用（顶层那处已移除，原因见 ensureSettings 注释）
     applyAcceleratorResourceKeys(ensureSettings()?.acceleratorExtraResourceKeys);
+
+    /**
+     * 用户表与首个管理员。
+     *
+     * 放在 DB 就绪之后（原因同 ensureSettings：顶层时 DB 还没好）。
+     * 失败不能让启动挂掉 —— 没有用户体系时，共享 token 仍能登进去修。
+     */
+    console.log('[Auth] 对外鉴权仅使用账号会话令牌（共享令牌已移除）');
+    try {
+      await ensureUserSchema();
+      await bootstrapFirstAdmin({ dataDir: process.env.OPENLOG_DATA_DIR || path.join(__dirname, '..', 'data'), logger: console });
+    } catch (err) {
+      console.warn('[Auth] 用户体系初始化失败（共享 token 仍可用）:', errorMessage(err));
+    }
 
     // 日志持久化的前置条件（P0-2）：log_records.machine_id 是硬外键，
     // machines 表里必须先有 id='default' 那一行，否则开启 logPersistence 后
@@ -482,7 +532,13 @@ const server = createServer(app);
  */
 const wss = new WebSocketServer({
   noServer: true, // 关键：使用 noServer: true，避免自动处理升级
-  verifyClient: createVerifyClient({ expectedToken: AUTH_TOKEN, allowQueryFallback: true }),
+  // 只认会话令牌：共享令牌已移除，每个账号（含服务账号）有自己的凭据
+  verifyClient: createVerifyClient({
+    allowQueryFallback: true,
+    extraCheck: isSessionTokenValid,
+    // 与 HTTP 侧同样的口径：非生产环境本机访问免鉴权（开发/自检/测试）
+    allowLoopback: process.env.NODE_ENV !== 'production',
+  }),
   handleProtocols: createHandleProtocols(), // 握手只回显 openlog.v1，绝不回 token 项
 });
 
@@ -690,8 +746,12 @@ if (process.env.NODE_ENV === 'production') {
     }
     // index.html 绝不能缓存：它决定引用哪个 hash 的 chunk。
     // 缓存了它，用户就永远停在旧版本的 chunk 名单上。
-    res.setHeader('Cache-Control', 'no-cache, must-revalidate');
-    res.sendFile(path.join(clientDist, 'index.html'));
+    //
+    // 用 no-store 而不是 no-cache：no-cache 仍允许「不发请求就用本地副本」的场景
+    // （BFCache 之外的某些浏览器行为），而这份文件必须每次回源。
+    res.setHeader('Cache-Control', 'no-store, must-revalidate');
+    // 注入构建标识：前端据此判断自己是不是旧页面
+    sendIndexHtml(res, clientDist);
   });
 }
 
@@ -702,9 +762,46 @@ if (process.env.NODE_ENV === 'production') {
  * 而这些阈值一旦变成 0 或负数，限流/读取窗口就会退化成「每次请求都重置」或
  * 「什么都不读」—— 配置写错时宁可退回安全默认值，也不要静默失效。
  */
+/**
+ * 发送 index.html，并把构建标识注入进去。
+ *
+ * 为什么不用 res.sendFile：需要替换占位符。读文件 + 替换 + 发送，
+ * 在 1KB 级别上开销可忽略（每次都是同步读，OS 页缓存命中）。
+ *
+ * 读文件失败（未构建）时退回 sendFile，保持原来的 404/500 行为。
+ */
+function sendIndexHtml(res, clientDist) {
+  const file = path.join(clientDist, 'index.html');
+  try {
+    const html = fs.readFileSync(file, 'utf8');
+    let buildId = '';
+    try { buildId = String(fs.statSync(file).mtimeMs); } catch { /* 用空串 */ }
+    res.setHeader('content-type', 'text/html; charset=utf-8');
+    res.send(html.replace('__OPENLOG_BUILD_ID__', buildId));
+  } catch {
+    res.sendFile(file);
+  }
+}
+
 function envPositiveInt(value, fallback) {
   const n = Number(value);
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
+}
+
+/**
+ * 读一个**允许为 0** 的整数环境变量。
+ *
+ * 为什么不能复用 envPositiveInt：闲置阈值里 0 是有语义的（关闭该维度判据）。
+ * 旧写法 `Number(process.env.OPENLOG_PAI_CULLER_CPU) || 20` 会把 "0" 当成 falsy
+ * 回落到 20 —— 明明想关掉 CPU 判据，结果反而配上了最激进的阈值，这是 243 那批
+ * DSW 被误杀的直接原因（CPU<20% 单独生效，GPU 再忙也判闲置）。
+ *
+ * 规则：未设置 / 空串 / 非数字 → 回落默认；其余按整数取值（负数夹到 0）。
+ */
+function envNonNegativeInt(value, fallback) {
+  if (value === undefined || value === null || String(value).trim() === '') return fallback;
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.max(0, Math.floor(n)) : fallback;
 }
 
 /**
@@ -823,15 +920,50 @@ app.use(rateLimiter);
 const rateLimitMap = rateLimiter.buckets;
 
 // 鉴权中间件（排除公开端点）
-const PUBLIC_PATHS = ['/api/auth/token'];
+// 公开端点：取 token（本机）与登录本身。登录必须公开，否则没人能拿到第一张会话令牌。
+const PUBLIC_PATHS = [];
+const PUBLIC_EXACT = ['/api/auth/login', '/api/ready'];
 app.use((req, res, next) => {
   if (PUBLIC_PATHS.some(p => req.path.startsWith(p))) return next();
+  if (PUBLIC_EXACT.includes(req.path)) return next();
   authMiddleware(req, res, next);
+});
+
+// 授权：认证之后统一按「路由模式 → 最低角色」判定，不在每个路由里散着写。
+// 放在这里而不是各个 router 内部，是为了让新加的路由天然有保护（默认写操作要 operator）。
+//
+// ⚠️ 必须和上面的认证用同一份公开路径清单：那些路径跳过认证 → req.auth 为空，
+// 如果这里再跑 RBAC 就会把「取令牌」「登录」这类公开端点一起挡掉（401），
+// 表现为「服务起来了但客户端永远拿不到令牌」。
+// ⚠️ 不要写成 app.use('/api', ...)：挂载路径会把 req.path 改写成去掉前缀的相对路径
+// （此处会变成 `/auth/token`），于是下面的公开路径判断永远不命中，
+// 结果把「取令牌」「登录」也按未认证挡成 401 —— 表现为服务起来了但谁都进不去。
+// 所以挂在不带路径的 app.use 上，自己判断是否 /api/ 开头。
+const rbac = rbacMiddleware({
+  // 自定义角色每次按需读（带缓存由 orgs 层决定）；失败时按「无自定义角色」处理，
+  // 这时自定义角色用户会被拒 —— fail closed。
+  getCustomRoles: async () => {
+    const mod = await import('./auth/orgs.js');
+    const roles = await mod.listCustomRoles();
+    return Object.fromEntries(roles.map((r) => [r.id, r]));
+  },
+  // 内置角色的权限覆盖（root 可在「组织与权限」里改）
+  getBuiltinOverrides: async () => {
+    const mod = await import('./auth/orgs.js');
+    return mod.listBuiltinOverrides();
+  },
+});
+app.use((req, res, next) => {
+  if (!req.path.startsWith('/api/')) return next();
+  if (PUBLIC_PATHS.some(p => req.path.startsWith(p))) return next();
+  if (PUBLIC_EXACT.includes(req.path)) return next();
+  return rbac(req, res, next);
 });
 
 // Token 获取端点（仅 localhost）
 // Token 获取端点（仅 localhost）—— 已抽到 server/routes/auth.js
-app.use(createAuthRouter({ authToken: AUTH_TOKEN }));
+// 原来的 GET /api/auth/token（本机取共享令牌）已移除：共享令牌不再存在
+app.use(createUserAuthRouter({ ensureSettings }));
 
 /**
  * 数据库就绪闸门。
@@ -1029,13 +1161,25 @@ let settings = null;
  * 闲置自动停止巡检器（模块级单例，由 startMaintenance 启动）。
  *
  * 配置从环境变量读：
- *   OPENLOG_PAI_CULLER_ENABLED=0        关掉巡检
- *   OPENLOG_PAI_CULLER_MINUTES=10       巡检间隔
- *   OPENLOG_PAI_CULLER_CPU=20           CPU 阈值
- *   OPENLOG_PAI_CULLER_GPU=10           GPU 阈值
- *   OPENLOG_PAI_CULLER_IDLE_MINUTES=120 持续多久算闲置
+ *   OPENLOG_PAI_CULLER_ENABLED=0              关掉巡检
+ *   OPENLOG_PAI_CULLER_MINUTES=10             巡检间隔
+ *   OPENLOG_PAI_CULLER_CPU=0                  CPU 阈值（0 = 关闭该维度，默认关）
+ *   OPENLOG_PAI_CULLER_GPU=10                 GPU 阈值
+ *   OPENLOG_PAI_CULLER_IDLE_MINUTES=525600    持续多久算闲置（GPU 实例；默认 1 年 ≈ 不自动停）
+ *   OPENLOG_PAI_CULLER_CPU_ONLY_CPU=20        纯 CPU 实例的 CPU 阈值（PAI 拒收 0）
+ *   OPENLOG_PAI_CULLER_CPU_ONLY_IDLE_MINUTES=525600 纯 CPU 实例的闲置时长（默认 1 年 ≈ 不自动停）
  */
 let paiCullerScheduler = null;
+let paiDswReporter = null;
+/**
+ * 僵尸任务巡检器（P1-1）。
+ *
+ * 状态（每个任务的进度指纹与通知时间）必须**跨轮次保留**，
+ * 否则「2 小时没前进」永远判定不出来 —— 每轮都是第一次采样。
+ * 所以状态放在模块级，不从配置重建。
+ */
+let paiZombieWatcher = null;
+const paiZombieState = new Map();
 try {
   paiCullerScheduler = createCullerScheduler({
     logger: console,
@@ -1049,10 +1193,18 @@ try {
         workspaceId: process.env.OPENLOG_PAI_WORKSPACE || '',
         policy: {
           enabled: process.env.OPENLOG_PAI_CULLER_ENABLED !== '0',
-          intervalMinutes: Number(process.env.OPENLOG_PAI_CULLER_MINUTES) || 10,
-          cpuPercentThreshold: Number(process.env.OPENLOG_PAI_CULLER_CPU) || 20,
-          gpuPercentThreshold: Number(process.env.OPENLOG_PAI_CULLER_GPU) || 10,
-          maxIdleTimeInMinutes: Number(process.env.OPENLOG_PAI_CULLER_IDLE_MINUTES) || 120,
+          intervalMinutes: envNonNegativeInt(process.env.OPENLOG_PAI_CULLER_MINUTES, 10),
+          // 0 = 关闭该维度判据。默认关掉 CPU、只认 GPU：PAI 的闲置判定是
+          // 「任一维度低于阈值」，CPU<20% 会把 GPU 满载但 CPU 低的训练任务判死。
+          cpuPercentThreshold: envNonNegativeInt(process.env.OPENLOG_PAI_CULLER_CPU, 0),
+          gpuPercentThreshold: envNonNegativeInt(process.env.OPENLOG_PAI_CULLER_GPU, 10),
+          maxIdleTimeInMinutes: envNonNegativeInt(process.env.OPENLOG_PAI_CULLER_IDLE_MINUTES, 525600),
+          // 纯 CPU 实例（gpuCards=0）单独一套：PAI 拒收 cpu=0，所以不能走「关闭判据」，
+          // 只能把闲置时长放宽到 24 小时。
+          cpuOnlyCpuPercentThreshold: envNonNegativeInt(process.env.OPENLOG_PAI_CULLER_CPU_ONLY_CPU, 20),
+          cpuOnlyMaxIdleTimeInMinutes: envNonNegativeInt(process.env.OPENLOG_PAI_CULLER_CPU_ONLY_IDLE_MINUTES, 525600),
+          // 已存在但阈值不一致的实例是否收敛（设 0 则只增不改）
+          enforceExisting: process.env.OPENLOG_PAI_CULLER_ENFORCE !== '0',
         },
         feishuWebhook: process.env.OPENLOG_PAI_DIGEST_WEBHOOK || '',
       };
@@ -1096,12 +1248,19 @@ const logs = [];
 // 注意：不要使用 wss.on('connection')，因为我们在 server.on('upgrade') 中处理
 
 // Broadcast to all clients
+/**
+ * 广播。告警/提示类消息的收件人筛选在 ws-broadcast.js 里，
+ * 因为那是安全边界，需要被单元测试直接覆盖（见 server/__tests__/ws-broadcast.test.js）。
+ *
+ * 注意：过滤在**发送端**做，不是只在前端隐藏 ——
+ * 前端隐藏只是「看不见」，消息仍然到了非 root 的浏览器里，
+ * 打开 DevTools 就能看到全部告警内容。
+ */
 function broadcast(data) {
   const message = JSON.stringify(data);
   wsClients.forEach(client => {
-    if (client.readyState === 1) {
-      client.send(message);
-    }
+    if (!shouldDeliver(client, data)) return;
+    client.send(message);
   });
 }
 
@@ -3204,6 +3363,25 @@ app.use(createRemoteRouter({ ensureSettings, stripThinking, statsScheduler }));
 // Shell 会话存储
 const shellSessions = new Map();
 
+/**
+ * WebSocket 用的会话令牌校验（同步）。
+ *
+ * 为什么不用 authenticate() 再查一次库：ws 的 verifyClient 是同步回调（cb(ok)），
+ * 里面 await 不了。这里只做**验签 + 未过期**判定，不查库。
+ *
+ * 代价与边界：
+ *   · 账号被禁用后，已建立的 WS 不会被立刻踢掉（HTTP 侧下一个请求就会 403）
+ *   · WS 推送的内容是只读指标/日志，不含敏感操作；写操作全部走 HTTP，走完整 RBAC
+ * 这个取舍比「登录后 WS 全 401」好得多。
+ */
+function isSessionTokenValid(token) {
+  try {
+    return parseSession(token) !== null;
+  } catch {
+    return false;
+  }
+}
+
 // WebSocket 升级处理 - 为 Shell 终端
 // 升级请求不经过 Express 中间件，必须在此处完成 token 鉴权
 function isUpgradeAuthorized(request) {
@@ -3213,8 +3391,8 @@ function isUpgradeAuthorized(request) {
   // 「子协议带 token 能过 verifyClient、却被这里 401 掉」。
   // 顺序：Sec-WebSocket-Protocol 优先，?token= 作为老客户端兼容期兜底。
   const verdict = evaluateUpgradeRequest(request, {
-    expectedToken: AUTH_TOKEN,
     allowQueryFallback: true,
+    extraCheck: isSessionTokenValid,
   });
   return verdict.ok === true;
 }
@@ -3262,6 +3440,37 @@ server.on('upgrade', (request, socket, head) => {
     wss.handleUpgrade(request, socket, head, (ws) => {
       wsClients.add(ws);
       console.log('Client connected to WebSocket');
+
+      /**
+       * 解析这条连接属于谁。
+       *
+       * 升级本身是同步校验（只验签不查库，见 isSessionTokenValid），
+       * 拿不到角色；所以连接建立后再异步查一次，把角色挂到 ws 上。
+       * broadcast 据此决定要不要把告警发给它。
+       *
+       * 查不到（回环免鉴权 / 服务账号 / 库暂时不可用）：
+       *   · 回环与非生产环境 → 按 root（本机自检要能收到告警）
+       *   · 其它 → 按非 root（fail closed：宁可不发，也不要把告警漏给无权限的人）
+       */
+      ws.openlogRole = null;
+      void (async () => {
+        try {
+          const verdict = evaluateUpgradeRequest(request, { allowQueryFallback: true, extraCheck: isSessionTokenValid });
+          const token = verdict?.ok ? verdict.token : null;
+          if (!token) {
+            ws.openlogRole = (process.env.NODE_ENV !== 'production' && isLoopbackAddress(request.socket?.remoteAddress))
+              ? 'root' : null;
+            return;
+          }
+          const parsed = parseSession(token);
+          if (!parsed) { ws.openlogRole = null; return; }
+          const { findById } = await import('./auth/users.js');
+          const row = await findById(parsed.userId);
+          ws.openlogRole = row ? String(row.role) : null;
+        } catch {
+          ws.openlogRole = null;
+        }
+      })();
 
       ws.on('close', () => {
         wsClients.delete(ws);
@@ -3888,6 +4097,66 @@ function startMaintenance() {
   // 没配 OPENLOG_PAI_DIGEST_WEBHOOK 时只生成、不推送 —— 也是一个有用的「每日跑通」检查。
   const paiDigestScheduler = createDigestScheduler({ dataDir: process.env.OPENLOG_DATA_DIR || undefined });
   paiDigestScheduler.start();
+
+  /**
+   * 开发机使用日报（决策 6：不自动杀，但每天输出使用情况）。
+   * 只读采集 + 飞书推送，不含任何停止动作。
+   */
+  try {
+    if (paiDswReporter) paiDswReporter.stop();
+    if (paiZombieWatcher) paiZombieWatcher.stop();
+    paiDswReporter = createDswDailyReporter({
+      dataDir: process.env.OPENLOG_DATA_DIR || undefined,
+      getConfig: () => {
+        const cred = credentialsFromEnv();
+        if (!cred) return null;
+        return {
+          credentials: cred,
+          regionId: process.env.OPENLOG_PAI_REGION || 'cn-wulanchabu',
+          quotaId: process.env.OPENLOG_PAI_QUOTA || '',
+          workspaceId: process.env.OPENLOG_PAI_WORKSPACE || '',
+          webhook: process.env.OPENLOG_PAI_DSW_REPORT_WEBHOOK || process.env.OPENLOG_PAI_DIGEST_WEBHOOK || '',
+        };
+      },
+    });
+    paiDswReporter.start();
+  } catch (err) {
+    console.warn('[开发机日报] 初始化失败：', errorMessage(err));
+  }
+
+  /**
+   * 僵尸任务巡检（P1-1）。
+   *
+   * 规则：Running 且训练进度连续 2 小时未前进 → 通知 → 再等 2 小时 → 仍停滞则停止。
+   *
+   * 默认**关闭**，需显式 OPENLOG_PAI_ZOMBIE=1 打开 —— 这是会真正停任务的处置，
+   * 不能因为一次部署就悄悄生效。打开前请先确认识别逻辑在本集群日志上判得准。
+   */
+  try {
+    if (paiZombieWatcher) paiZombieWatcher.stop();
+    paiZombieWatcher = createZombieWatcher({
+      enabled: process.env.OPENLOG_PAI_ZOMBIE === '1',
+      // 默认 notify：只提醒不停任务。确认识别率后再 OPENLOG_PAI_ZOMBIE_MODE=full
+      mode: process.env.OPENLOG_PAI_ZOMBIE_MODE === 'full' ? 'full' : 'notify',
+      state: paiZombieState,
+      intervalMs: envPositiveInt(process.env.OPENLOG_PAI_ZOMBIE_INTERVAL_MS, 10 * 60_000),
+      getContext: () => {
+        const cred = credentialsFromEnv();
+        if (!cred) return null;
+        return {
+          credentials: cred,
+          regionId: process.env.OPENLOG_PAI_REGION || 'cn-wulanchabu',
+          quotaId: process.env.OPENLOG_PAI_QUOTA || '',
+          workspaceId: process.env.OPENLOG_PAI_WORKSPACE || '',
+          webhook: process.env.OPENLOG_PAI_ZOMBIE_WEBHOOK
+            || process.env.OPENLOG_PAI_DIGEST_WEBHOOK || '',
+        };
+      },
+    });
+    paiZombieWatcher.start();
+  } catch (err) {
+    console.warn('[僵尸巡检] 初始化失败：', errorMessage(err));
+  }
 
   /**
    * 闲置自动停止的自动巡检：新实例自动获得保护，不依赖人点按钮。

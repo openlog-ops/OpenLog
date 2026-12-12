@@ -2,6 +2,12 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
+    <!--
+      构建标识占位符：服务端发送 index.html 时会替换成当前构建时间。
+      前端读它并与 /api/ready 的 buildId 比对 —— 页面若是旧版本会立刻发现，
+      不必等到发版之后才提示。
+    -->
+    <meta name="openlog-build-id" content="__OPENLOG_BUILD_ID__" />
     <script>
       // 首屏防闪烁：在 React 挂载前把 data-theme 设好，
       // 否则会先按默认深色渲染、再被 effect 改成浅色，肉眼看到一次白闪。

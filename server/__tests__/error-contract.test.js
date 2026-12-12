@@ -53,16 +53,16 @@ describe('统一错误契约（/api/* 一律 JSON）', () => {
     let ready = false;
     while (Date.now() < deadline) {
       try {
-        const res = await fetch(`${BASE}/api/auth/token`);
+        // 就绪探测用公开的 /api/ready（共享令牌端点已移除）。
+        // 回环地址在 NODE_ENV=test 下免鉴权，所以后续请求不必带凭据。
+        const res = await fetch(`${BASE}/api/ready`);
         if (res.ok) {
           const body = await res.json().catch(() => ({}));
-          if (body.token !== TOKEN) {
+          if (body.ready !== true) {
             try { proc.kill('SIGKILL'); } catch { /* 已退出 */ }
             throw new Error(`端口 ${PORT} 上应答的服务不是本次启动的实例:\n${started.log.text}`);
           }
-          const health = await fetch(`${BASE}/api/health`, { headers: AUTH }).catch(() => null);
-          const hb = health && health.ok ? await health.json().catch(() => ({})) : {};
-          if (hb.dbReady === true) { ready = true; break; }
+          if (body.dbReady === true) { ready = true; break; }
         }
       } catch (err) {
         if (err instanceof Error && err.message.includes('不是本次启动的实例')) throw err;

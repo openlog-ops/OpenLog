@@ -210,7 +210,7 @@ export default function InstanceDrawer({ instanceId, onClose, onActionDone }: Pr
               <h3 className="text-[11px] text-dark-500 mb-1.5">闲置自动停止（阿里云执行）</h3>
               {detail.idleProtection ? (
                 <div className="rounded-lg border border-dark-700/60 bg-dark-800/40 px-3 py-2 text-[11px] text-dark-300 space-y-1">
-                  <div className="flex justify-between"><span>阈值</span><span className="font-mono">CPU &lt; {detail.idleProtection.CpuPercentThreshold}% 且 GPU &lt; {detail.idleProtection.GpuPercentThreshold}%</span></div>
+                  <div className="flex justify-between"><span>阈值</span><span className="font-mono">{[['CPU', detail.idleProtection.CpuPercentThreshold], ['GPU', detail.idleProtection.GpuPercentThreshold]].map(([k, v]) => (Number(v) === 0 ? `${k} 判据关闭` : `${k} < ${v}%`)).join(' 或 ')}</span></div>
                   <div className="flex justify-between"><span>时长</span><span className="font-mono">{detail.idleProtection.MaxIdleTimeInMinutes} 分钟</span></div>
                   <div className="flex justify-between"><span>已闲置</span><span className="font-mono">{detail.idleProtection.IdleTimeInMinutes ?? 0} 分钟</span></div>
                 </div>

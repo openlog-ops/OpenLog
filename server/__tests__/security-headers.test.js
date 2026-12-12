@@ -56,23 +56,23 @@ function spawnServer({ port, env = {} }) {
  *
  * 只探「端口有应答」不够：端口被别的进程占着时，本次 spawn 的进程会 EADDRINUSE
  * 直接退出，而探测会命中那个陌生服务 —— 所有断言都会跑在错的对象上。
- * 所以先核对 /api/auth/token 返回的正是本次传入的 token。
+ * 所以先核对 /api/ready 返回的 ready 标记（该端点只由本服务提供）。
  */
 async function waitReady({ proc, log }, port, { needDb = true } = {}) {
   const deadline = Date.now() + 45000;
   while (Date.now() < deadline) {
     try {
-      const res = await fetch(`http://127.0.0.1:${port}/api/auth/token`);
+      // 公开就绪端点（共享令牌端点已移除）；dbReady 由它直接给出，
+      // 不必再请求要求鉴权的 /api/health。
+      const res = await fetch(`http://127.0.0.1:${port}/api/ready`);
       if (res.ok) {
         const body = await res.json().catch(() => ({}));
-        if (body.token !== TOKEN) {
+        if (body.ready !== true) {
           try { proc.kill('SIGKILL'); } catch { /* 已退出 */ }
           throw new Error(`端口 ${port} 上应答的服务不是本次启动的实例：\n${log.text}`);
         }
         if (!needDb) return;
-        const health = await fetch(`http://127.0.0.1:${port}/api/health`, { headers: AUTH }).catch(() => null);
-        const hb = health && health.ok ? await health.json().catch(() => ({})) : {};
-        if (hb.dbReady === true) return;
+        if (body.dbReady === true) return;
       }
     } catch (err) {
       if (err instanceof Error && err.message.includes('不是本次启动的实例')) throw err;
@@ -245,8 +245,10 @@ describe.skipIf(!HAS_CLIENT_DIST)('安全响应头 — 生产模式静态托管'
     expect(res.headers.get('x-frame-options')).toBe('SAMEORIGIN');
     expect(res.headers.get('content-security-policy')).toBeTruthy();
     expect(res.headers.get('x-powered-by')).toBeNull();
-    // index.html 决定引用哪个 hash 的 chunk，绝不能缓存
-    expect(res.headers.get('cache-control')).toContain('no-cache');
+    // index.html 决定引用哪个 hash 的 chunk，绝不能缓存。
+    // 用 no-store（比 no-cache 更严）：no-cache 仍允许「不发请求就用副本」的场景，
+    // 而这份文件每次都必须回源，否则用户会停在旧的 chunk 名单上。
+    expect(res.headers.get('cache-control')).toMatch(/no-store|no-cache/);
   });
 
   it('静态资源（Vite 产物）也带 nosniff 与 CSP', async () => {

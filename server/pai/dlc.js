@@ -405,6 +405,185 @@ export async function getJob({ credentials, regionId, jobId, workspaceId, timeou
  * @param {string} opts.jobId
  * @param {string} [opts.workspaceId]
  */
+/**
+ * 校验并规范化 CreateJob 的请求体（**纯函数，不调 API**）。
+ *
+ * 单独拆出来的原因：CreateJob 一旦发出去就会真的占卡。
+ * 把「体长什么样」这件事做成可单测的纯函数，就能在发送前把
+ * 「缺字段 / 卡数为 0 / 时长离谱 / 镜像为空」这些问题全部拦下来，
+ * 不用靠「发一次试试」来发现问题。
+ *
+ * @param {object} spec
+ * @returns {{ ok: boolean, body?: object, problems: string[] }}
+ */
+export function buildCreateJobBody(spec = {}) {
+  const problems = [];
+  const {
+    displayName, jobType = 'PyTorchJob', image, command,
+    workspaceId, gpuPerWorker, workers = 1, maxRunningMinutes,
+    dataSources = [], envs = {}, accessibility,
+    // 灵骏路径：资源由 ResourceType + ResourceId 指定，不是 EcsSpec
+    resourceType = process.env.OPENLOG_PAI_RESOURCE_TYPE || 'Lingjun',
+    resourceId = process.env.OPENLOG_PAI_QUOTA || '',
+    clusterId = process.env.OPENLOG_PAI_CLUSTER_ID || '',
+    schedulingStrategy = 'Auto',
+    nodeNames = null,
+    cpuPerWorker, memoryPerWorker, sharedMemory,
+  } = spec;
+
+  const name = String(displayName ?? '').trim();
+  if (!name) problems.push('缺少任务名（DisplayName）');
+  if (name.length > 256) problems.push('任务名超过 256 字符');
+
+  if (!String(image ?? '').trim()) problems.push('缺少镜像地址（Image）');
+  const cmd = String(command ?? '').trim();
+  if (!cmd) problems.push('缺少启动命令（Command）');
+
+  const gpu = Number(gpuPerWorker);
+  if (!Number.isSafeInteger(gpu) || gpu < 0) problems.push('每 Worker 卡数必须是非负整数');
+  if (gpu > 16) problems.push('单 Worker 卡数不能超过节点上限 16');
+
+  const replicas = Number(workers);
+  if (!Number.isSafeInteger(replicas) || replicas < 1) problems.push('Worker 数必须是 ≥1 的整数');
+  if (replicas > 8) problems.push('单次 Worker 数不能超过 8');
+
+  const totalCards = (Number.isSafeInteger(gpu) ? gpu : 0) * (Number.isSafeInteger(replicas) ? replicas : 1);
+  if (totalCards > 32) problems.push(`合计 ${totalCards} 卡，超过单次上限 32 卡`);
+
+  const minutes = maxRunningMinutes == null ? null : Number(maxRunningMinutes);
+  if (minutes !== null && (!Number.isFinite(minutes) || minutes < 0)) {
+    problems.push('最长运行时长必须是非负数（分钟，0 表示不限）');
+  }
+  // 不传时强制 7 天：没有上限的任务会一直占卡
+  const effectiveMinutes = Number.isFinite(minutes) && minutes >= 0
+    ? Math.ceil(minutes)
+    : 7 * 24 * 60;
+
+  // 灵骏路径必须有 ResourceId（= 配额 ID），否则 PAI 不知道往哪个资源池调度
+  if (String(resourceType) === 'Lingjun' && !String(resourceId).trim()) {
+    problems.push('灵骏资源缺少 ResourceId（应为配额 ID，如 quotahzg07e59er4）');
+  }
+
+  if (problems.length) return { ok: false, problems };
+
+  const body = {
+    /**
+     * WorkspaceId 要放在**请求体顶层**（实测：只放 JobSpecs 里会报
+     * "Default workspace not exist error"）。
+     */
+    ...(workspaceId ? { WorkspaceId: String(workspaceId) } : {}),
+    DisplayName: name,
+    JobType: jobType,
+    /**
+     * 灵骏配额用 ResourceType + ResourceId 指定资源。
+     * ResourceId 就是配额 ID —— 这是本集群实际在跑的任务的配置。
+     */
+    ResourceType: String(resourceType),
+    ResourceId: String(resourceId),
+    ...(clusterId ? { ClusterId: String(clusterId) } : {}),
+    ...(schedulingStrategy ? { SchedulingStrategy: String(schedulingStrategy) } : {}),
+    ...(accessibility ? { Accessibility: accessibility } : {}),
+    JobSpecs: [{
+      Type: 'Worker',
+      PodCount: replicas,
+      /**
+       * EcsSpec 必须是**空字符串**。
+       *
+       * 这是卡了我 5 轮的真实根因：灵骏资源不在 ListEcsSpecs 目录里，
+       * 填任何规格名（含配额自己绑定的 ml.gp7vf.16.46xlarge）都会返回
+       *   found invalid ecsSpecs in jobSpec
+       * 留空即通过 —— 资源由 ResourceType/ResourceId 决定。
+       */
+      EcsSpec: '',
+      ...(workspaceId ? { WorkspaceId: String(workspaceId) } : {}),
+      /**
+       * ResourceConfig 四个字段**全是字符串**（后端是 Go struct，传数字会 unmarshal 失败）。
+       * 数值按真实任务的量级给：8 卡配 80 核 / 800Gi。
+       */
+      ResourceConfig: {
+        GPU: String(gpu),
+        CPU: String(Number(cpuPerWorker) > 0 ? Number(cpuPerWorker) : Math.max(8, gpu * 10)),
+        Memory: String(memoryPerWorker || `${Math.max(64, gpu * 100)}Gi`),
+        SharedMemory: String(sharedMemory || memoryPerWorker || `${Math.max(64, gpu * 100)}Gi`),
+      },
+      Image: String(image),
+      ...(nodeNames ? {
+        AssignNodeSpec: {
+          EnableAssignNode: true,
+          NodeNames: Array.isArray(nodeNames) ? nodeNames.join(',') : String(nodeNames),
+          HyperNodes: [],
+          AntiAffinityNodeNames: '',
+        },
+      } : {}),
+      ...(Object.keys(envs).length ? { Envs: envs } : {}),
+    }],
+    UserCommand: cmd,
+    MaxRunningTimeMinutes: effectiveMinutes,
+    ...(dataSources.length ? { DataSources: dataSources } : {}),
+  };
+  return { ok: true, body, problems: [] };
+}
+
+/** 默认规格：与集群实际的 ml.gp7vf.16.46xlarge 对齐 */
+function ecsSpecDefault() {
+  /**
+   * 默认规格必须与**配额实际绑定的规格**一致。
+   *
+   * 两种「规格」容易混淆：
+   *   · `ListEcsSpecs`  → 平台支持的通用目录（100 个，含 ml.gp7vf.16.40xlarge）
+   *   · `GetQuota.Min.NodeSpecs` → **本配额真正允许的规格**
+   * 拿前者去 CreateJob 会返回 `found invalid ecsSpecs in jobSpec`。
+   * 实测本配额是 6 台 ml.gp7vf.16.46xlarge。
+   */
+  return process.env.OPENLOG_PAI_ECS_SPEC || 'ml.gp7vf.16.46xlarge';
+}
+
+/**
+ * 创建 DLC 任务（**会真的占卡**）。
+ *
+ * 两个保护：
+ *   1. `OPENLOG_PAI_CREATEJOB=1` 才允许调用 —— 默认关。
+ *      这是唯一会「花掉算力」的写操作，不该因为一次部署就能用。
+ *   2. 请求体先过 buildCreateJobBody，校验不过不发。
+ *
+ * @returns {{ ok: boolean, jobId?: string, body?: object, error?: string, code?: string }}
+ */
+export async function createJob({
+  credentials, regionId, workspaceId, timeoutMs, spec = {}, allowCreate,
+}) {
+  const permitted = allowCreate !== undefined
+    ? allowCreate === true
+    : process.env.OPENLOG_PAI_CREATEJOB === '1';
+  if (!permitted) {
+    return {
+      ok: false,
+      code: 'CREATE_DISABLED',
+      error: '创建任务未启用（需要 OPENLOG_PAI_CREATEJOB=1）。'
+        + '这是会真实占用算力的写操作，默认关闭。',
+    };
+  }
+
+  const built = buildCreateJobBody({ ...spec, workspaceId: spec.workspaceId ?? workspaceId });
+  if (!built.ok) {
+    return { ok: false, code: 'INVALID_SPEC', error: built.problems.join('；'), problems: built.problems };
+  }
+
+  return callDlc({
+    action: 'CreateJob',
+    regionId,
+    pathname: `${DLC_API_PREFIX}/jobs`,
+    method: 'POST',
+    /**
+     * body 必须是**字符串**：signV3Request 对 body 做 sha256 取摘要，
+     * 传对象会抛 ERR_INVALID_ARG_TYPE。这不是可选的风格问题 ——
+     * 传错类型连签名都算不出来，请求根本发不出去。
+     */
+    body: JSON.stringify(built.body),
+    credentials,
+    timeoutMs,
+  });
+}
+
 export async function stopJob({ credentials, regionId, jobId, workspaceId, timeoutMs }) {
   if (!jobId) throw new Error('缺少 jobId');
   return callDlc({

@@ -1,0 +1,414 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Check, ClipboardList, Loader2, Send, X } from 'lucide-react';
+import { apiFetch, apiJson } from '../api/client';
+import { clearUnseen, refreshUnseen } from '../hooks/useUnseenResults';
+
+/**
+ * 算力申请端。
+ *
+ * 定位：**申请人是算法组的同学，不是平台管理员**。
+ * 所以这一页刻意只做三件事：说清要什么、提交、看自己的进度。
+ * 审批、配额、节点这些平台侧的概念一概不出现 —— 申请人不需要懂 PAI 才配申请算力。
+ *
+ * 资格判定在服务端（组织是否放开申请），页面只负责把「为什么不能申请」讲清楚。
+ */
+
+interface Eligibility {
+  eligible: boolean;
+  reason: string;
+  org: { id: string; name: string } | null;
+}
+
+interface Row {
+  id: string;
+  title: string;
+  purpose: string;
+  replicas: number;
+  gpu: number;
+  cpu: number;
+  memory: number;
+  hours: number | null;
+  priority: boolean;
+  status: 'pending' | 'approved' | 'rejected';
+  reviewNote: string;
+  createdAt: number | null;
+  reviewedAt: number | null;
+  totalCards: number;
+  unseen?: boolean;
+  userName?: string;
+  orgName?: string;
+}
+
+interface Check { level: 'block' | 'warn' | 'info'; title: string; detail: string }
+interface Preset { id: string; label: string; replicas: number; gpu: number; cpu: number; memory: number }
+interface Admission {
+  ok: boolean;
+  blockers: Array<{ field: string; reason: string }>;
+  normalized: { outputPath: string; runningMinutes: number | null };
+}
+interface Advice {
+  echo?: Record<string, unknown>;
+  admission?: Admission;
+  checks: Check[];
+  nearest: Preset;
+  alternatives: Preset[];
+  presets: Preset[];
+  advice: string | null;
+}
+
+const LEVEL: Record<Check['level'], { dot: string; text: string }> = {
+  block: { dot: 'text-red-400', text: 'text-red-300' },
+  warn: { dot: 'text-amber-400', text: 'text-amber-300' },
+  info: { dot: 'text-dark-500', text: 'text-dark-400' },
+};
+
+const STATUS: Record<Row['status'], { label: string; cls: string }> = {
+  pending: { label: '待审批', cls: 'border-amber-500/40 text-amber-300' },
+  approved: { label: '已批准', cls: 'border-emerald-500/40 text-emerald-300' },
+  rejected: { label: '未通过', cls: 'border-red-500/40 text-red-300' },
+};
+
+const input = 'w-full rounded-lg border border-dark-700 bg-dark-950 px-3 py-2 text-sm text-dark-100 outline-none focus:border-emerald-500/60';
+const label = 'block text-xs text-dark-400';
+const btn = 'rounded-lg border border-dark-700 px-3 py-2 text-xs text-dark-300 hover:bg-dark-800 disabled:opacity-40';
+
+const fmt = (sec: number | null) => (sec ? new Date(sec * 1000).toLocaleString() : '—');
+
+export default function ApplyPage() {
+  const [elig, setElig] = useState<Eligibility | null>(null);
+  const [rows, setRows] = useState<Row[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [form, setForm] = useState({
+    title: '', purpose: '', replicas: '1', gpu: '8', cpu: '64', memory: '512', hours: '',
+    // P1-2：DLC 训练必须声明输出路径，否则产物随容器销毁
+    outputPath: '',
+  });
+  const [advice, setAdvice] = useState<Advice | null>(null);
+  const [advising, setAdvising] = useState(false);
+  const [explaining, setExplaining] = useState(false);
+  /** 上一次实际发出的 payload（排查「填了却说没填」这类问题时是唯一可信证据） */
+  const [lastPayload, setLastPayload] = useState('');
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [e, r] = await Promise.all([
+        apiFetch<Eligibility>('/api/requests/eligibility'),
+        apiFetch<{ requests: Row[] }>('/api/requests'),
+      ]);
+      setElig(e);
+      setRows(r.requests || []);
+    } catch (err) {
+      setMsg({ ok: false, text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setLoading(false);
+      // 加载完后同步侧栏角标（提交新单/审批状态变化都会走到这里）
+      void refreshUnseen(true);
+    }
+  }, []);
+
+  useEffect(() => { void load(); }, [load]);
+
+  /** 规则检查：不调模型，立即返回 */
+  const runCheck = async (explain = false) => {
+    const payload = {
+      title: form.title, purpose: form.purpose,
+      replicas: Number(form.replicas), gpu: Number(form.gpu),
+      cpu: Number(form.cpu), memory: Number(form.memory),
+      hours: form.hours ? Number(form.hours) : null,
+      outputPath: form.outputPath,
+      explain,
+    };
+    setLastPayload(JSON.stringify(payload));
+    explain ? setExplaining(true) : setAdvising(true);
+    try {
+      const r = await apiJson<Advice>('/api/requests/advise', 'POST', payload);
+      setAdvice(r);
+    } catch (err) {
+      // 模型失败时接口仍会带回规则结论；真的整段失败才提示
+      const msgText = err instanceof Error ? err.message : String(err);
+      setMsg({ ok: false, text: `检查未完成：${msgText}` });
+    } finally { setAdvising(false); setExplaining(false); }
+  };
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true); setMsg(null);
+    try {
+      await apiJson('/api/requests', 'POST', {
+        title: form.title, purpose: form.purpose,
+        replicas: Number(form.replicas), gpu: Number(form.gpu),
+        cpu: Number(form.cpu), memory: Number(form.memory),
+        hours: form.hours ? Number(form.hours) : null,
+        outputPath: form.outputPath,
+      });
+      setForm({ ...form, title: '', purpose: '', hours: '' });
+      setMsg({ ok: true, text: '申请已提交，等待平台审批。批准后会通知你。' });
+      await load();
+    } catch (err) {
+      setMsg({ ok: false, text: err instanceof Error ? err.message : String(err) });
+    } finally { setBusy(false); }
+  };
+
+  const withdraw = async (id: string) => {
+    if (!window.confirm('撤回这张申请？')) return;
+    setBusy(true);
+    try { await apiJson(`/api/requests/${id}`, 'DELETE'); await load(); }
+    catch (err) { setMsg({ ok: false, text: err instanceof Error ? err.message : String(err) }); }
+    finally { setBusy(false); }
+  };
+
+  const totalCards = Number(form.replicas) * Number(form.gpu) || 0;
+  const pending = rows.filter((r) => r.status === 'pending');
+
+  /**
+   * 有结果但还没看过的申请。
+   *
+   * 审批结果必须让申请人知道 —— 否则他只能靠反复刷新页面去猜。
+   * 这是提示，不是拦截：看见了、点掉了就不再打扰，但记录仍留在列表里。
+   */
+  const unseenRows = rows.filter((r) => r.unseen);
+  const dismissUnseen = async () => {
+    const ids = unseenRows.map((r) => r.id);
+    if (!ids.length) return;
+    // 先本地清掉，避免等待网络时提示还在闪
+    setRows((prev) => prev.map((r) => (ids.includes(r.id) ? { ...r, unseen: false } : r)));
+    // 侧栏红点同步归零，不必等下一次轮询
+    clearUnseen();
+    try { await apiJson('/api/requests/seen', 'POST', { ids }); } catch { /* 下次刷新还会提示，不算错 */ }
+  };
+
+  if (loading) {
+    return <p className="flex items-center gap-2 text-sm text-dark-500"><Loader2 className="h-4 w-4 animate-spin" />读取中…</p>;
+  }
+
+  return (
+    <div className="space-y-5">
+      <header>
+        <h1 className="flex items-center gap-2 text-2xl font-bold text-dark-100">
+          <ClipboardList className="h-6 w-6 text-accent-500" />申请算力
+        </h1>
+        <p className="mt-1 text-dark-400">说明要做什么、需要多少卡，平台审批后为你开资源。</p>
+      </header>
+
+      {msg && (
+        <p role="status" className={`rounded-lg border px-3 py-2 text-xs ${msg.ok ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300' : 'border-amber-500/40 bg-amber-500/10 text-amber-300'}`}>
+          {msg.text}
+        </p>
+      )}
+
+      {/* 审批结果提示：申请人最关心「我的申请批了没」 */}
+      {unseenRows.length > 0 && (
+        <section role="status" className="glass rounded-xl border border-sky-500/40 p-4">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold text-sky-300">
+                {unseenRows.length} 条申请有结果了
+              </h2>
+              <ul className="mt-1.5 space-y-1">
+                {unseenRows.map((r) => (
+                  <li key={r.id} className="text-xs">
+                    <span className="text-dark-200">{r.title}</span>
+                    <span className={r.status === 'approved' ? 'ml-2 text-emerald-300' : 'ml-2 text-red-300'}>
+                      {r.status === 'approved' ? '已批准' : '未通过'}
+                    </span>
+                    <span className="ml-2 text-dark-500">
+                      {r.replicas} × {r.gpu} 卡{r.reviewNote ? ` · ${r.reviewNote}` : ''}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+            <button type="button" onClick={() => void dismissUnseen()} className={btn}>知道了</button>
+          </div>
+        </section>
+      )}
+
+      {/* 资格不足：说清原因与下一步，而不是给一个填了也提交不了的表单 */}
+      {elig && !elig.eligible && (
+        <section className="glass rounded-xl p-5">
+          <h2 className="text-sm font-semibold text-dark-200">当前不能申请</h2>
+          <p className="mt-2 text-sm text-dark-400">{elig.reason}</p>
+          <p className="mt-2 text-xs text-dark-500">
+            算力申请按团队开放：只有被放开申请的组织成员可以提交。请联系 root 处理。
+          </p>
+        </section>
+      )}
+
+      {elig?.eligible && (
+        <form onSubmit={submit} className="glass space-y-4 rounded-xl p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-dark-200">新建申请</h2>
+            <span className="text-xs text-dark-500">
+              {elig.org ? `以「${elig.org.name}」身份提交` : '超级管理员提交'}
+            </span>
+          </div>
+
+          <label className={label}>你要做什么？
+            <input required className={input} value={form.title} placeholder="例如：27B 多模态 LoRA 微调"
+              onChange={(e) => setForm({ ...form, title: e.target.value })} />
+          </label>
+
+          <label className={label}>补充说明（用什么数据、跑多久、有无时间要求）
+            <textarea className={input} rows={3} maxLength={500} value={form.purpose}
+              placeholder="例如：8k 序列、约 200 万样本，希望本周内跑完第一轮"
+              onChange={(e) => setForm({ ...form, purpose: e.target.value })} />
+          </label>
+
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+            <label className={label}>Worker 数
+              <input required type="number" min={1} max={8} className={input} value={form.replicas}
+                onChange={(e) => setForm({ ...form, replicas: e.target.value })} />
+            </label>
+            <label className={label}>每 Worker 卡数
+              <input required type="number" min={0} max={16} className={input} value={form.gpu}
+                onChange={(e) => setForm({ ...form, gpu: e.target.value })} />
+            </label>
+            <label className={label}>每 Worker CPU 核
+              <input required type="number" min={1} max={1024} className={input} value={form.cpu}
+                onChange={(e) => setForm({ ...form, cpu: e.target.value })} />
+            </label>
+            <label className={label}>每 Worker 内存 GiB
+              <input required type="number" min={1} max={4096} className={input} value={form.memory}
+                onChange={(e) => setForm({ ...form, memory: e.target.value })} />
+            </label>
+            <label className={label}>预计时长（小时）
+              <input type="number" min={1} max={240} className={input} value={form.hours} placeholder="不填则未知"
+                onChange={(e) => setForm({ ...form, hours: e.target.value })} />
+            </label>
+          </div>
+
+          {/*
+            P1-2：输出路径是硬门禁。
+            DLC 容器的 /root、/tmp 是本地盘，任务结束即销毁 —— 把 checkpoint
+            写到那里等于训练白跑。这里把要求直接写在输入框下面，而不是等提交被拒。
+          */}
+          <label className={label}>输出路径（checkpoint / 产物目录）
+            <input className={input} value={form.outputPath} placeholder="/mnt/data/你的名字/任务名"
+              onChange={(e) => setForm({ ...form, outputPath: e.target.value })} />
+            <span className="mt-1 block text-[11px] text-dark-500">
+              必须以 <code className="text-dark-300">/mnt/data</code> 或 <code className="text-dark-300">/mnt/nas</code> 开头。
+              容器本地盘 <code className="text-dark-300">/root</code>、<code className="text-dark-300">/tmp</code> 任务结束即销毁，产物会全部丢失。
+            </span>
+          </label>
+
+          <p className="text-xs text-dark-500">
+            合计 <span className="text-dark-200">{totalCards}</span> 卡
+            （{form.replicas} × {form.gpu}）· 单次上限 32 卡 · 是否需要优先通道可在审批时沟通
+          </p>
+
+          {/*
+            提交前自查。刻意不阻止提交：规则能抓离谱组合，但抓不出「27B 全参 8 卡会 OOM」，
+            所以这里是提醒而不是门禁 —— 拦人会让申请人绕过它直接找 root 口头要卡。
+          */}
+          <div className="rounded-lg border border-dark-700/60 p-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <button type="button" onClick={() => void runCheck(false)} disabled={advising || explaining}
+                className={btn}>{advising ? '检查中…' : '帮我看看这个规格'}</button>
+              {advice && (
+                <button type="button" onClick={() => void runCheck(true)} disabled={advising || explaining}
+                  className={btn}>{explaining ? '模型分析中…' : 'AI 再给点建议'}</button>
+              )}
+              {advice && <span className="text-[11px] text-dark-500">这是同行建议，不是审批结论</span>}
+            </div>
+
+            {advice && (
+              <div className="mt-3 space-y-2">
+                <p className="font-mono text-[10px] text-dark-600" aria-label="本次检查的输入">输入：{lastPayload}</p>
+                {advice.checks.length === 0 && (
+                  <p className="text-xs text-emerald-300">没有发现明显问题。提交后由 root 按当前资源情况审批。</p>
+                )}
+                {/* data-* 两个属性：出问题时能直接从 DOM 读出「渲染用的是哪份数据」，
+                    不必再靠猜 —— 这次排查就是卡在「请求对、显示错」上。 */}
+                {/* 硬门禁：路径/时长不合法就无法提交，放在最上面 */}
+                {advice.admission && !advice.admission.ok && (
+                  <ul className="space-y-1.5">
+                    {advice.admission.blockers.map((b, i) => (
+                      <li key={`adm-${i}`} className="text-xs">
+                        <span className="font-medium text-red-300">
+                          ✕ {b.field === 'outputPath' ? '输出路径不合法' : '运行时长超限'}
+                        </span>
+                        <span className="block pl-3 text-[11px] text-dark-500">{b.reason}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <ul className="space-y-1.5" data-check-count={advice.checks.length}
+                  data-check-levels={advice.checks.map((c) => c.level).join(',')}
+                  data-nearest={advice.nearest?.id} data-payload={lastPayload} data-echo={JSON.stringify(advice.echo || {})}>
+                  {advice.checks.map((c, i) => (
+                    <li key={i} className="text-xs">
+                      <span className={`${LEVEL[c.level].text} font-medium`}>
+                        {c.level === 'block' ? '✕' : c.level === 'warn' ? '!' : '·'} {c.title}
+                      </span>
+                      <span className="block pl-3 text-[11px] text-dark-500">{c.detail}</span>
+                    </li>
+                  ))}
+                </ul>
+
+                <p className="text-[11px] text-dark-500">
+                  参考档位：<span className="text-dark-300">{advice.nearest.label}</span>
+                  （{advice.nearest.replicas} × {advice.nearest.gpu} 卡 · {advice.nearest.cpu} 核 / {advice.nearest.memory} GiB）
+                  <button type="button" className="ml-2 underline hover:text-dark-300"
+                    onClick={() => setForm({ ...form, replicas: String(advice.nearest.replicas), gpu: String(advice.nearest.gpu), cpu: String(advice.nearest.cpu), memory: String(advice.nearest.memory) })}>
+                    用这个规格
+                  </button>
+                </p>
+
+                {advice.advice && (
+                  <div className="rounded border border-sky-500/30 bg-sky-500/5 p-2">
+                    <p className="text-[10px] text-sky-300">AI 建议（仅依据数字，不知道你的显存占用与序列长度）</p>
+                    <p className="mt-1 whitespace-pre-wrap text-xs text-dark-200">{advice.advice}</p>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button type="submit" disabled={busy || pending.length > 0}
+              className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-emerald-500 disabled:opacity-40">
+              <Send className="h-3.5 w-3.5" />{busy ? '提交中…' : '提交申请'}
+            </button>
+            {pending.length > 0 && <span className="text-xs text-amber-300">你有一张待审批的申请，等结果或先撤回</span>}
+          </div>
+        </form>
+      )}
+
+      <section className="glass rounded-xl p-5">
+        <h2 className="text-sm font-semibold text-dark-200">我的申请（{rows.length}）</h2>
+        {rows.length === 0 && <p className="mt-2 text-xs text-dark-500">还没有提交过申请。</p>}
+        <ul className="mt-3 space-y-2">
+          {rows.map((r) => (
+            <li key={r.id} className="rounded-lg border border-dark-700/60 p-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-sm text-dark-100">{r.title}</span>
+                <span className={`rounded border px-1.5 py-0.5 text-[10px] ${STATUS[r.status].cls}`}>{STATUS[r.status].label}</span>
+              </div>
+              <p className="mt-1 text-dark-400">
+                {r.replicas} × {r.gpu} 卡 = {r.totalCards} 卡 · {r.cpu} 核 / {r.memory} GiB
+                {r.hours ? ` · 约 ${r.hours} 小时` : ''}
+                {r.orgName ? ` · ${r.orgName}` : ''}
+              </p>
+              {r.purpose && <p className="mt-1 text-dark-500">{r.purpose}</p>}
+              <p className="mt-1 text-[10px] text-dark-600">提交 {fmt(r.createdAt)}{r.reviewedAt ? ` · 处理 ${fmt(r.reviewedAt)}` : ''}</p>
+              {r.reviewNote && (
+                <p className={`mt-1 flex items-start gap-1 text-[11px] ${r.status === 'approved' ? 'text-emerald-300' : 'text-red-300'}`}>
+                  <Check className="mt-0.5 h-3 w-3 shrink-0" />审批意见：{r.reviewNote}
+                </p>
+              )}
+              {r.status === 'pending' && (
+                <button type="button" disabled={busy} onClick={() => void withdraw(r.id)}
+                  className={`${btn} mt-2 flex items-center gap-1`}>
+                  <X className="h-3 w-3" />撤回
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      </section>
+    </div>
+  );
+}

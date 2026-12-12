@@ -123,7 +123,13 @@ export function buildCullerNotice(applied = [], policy = {}) {
     lines.push(`· ${a.name || a.instanceId} — ${a.gpuCards} 卡${a.userName ? ` · ${a.userName}` : ''}`);
   }
   lines.push('');
-  lines.push(`**生效策略**：CPU < ${policy.cpuPercentThreshold ?? 20}% 且 GPU < ${policy.gpuPercentThreshold ?? 10}%，持续 ${policy.maxIdleTimeInMinutes ?? 120} 分钟自动停止。`);
+  // 是「或」不是「且」：实测 PAI 任一维度低于阈值即累计闲置时长。
+  // 默认 CPU 阈值为 0（该维度关闭），所以文案要把「关闭」说清楚，否则收到通知的人
+  // 会以为 CPU<0% 是个笔误。
+  const cpuT = policy.cpuPercentThreshold ?? 0;
+  const gpuT = policy.gpuPercentThreshold ?? 10;
+  const desc = (label, v) => (Number(v) === 0 ? `${label} 判据已关闭` : `${label} < ${v}%`);
+  lines.push(`**生效策略**：${desc('CPU', cpuT)}，${desc('GPU', gpuT)}，任一满足并持续 ${policy.maxIdleTimeInMinutes ?? 120} 分钟即自动停止。`);
   lines.push('');
   lines.push('> 这条策略由阿里云侧执行。如果这个实例本来就该常驻，把它的闲置策略删掉即可，不会影响其它实例。');
 

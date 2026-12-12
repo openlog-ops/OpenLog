@@ -773,11 +773,15 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, '..', '..');
 
 /** 子进程的固定 token（wss 的 verifyClient 没有回环旁路，握手必须带 token） */
-const DEMO_WS_TOKEN = 'demo-infra-test-token';
+/**
+ * 这个文件只关心「演示模式下有没有广播」，不关心鉴权。
+ * 测试以 NODE_ENV=test + 回环地址启动，WS 升级走回环免鉴权分支，
+ * 所以不需要令牌 —— 共享令牌已被移除，带一个假 token 反而会被拒。
+ */
 
 /** 连主 WS：token 走 Sec-WebSocket-Protocol（`openlog.v1` + `token.<token>`），不用 query */
 function openMainWs(port) {
-  return new WebSocket(`ws://127.0.0.1:${port}/ws`, ['openlog.v1', `token.${DEMO_WS_TOKEN}`]);
+  return new WebSocket(`ws://127.0.0.1:${port}/ws`, ['openlog.v1']);
 }
 
 /** 生成给子进程用的 si 桩（data:URL）：每次调用都往 logFile 追加一行 */
@@ -841,7 +845,6 @@ describe('演示模式 · startMonitor() 不采真机、不广播', () => {
         OPENLOG_DEMO: '1',
         // 集中采集与 TSDB 自采集都会碰真实主机/本机指标：本用例只考察 startMonitor，
         // 把它们关掉，si 的记账文件才有「只可能来自 startMonitor」的确定含义。
-        OPENLOG_TOKEN: DEMO_WS_TOKEN,
         OPENLOG_METRICS: 'off',
         OPENLOG_TSDB: 'off',
         OPENLOG_DATA_DIR: path.join(tmpDir, 'data'),
@@ -937,7 +940,6 @@ describe('负向对照 · 关闭演示模式时 startMonitor 照常广播', () =
         PORT: String(port),
         NODE_ENV: 'test',
         OPENLOG_DEMO: '0',
-        OPENLOG_TOKEN: DEMO_WS_TOKEN,
         OPENLOG_METRICS: 'off',
         OPENLOG_TSDB: 'off',
         OPENLOG_DATA_DIR: path.join(tmpDir, 'data'),

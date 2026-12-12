@@ -88,13 +88,23 @@ describe('schemaDialect —— 三种方言的类型/默认值', () => {
 });
 
 describe('buildSchemaSql —— 方言化 DDL', () => {
-  it('生成全部 6 张表', () => {
+  it('生成全部 11 张表（含用户、组织、角色与申请）', () => {
     const sqls = buildSchemaSql('sqlite');
-    expect(sqls).toHaveLength(6);
+    expect(sqls).toHaveLength(11);
     const joined = sqls.join('\n');
-    for (const table of ['machines', 'log_records', 'analysis_records', 'alert_configs', 'kv_store', 'skills']) {
+    for (const table of ['machines', 'log_records', 'analysis_records', 'alert_configs', 'kv_store', 'skills', 'app_users', 'app_requests', 'app_role_permissions', 'app_orgs', 'app_roles']) {
       expect(joined).toContain(`CREATE TABLE IF NOT EXISTS ${table}`);
     }
+  });
+
+  it('用户表在三种方言下都不泄漏方言专属语法', () => {
+    const sqliteSql = buildSchemaSql('sqlite').join('\n');
+    const pgSql = buildSchemaSql('postgres').join('\n');
+    expect(sqliteSql).toContain('app_users');
+    expect(pgSql).toContain('app_users');
+    // 用户名唯一是安全边界的一部分，不能被方言差异悄悄去掉
+    expect(sqliteSql).toMatch(/username\s+TEXT\s+NOT NULL UNIQUE/);
+    expect(pgSql).toMatch(/username\s+TEXT\s+NOT NULL UNIQUE/);
   });
 
   it('PostgreSQL 版本不含 SQLite 专属函数', () => {

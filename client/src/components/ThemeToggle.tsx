@@ -42,7 +42,9 @@ export default function ThemeToggle() {
       onClick={toggle}
       aria-label={isDark ? '切换到浅色模式' : '切换到深色模式'}
       title={isDark ? '浅色模式' : '深色模式'}
-      className="flex items-center justify-center w-8 h-8 rounded-lg border border-dark-700 text-dark-400 hover:text-dark-100 hover:bg-dark-800 transition-colors"
+      /* 与齿轮按钮同款：无边框，只用 hover 背景。三个轻量图标控件外观必须一致，
+         否则会像这一版一样「谁有边框谁突兀」。 */
+      className="flex h-8 w-8 items-center justify-center rounded-lg text-dark-400 transition-colors hover:bg-dark-800 hover:text-dark-100"
     >
       {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
     </button>

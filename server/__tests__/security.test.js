@@ -15,6 +15,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { spawn, execSync } from 'child_process';
 import { fileURLToPath } from 'url';
 import path from 'path';
+import os from 'os';
 import fs from 'fs';
 import WebSocket from 'ws';
 
@@ -33,10 +34,27 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, '..', '..');
 
 const TOKEN = 'security-regression-token';
-const AUTH = { Authorization: `Bearer ${TOKEN}` };
+/**
+ * 鉴权头。共享令牌已移除，现在必须用登录换来的会话令牌。
+ * 每个 describe 在 beforeAll 里登录后赋值 `sessionToken`。
+ */
+let sessionToken = '';
+const authHeader = () => ({ Authorization: `Bearer ${sessionToken}` });
 
 /** 启动一个生产模式服务并等待就绪；返回 { proc, port } */
+/**
+ * 每个测试服务用**独立数据目录 + 确定的 root 密码**。
+ *
+ * 为什么必须隔离：鉴权改成了「每账号会话令牌」，测试要拿到真令牌就得能登录；
+ * 而真实库里 root 的密码是首次启动随机生成的，测试不可能知道。
+ * 用 OPENLOG_DATA_DIR 开临时库 + OPENLOG_INITIAL_ADMIN_PASSWORD 固定初始密码，
+ * 测试就能确定地登录，也不会污染开发库。
+ */
+const ADMIN_PASSWORD = 'Test-Root-Password-123';
+
 async function startServer({ port, extraEnv = {} }) {
+  // 复用文件顶部已导入的 fs / path / os，避免重复 import
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), `openlog-sec-${port}-`));
   const proc = spawn('node', ['server/index.js'], {
     cwd: PROJECT_ROOT,
     env: {
@@ -44,7 +62,8 @@ async function startServer({ port, extraEnv = {} }) {
       NODE_ENV: 'production',
       HOST: '127.0.0.1',
       PORT: String(port),
-      OPENLOG_TOKEN: TOKEN,
+      OPENLOG_DATA_DIR: dataDir,
+      OPENLOG_INITIAL_ADMIN_PASSWORD: ADMIN_PASSWORD,
       ...extraEnv,
     },
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -54,35 +73,46 @@ async function startServer({ port, extraEnv = {} }) {
   proc.stdout.on('data', (d) => { log += d.toString(); });
   proc.stderr.on('data', (d) => { log += d.toString(); });
 
-  // /api/auth/token 是公开路径，用就绪探测最稳（不受鉴权影响）。
+  // /api/ready 是公开端点，用它做就绪探测（不需要任何凭据）。
   //
   // 但"端口上有东西应答"不等于"那是我们启动的服务"：如果端口被别的进程占着，
   // 新服务会 EADDRINUSE 直接退出，而探测会命中那个**陌生**服务并成功返回 200。
   // 随后所有带 token 的断言都会莫名其妙地 401（曾真实发生过：一个手工起的
   // 验收服务占着 30971，整套测试跑在了它上面）。
   // 所以这里必须核对拿到的 token 就是本次 spawn 传进去的那个。
-  const deadline = Date.now() + 45000;
+  // 每个实例要建全新数据库并 bootstrap root，给足时间（本机实测 1-3 秒，CI 更慢）
+  const deadline = Date.now() + 90000;
   while (Date.now() < deadline) {
     try {
-      const res = await fetch(`http://127.0.0.1:${port}/api/auth/token`);
+      const res = await fetch(`http://127.0.0.1:${port}/api/ready`);
       if (res.ok) {
         const body = await res.json().catch(() => ({}));
-        // 先辨身份：token 不等说明端口被别的服务占着（EADDRINUSE 后我们自己的进程已退出）
-        if (body.token !== TOKEN) {
+        // 先辨身份：就绪端点只由本服务提供；端口被占时会返回别的形状
+        if (body.ready !== true) {
           try { proc.kill('SIGKILL'); } catch { /* 已退出 */ }
           throw new Error(
             `端口 ${port} 上应答的服务不是本次启动的实例`
-            + `（期望 token=${TOKEN}，实际=${String(body.token).slice(0, 12)}…）。`
+            + `（/api/ready 未返回 ready:true）。`
             + `多半是该端口已被其他进程占用，本测试进程启动的服务因 EADDRINUSE 退出了。\n`
             + `子进程日志:\n${log}`,
           );
         }
         // 身份对了还不够：initDb() 异步，进程开始监听时 DB 可能还没就绪，
-        // 依赖 DB 的端点会被「数据库未就绪闸门」统一挡成 503（Windows CI 曾随机失败）。
-          // /api/health 也在鉴权后面，必须带 token，否则永远 401 → 探测超时
-          const health = await fetch(`http://127.0.0.1:${port}/api/health`, { headers: AUTH }).catch(() => null);
-        const hb = health && health.ok ? await health.json().catch(() => ({})) : {};
-        if (hb.dbReady === true) return { proc, port };
+        // 依赖 DB 的端点会被「数据库未就绪闸门」统一挡成 503。
+        //
+        // 就绪判断直接用 /api/ready 的 dbReady：它是公开端点，
+        // 不必再绕 /api/health（那个要求鉴权，生产模式下无 token 恒 401）。
+        if (body.dbReady === true) {
+          // 就绪后立刻用确定的初始密码登录，换出真实会话令牌
+          const lg = await fetch(`http://127.0.0.1:${port}/api/auth/login`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ username: 'admin', password: ADMIN_PASSWORD }),
+          }).catch(() => null);
+          const lb = lg && lg.ok ? await lg.json().catch(() => ({})) : {};
+          if (lb.token) return { proc, port, token: lb.token };
+          // 登录还没成功（bootstrap 可能稍晚）→ 继续轮询
+        }
         // 未就绪 → 继续轮询（不杀进程、不抛错）
       }
     } catch (err) {
@@ -122,7 +152,7 @@ describe('安全回归 — 默认配置（OPENLOG_ENABLE_REMOTE_EXEC 未设置�
   const BASE = `http://127.0.0.1:${PORT}`;
   let proc;
 
-  beforeAll(async () => { ({ proc } = await startServer({ port: PORT })); }, 60000);
+  beforeAll(async () => { const st = await startServer({ port: PORT }); proc = st.proc; sessionToken = st.token; }, 60000);
   afterAll(() => stopServer(proc));
 
   describe('HTTP 鉴权', () => {
@@ -131,11 +161,11 @@ describe('安全回归 — 默认配置（OPENLOG_ENABLE_REMOTE_EXEC 未设置�
     });
 
     it('有效 token → 200', async () => {
-      expect((await fetch(`${BASE}/api/settings`, { headers: AUTH })).status).toBe(200);
+      expect((await fetch(`${BASE}/api/settings`, { headers: authHeader() })).status).toBe(200);
     });
 
     it('拒绝 ?token= 查询串（会泄漏进浏览器历史/代理日志）', async () => {
-      const res = await fetch(`${BASE}/api/settings?token=${TOKEN}`);
+      const res = await fetch(`${BASE}/api/settings?token=${sessionToken}`);
       expect(res.status).toBe(401);
     });
 
@@ -157,14 +187,14 @@ describe('安全回归 — 默认配置（OPENLOG_ENABLE_REMOTE_EXEC 未设置�
   describe('CORS 来源白名单', () => {
     it('恶意来源不回显 ACAO', async () => {
       for (const origin of ['http://evil.example', 'http://localhost.evil.com', 'null']) {
-        const res = await fetch(`${BASE}/api/settings`, { headers: { ...AUTH, Origin: origin } });
+        const res = await fetch(`${BASE}/api/settings`, { headers: { ...authHeader(), Origin: origin } });
         expect(res.headers.get('access-control-allow-origin'), origin).toBeNull();
       }
     });
 
     it('IPv6 回环来源被正确接受（曾被带方括号的 hostname 判定误拒）', async () => {
       const res = await fetch(`${BASE}/api/settings`, {
-        headers: { ...AUTH, Origin: 'http://[::1]:3011' },
+        headers: { ...authHeader(), Origin: 'http://[::1]:3011' },
       });
       expect(res.headers.get('access-control-allow-origin')).toBe('http://[::1]:3011');
     });
@@ -179,9 +209,11 @@ describe('安全回归 — 默认配置（OPENLOG_ENABLE_REMOTE_EXEC 未设置�
       }
     });
 
-    it('带正确 ?token= 的握手成功升级到 101', async () => {
+    it('带有效会话令牌的握手成功升级到 101', async () => {
+      // 共享令牌已移除；每个账号（含服务账号）用自己的会话令牌，
+      // 所以这里用本次登录拿到的真令牌，而不是全局常量。
       for (const p of paths) {
-        expect(await wsHandshake(`ws://127.0.0.1:${PORT}${p}?token=${TOKEN}`), p).toBe(101);
+        expect(await wsHandshake(`ws://127.0.0.1:${PORT}${p}?token=${sessionToken}`), p).toBe(101);
       }
     });
   });
@@ -190,7 +222,7 @@ describe('安全回归 — 默认配置（OPENLOG_ENABLE_REMOTE_EXEC 未设置�
     const ID = 'nonexistent-server-id';
     const post = (p, body) => fetch(`${BASE}${p}`, {
       method: 'POST',
-      headers: { ...AUTH, 'Content-Type': 'application/json' },
+      headers: { ...authHeader(), 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
 
@@ -218,12 +250,12 @@ describe('安全回归 — 默认配置（OPENLOG_ENABLE_REMOTE_EXEC 未设置�
 
   describe('凭据不外泄', () => {
     it('明文密码端点已不存在', async () => {
-      const res = await fetch(`${BASE}/api/remote/servers/any-id/password`, { headers: AUTH });
+      const res = await fetch(`${BASE}/api/remote/servers/any-id/password`, { headers: authHeader() });
       expect(res.status).toBe(404);
     });
 
     it('导出接口不含 password 字段', async () => {
-      const res = await fetch(`${BASE}/api/remote/export`, { headers: AUTH });
+      const res = await fetch(`${BASE}/api/remote/export`, { headers: authHeader() });
       expect(res.status).toBe(200);
       const body = await res.text();
       expect(body).not.toMatch(/password/i);
@@ -231,7 +263,7 @@ describe('安全回归 — 默认配置（OPENLOG_ENABLE_REMOTE_EXEC 未设置�
     });
 
     it('设置接口中的 API Key 以脱敏形式返回', async () => {
-      const res = await fetch(`${BASE}/api/settings`, { headers: AUTH });
+      const res = await fetch(`${BASE}/api/settings`, { headers: authHeader() });
       const body = JSON.stringify(await res.json());
       // 脱敏形如 abcd***wxyz，不能出现完整密钥
       expect(body).not.toMatch(/"openaiApiKey":"[^*"]{20,}"/);
@@ -250,13 +282,15 @@ describe('安全回归 — 显式开启 OPENLOG_ENABLE_REMOTE_EXEC=1', () => {
   let proc;
 
   beforeAll(async () => {
-    ({ proc } = await startServer({ port: PORT, extraEnv: { OPENLOG_ENABLE_REMOTE_EXEC: '1' } }));
+    const st = await startServer({ port: PORT, extraEnv: { OPENLOG_ENABLE_REMOTE_EXEC: '1' } });
+    proc = st.proc;
+    sessionToken = st.token;
   }, 45000);
   afterAll(() => stopServer(proc));
 
   const shell = (command) => fetch(`${BASE}/api/remote/servers/${ID}/shell`, {
     method: 'POST',
-    headers: { ...AUTH, 'Content-Type': 'application/json' },
+    headers: { ...authHeader(), 'Content-Type': 'application/json' },
     body: JSON.stringify({ command }),
   });
 
@@ -306,13 +340,20 @@ describe('安全回归 — 显式开启 OPENLOG_ENABLE_REMOTE_EXEC=1', () => {
 
   it('开关只接受精确值 "1"', async () => {
     // 用一个独立端口验证不接受 true/yes/01 等
+    // 端口从固定基址递增，不用随机：随机值会撞上其它测试服务的端口，
+    // 表现为 EADDRINUSE 后探测命中陌生服务（曾真实发生过）
+    let port = 30980;
     for (const value of ['true', 'yes', '01', 'TRUE', '1 ']) {
-      const port = 30980 + Math.floor(Math.random() * 15);
-      const { proc: p } = await startServer({ port, extraEnv: { OPENLOG_ENABLE_REMOTE_EXEC: value } });
+      port += 1;
+      const st = await startServer({ port, extraEnv: { OPENLOG_ENABLE_REMOTE_EXEC: value } });
+      const p = st.proc;
+      // 每台新服务是独立数据库：必须用**它自己的**令牌，
+      // 否则会拿上一个实例的令牌去打新实例 → 401（不是我们要测的 403）
+      sessionToken = st.token;
       try {
         const res = await fetch(`http://127.0.0.1:${port}/api/remote/servers/${ID}/shell`, {
           method: 'POST',
-          headers: { ...AUTH, 'Content-Type': 'application/json' },
+          headers: { ...authHeader(), 'Content-Type': 'application/json' },
           body: JSON.stringify({ command: 'ls' }),
         });
         expect(res.status, `OPENLOG_ENABLE_REMOTE_EXEC=${JSON.stringify(value)}`).toBe(403);
@@ -320,7 +361,7 @@ describe('安全回归 — 显式开启 OPENLOG_ENABLE_REMOTE_EXEC=1', () => {
         stopServer(p);
       }
     }
-  }, 90000);
+  }, 240000);
 });
 
 // ═══════════════════════════════════════════════════════════════════

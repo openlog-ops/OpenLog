@@ -212,8 +212,30 @@ export function timingSafeCompare(a, b) {
  * @param {(a: string, b: string) => boolean} [compare] 比较函数，默认常量时间比较
  * @returns {boolean}
  */
-export function isTokenValid(token, expected, compare = timingSafeCompare) {
+/**
+ * token 是否有效。
+ *
+ * 两种凭据来源：
+ *   · `expected` 定值（共享令牌）→ 恒时比较
+ *   · `extraCheck(token)`（会话令牌）→ 交给认证模块验签+查库
+ *
+ * 为什么要 extraCheck：会话 token 是每人一枚的签名串，没有「定值」可比较。
+ * 不接这一条，登录后 WebSocket 会全部 401 —— 页面看着登录成功、实时推送全哑。
+ *
+ * @param {string} token
+ * @param {string} expected 共享令牌（可为空字符串，此时只走 extraCheck）
+ * @param {Function} [compare]
+ * @param {(token:string)=>boolean} [extraCheck]
+ */
+export function isTokenValid(token, expected, compare = timingSafeCompare, extraCheck) {
   if (typeof token !== 'string' || token.length === 0) return false;
+  if (typeof extraCheck === 'function') {
+    try {
+      if (extraCheck(token) === true) return true;
+    } catch {
+      // 校验器自己出错按「不通过」处理，但还要继续尝试定值比较
+    }
+  }
   if (typeof expected !== 'string' || expected.length === 0) return false;
   if (typeof compare !== 'function') return false;
   try {
@@ -243,11 +265,11 @@ export function isTokenValid(token, expected, compare = timingSafeCompare) {
  * }}
  */
 export function evaluateUpgradeRequest(req, options = {}) {
-  const { expectedToken, allowQueryFallback = true } = options;
+  const { expectedToken, allowQueryFallback = true, extraCheck } = options;
   const headers = (req && req.headers) || {};
   const protocolAuth = parseTokenFromProtocolHeader(headers['sec-websocket-protocol']);
 
-  if (protocolAuth.token !== null && isTokenValid(protocolAuth.token, expectedToken)) {
+  if (protocolAuth.token !== null && isTokenValid(protocolAuth.token, expectedToken, timingSafeCompare, extraCheck)) {
     return {
       ok: true,
       token: protocolAuth.token,
@@ -262,7 +284,7 @@ export function evaluateUpgradeRequest(req, options = {}) {
 
   if (allowQueryFallback) {
     const queryAuth = parseTokenFromQuery(req && req.url);
-    if (queryAuth.token !== null && isTokenValid(queryAuth.token, expectedToken)) {
+    if (queryAuth.token !== null && isTokenValid(queryAuth.token, expectedToken, timingSafeCompare, extraCheck)) {
       return {
         ok: true,
         token: queryAuth.token,
@@ -306,6 +328,16 @@ export function createVerifyClient(config = {}) {
   const {
     expectedToken,
     allowQueryFallback = true,
+    extraCheck,
+    /**
+     * 回环旁路。
+     *
+     * 必须和 HTTP 侧的 authMiddleware、以及 server.on('upgrade') 里的
+     * isUpgradeAuthorized 用**同一个判定**。之前这里没有旁路，
+     * 于是非生产环境下 HTTP 免鉴权、WebSocket 却硬要令牌 ——
+     * 本机开发时页面能开、实时推送连不上，很难查。
+     */
+    allowLoopback = false,
     logger = console,
   } = config;
 
@@ -315,7 +347,17 @@ export function createVerifyClient(config = {}) {
     const req =
       info !== null && typeof info === 'object' && info.req !== undefined ? info.req : info;
 
-    const outcome = evaluateUpgradeRequest(req, { expectedToken, allowQueryFallback });
+    // 生产环境永远要求凭据：上面那个开关由 index.js 按 NODE_ENV 决定
+    if (allowLoopback) {
+      const addr = req?.socket?.remoteAddress || req?.connection?.remoteAddress || '';
+      const loopback = addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
+      if (loopback) {
+        if (cb) cb(true);
+        return true;
+      }
+    }
+
+    const outcome = evaluateUpgradeRequest(req, { expectedToken, allowQueryFallback, extraCheck });
 
     if (outcome.ok) {
       // 把结果挂到 req 上，后续 handler 直接复用，不用再解析一遍头。

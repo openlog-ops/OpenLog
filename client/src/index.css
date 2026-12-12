@@ -15,23 +15,44 @@
 :root,
 :root[data-theme='dark'] {
   --c-dark-50: #f7f7f8;
+  --c-dark-50-rgb: 247 247 248;
   --c-dark-100: #efeff1;
+  --c-dark-100-rgb: 239 239 241;
   --c-dark-200: #e3e3e5;
+  --c-dark-200-rgb: 227 227 229;
   --c-dark-300: #c9c9cd;
+  --c-dark-300-rgb: 201 201 205;
   --c-dark-400: #a5a5ab;
+  --c-dark-400-rgb: 165 165 171;
   --c-dark-500: #7c7c85;
+  --c-dark-500-rgb: 124 124 133;
   --c-dark-600: #5c5c66;
+  --c-dark-600-rgb: 92 92 102;
   --c-dark-700: #46464f;
+  --c-dark-700-rgb: 70 70 79;
   --c-dark-800: #32323a;
+  --c-dark-800-rgb: 50 50 58;
   --c-dark-900: #1e1e26;
+  --c-dark-900-rgb: 30 30 38;
   --c-dark-950: #0d0d10;
+  --c-dark-950-rgb: 13 13 16;
+
+  /* 弹窗与遮罩（深色模式） */
+  --modal-backdrop: rgba(8, 8, 12, 0.38);
+  --modal-surface: rgba(22, 22, 30, 0.88);
+  --modal-border: var(--c-dark-800);
 
   --c-accent-50: #f0f9ff;
+  --c-accent-50-rgb: 240 249 255;
   --c-accent-100: #e0f2fe;
+  --c-accent-100-rgb: 224 242 254;
   --c-accent-200: #bae6fd;
+  --c-accent-200-rgb: 186 230 253;
   --c-accent-300: #7dd3fc;
+  --c-accent-300-rgb: 125 211 252;
   --c-accent-400: var(--accent);
   --c-accent-500: #0ea5e9;
+  --c-accent-500-rgb: 14 165 233;
 
   --bg-primary: #0d0d10;
   --bg-secondary: var(--c-dark-900);
@@ -53,24 +74,53 @@
  */
 :root[data-theme='light'] {
   --c-dark-50: #111318;
+  --c-dark-50-rgb: 17 19 24;
   --c-dark-100: #1c1f26;
+  --c-dark-100-rgb: 28 31 38;
   --c-dark-200: #2b2f38;
+  --c-dark-200-rgb: 43 47 56;
   --c-dark-300: #414752;
+  --c-dark-300-rgb: 65 71 82;
   --c-dark-400: #5c6470;
+  --c-dark-400-rgb: 92 100 112;
   --c-dark-500: #5c6470;   /* 白底上 ratio 4.6（原 #7b838f 只有 3.9） */
+  --c-dark-500-rgb: 92 100 112;
   --c-dark-600: #4a5563;   /* 白底上 ratio 6.2（原 #9aa1ab 只有 2.6，读不清） */
+  --c-dark-600-rgb: 74 85 99;
   --c-dark-700: #c7ccd3;
+  --c-dark-700-rgb: 199 204 211;
   --c-dark-800: #e3e6ea;
+  --c-dark-800-rgb: 227 230 234;
   --c-dark-900: #f2f4f7;
+  --c-dark-900-rgb: 242 244 247;
   --c-dark-950: #ffffff;
+  --c-dark-950-rgb: 255 255 255;
+
+  /* ── 弹窗与遮罩 ──────────────────────────────────────────
+   * 这两个必须单独给值，不能用 dark-* 变量拼：
+   *   · 遮罩要「压暗背景」——深色模式用黑，浅色模式用深灰；
+   *     浅色模式下如果还铺黑，整页会变成脏灰
+   *   · 面板要「比背景更实」——深色模式是略亮的深灰，浅色模式是近白
+   * 之前 AdminPanel 里硬编码了 rgba(22,22,30,.86)，切到白天就是
+   * 「深色面板 + 浅色卡片」的错位，标题直接看不见。
+   */
+  --modal-backdrop: rgba(15, 23, 42, 0.22);
+  --modal-surface: rgba(255, 255, 255, 0.94);
+  --modal-border: var(--c-dark-800);
 
   /* 浅色档反转：100 原本是近白（放深底），白底上要变成深蓝 */
   --c-accent-50: #082f49;
+  --c-accent-50-rgb: 8 47 73;
   --c-accent-100: #0c4a6e;
+  --c-accent-100-rgb: 12 74 110;
   --c-accent-200: #075985;
+  --c-accent-200-rgb: 7 89 133;
   --c-accent-300: #0369a1;
+  --c-accent-300-rgb: 3 105 161;
   --c-accent-400: #0284c7;
+  --c-accent-400-rgb: 2 132 199;
   --c-accent-500: #0369a1;   /* 白字按钮底：原 #0ea5e9 上 ratio 2.8，换深后 4.1 */
+  --c-accent-500-rgb: 3 105 161;
 
   --bg-primary: #ffffff;
   --bg-secondary: #f2f4f7;

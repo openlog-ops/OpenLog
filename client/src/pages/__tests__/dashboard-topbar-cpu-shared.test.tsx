@@ -31,6 +31,24 @@ const h = vi.hoisted(() => ({
   },
 }));
 
+/**
+ * useRole 打桩：顶栏指标按权限渲染（非 root/无 cloud.view 不显示），
+ * 这组用例考察的是「同源数字」，所以给一个具备 cloud.view 的角色。
+ * root 也一并给上：通知中心与设备选择器只在 root 下渲染。
+ */
+vi.mock('../../hooks/useRole', () => ({
+  useRole: () => ({
+    user: { id: 'u-test', username: 'test', displayName: '测试', role: 'admin', orgId: null, type: 'human' },
+    isRoot: true,
+    permissions: new Set(['cloud.view', 'settings.view']),
+    kind: 'session',
+    loading: false,
+    can: () => true,
+  }),
+  fetchAuthz: async () => ({ user: null, isRoot: true, permissions: new Set(), kind: null }),
+  forgetAuthz: () => {},
+}));
+
 vi.mock('../../api/client', () => ({
   apiFetch: h.apiFetch,
   ApiError: class ApiError extends Error {},

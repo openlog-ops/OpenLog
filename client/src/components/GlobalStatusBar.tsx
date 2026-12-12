@@ -6,6 +6,10 @@ import { summarizeDisks } from '../utils/diskUsage';
 import { useState } from 'react';
 import { usePolling } from '../utils/usePolling';
 import ThemeToggle from './ThemeToggle';
+import UserMenu from './UserMenu';
+import { useRole } from '../hooks/useRole';
+import AdminPanel from './AdminPanel';
+import { Settings2 } from 'lucide-react';
 import NotificationCenter from './NotificationCenter';
 import {
   useMonitorSnapshot,
@@ -59,7 +63,17 @@ interface RemoteStatsResponse {
 const EMPTY_QUICK_STATS: QuickStats = { cpu: 0, memory: 0, disk: 0 };
 
 export default function GlobalStatusBar({ demo = false }: { demo?: boolean }) {
+  /**
+   * 宿主指标可见性。
+   *
+   * 复用后端的 cloud.view 权限点判定，与侧栏、云服务页保持一致 ——
+   * 不能一处按角色隐藏、另一处照常显示，否则等于自己骗自己。
+   */
+  const { can, isRoot } = useRole();
+  const showHostStats = can('cloud.view');
+
   const { selectedDevice, setSelectedDevice, devices, isRemote, getDeviceStatusColor } = useDevice();
+    const [adminOpen, setAdminOpen] = useState(false);
   const [showDropdown, setShowDropdown] = useState(false);
 
   const deviceKey = monitorDeviceKey(isRemote, selectedDevice.id);
@@ -153,7 +167,7 @@ export default function GlobalStatusBar({ demo = false }: { demo?: boolean }) {
   return (
     <div
       className={clsx(
-        'fixed left-0 right-0 h-14 bg-dark-900/95 backdrop-blur border-b border-dark-800 z-30 hidden md:flex items-center px-6 gap-8',
+        'fixed left-0 right-0 h-14 bg-dark-900/95 backdrop-blur border-b border-dark-800 z-30 hidden md:flex items-center px-6 gap-3',
         // 演示横幅占了视口顶部 32px（h-8），状态栏整体下移，避免互相遮挡
         demo ? 'top-8' : 'top-0',
       )}
@@ -164,8 +178,13 @@ export default function GlobalStatusBar({ demo = false }: { demo?: boolean }) {
         <span>OpenLog</span>
       </div>
 
-      {/* 快速统计 - 中间 */}
-      <div className="flex items-center gap-6 text-sm ml-auto">
+      {/*
+        宿主指标（CPU / 内存 / 磁盘）只给有观测权限的人看。
+        申请者是算力消费方，这些宿主机指标对他没有意义，
+        显示成「—」还不如不显示 —— 一排破折号只会让人以为系统坏了。
+      */}
+      <div className="flex items-center gap-4 text-sm ml-auto">
+        {showHostStats && (<>
         {/* P3-5：CPU 数字来自共享快照（与仪表盘卡片同一个对象 / 同一个 sampledAt），
             title 里标出采样时刻 —— 「两处数字为什么必须一样」是可验证的。 */}
         <div
@@ -199,30 +218,60 @@ export default function GlobalStatusBar({ demo = false }: { demo?: boolean }) {
           </span>
         </div>
 
-        {/* 通知中心：铃铛 + 未读红点（仅图标，放在磁盘右侧） */}
-        <NotificationCenter />
+        </>)}
+        {/*
+          通知中心只给 root。
+          通知是「平台在报警」，属于运维视角；非 root 账号看到一堆
+          「micro.log AI 分析完成」「根因分析」既看不懂也用不上 ——
+          去掉比留下来解释更干脆。
+        */}
+        {isRoot && <NotificationCenter />}
       </div>
 
       {/* 分隔线 */}
-      <div className="w-px h-8 bg-dark-700" />
+      <div className="mx-1.5 h-5 w-px bg-dark-700" />
+
+      {/* 账号与权限：齿轮打开居中磨砂面板（原先埋在设置页，要滚好几屏才找得到） */}
+      <button
+        type="button"
+        onClick={() => setAdminOpen(true)}
+        aria-label="账号与权限"
+        aria-expanded={adminOpen}
+        title="账号与权限"
+        className="flex h-8 w-8 items-center justify-center rounded-lg text-dark-400 transition-colors hover:bg-dark-800 hover:text-dark-100"
+      >
+        <Settings2 className="h-4 w-4" />
+      </button>
 
       {/* 主题切换 - 最右侧（全站偏好，不属于任何业务） */}
+      <UserMenu />
+
       <ThemeToggle />
 
-      {/* 设备选择器 - 右侧 */}
+      <AdminPanel open={adminOpen} onClose={() => setAdminOpen(false)} />
+
+      {/* 设备选择器（本机/远程切换）——平台侧概念，仅 root 需要 */}
+      {isRoot && (
       <div className="relative">
         <button
           onClick={() => setShowDropdown(!showDropdown)}
-          className="flex items-center gap-2.5 px-4 py-2 rounded-lg bg-gradient-to-r from-accent-600/20 to-accent-500/20 hover:from-accent-600/30 hover:to-accent-500/30 border border-accent-500/30 transition-all"
+          /*
+        强调用「图标与文字的颜色」而不是边框。
+        原因：项目的主题色是 CSS 变量（--c-accent-500: #0ea5e9），
+        而 Tailwind 的 `/20` 透明度修饰符只对 rgb()/hsl() 形式的变量生效；
+        写成 border-accent-500/20 时边框会退回默认色 —— 深色顶栏上就是一条白线，
+        看起来像多出来一个框（这就是「右上角不协调」的来源）。
+      */
+      className="flex h-8 items-center gap-2 rounded-lg border border-dark-700 bg-dark-800/40 px-2.5 transition-colors hover:bg-dark-800"
         >
           {selectedDevice.id === 'local' ? (
-            <Monitor className="w-4 h-4 text-accent-400" />
+            <Monitor className="h-4 w-4 text-accent-400" />
           ) : (
             <Server className="w-4 h-4 text-green-400" />
           )}
-          <span className="text-sm font-semibold text-accent-100">{selectedDevice.name}</span>
+          <span className="text-[13px] font-medium text-dark-100">{selectedDevice.name}</span>
           <span className={`w-2.5 h-2.5 rounded-full ${getDeviceStatusColor(selectedDevice)} animate-pulse`} />
-          <ChevronDown className={`w-4 h-4 text-accent-400 transition-transform duration-200 ${showDropdown ? 'rotate-180' : ''}`} />
+          <ChevronDown className={`h-4 w-4 text-dark-500 transition-transform duration-200 ${showDropdown ? 'rotate-180' : ''}`} />
         </button>
 
         {showDropdown && (
@@ -282,6 +331,7 @@ export default function GlobalStatusBar({ demo = false }: { demo?: boolean }) {
           </>
         )}
       </div>
+      )}
     </div>
   );
 }

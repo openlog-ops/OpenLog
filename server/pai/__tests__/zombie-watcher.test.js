@@ -1,0 +1,293 @@
+/**
+ * 僵尸巡检外壳（P1-1 运行时）。
+ *
+ * 重点不在判定逻辑（那是 zombie.test.js 的事），而在**三条安全约束**：
+ *   ① 默认关闭
+ *   ② 不碰 DSW
+ *   ③ 停止前复查，进度恢复了就不停
+ *
+ * 这些是「会不会误停正常训练」的最后一道闸。
+ */
+import { describe, it, expect, vi } from 'vitest';
+
+const jobs = [];
+const logs = new Map();
+const stops = [];
+
+/**
+ * 取数方式变了（配额枚举 + GetJob 核实状态），mock 也要跟上。
+ * jobs 数组现在同时充当「配额工作负载列表」：id 来自 JobId。
+ */
+vi.mock('../dlc.js', () => ({
+  listJobs: vi.fn(async () => ({ ok: true, body: { Jobs: jobs } })),
+  getJob: vi.fn(async ({ jobId }) => {
+    const j = jobs.find((x) => String(x.JobId) === String(jobId));
+    if (!j) return { ok: false, status: 404 };
+    return { ok: true, body: { Status: j.Status, DisplayName: j.DisplayName, JobSpecs: [{ ResourceConfig: { GPU: String(j?.ResourceConfig?.GPU ?? 8) } }] } };
+  }),
+  getJobPagedLogs: vi.fn(async ({ jobId }) => ({ ok: true, body: { Contents: logs.get(jobId) || [] } })),
+  stopJob: vi.fn(async ({ jobId }) => { stops.push(jobId); return { ok: true }; }),
+}));
+vi.mock('../quota.js', () => ({
+  listQuotaWorkloads: vi.fn(async () => ({
+    ok: true,
+    workloads: jobs.map((j) => ({ id: j.JobId, name: j.DisplayName, type: j.JobType, status: j.Status })),
+  })),
+}));
+vi.mock('../notify.js', () => ({
+  sendFeishu: vi.fn(async () => ({ ok: true })),
+}));
+
+const { createZombieWatcher } = await import('../zombie-watcher.js');
+const { STALL_THRESHOLD_MS, GRACE_PERIOD_MS } = await import('../zombie.js');
+
+const silent = { log: () => {}, warn: () => {} };
+const ctx = () => ({ credentials: { ak: 'x' }, regionId: 'r', quotaId: 'q', workspaceId: 'w', webhook: 'https://open.feishu.cn/x' });
+
+function reset() {
+  jobs.length = 0; logs.clear(); stops.length = 0;
+}
+
+describe('默认行为', () => {
+  it('未启用时不启动定时器', () => {
+    reset();
+    const w = createZombieWatcher({ enabled: false, getContext: ctx, logger: silent });
+    w.start();
+    expect(w.running).toBe(false);
+    w.stop();
+  });
+
+  it('没有凭据时跳过，不报错', async () => {
+    reset();
+    const w = createZombieWatcher({ enabled: true, getContext: () => null, logger: silent });
+    expect(await w.tick()).toEqual({ skipped: 'no-credentials' });
+  });
+});
+
+describe('不碰 DSW', () => {
+  it('DSW 任务即使日志停滞也不进判定', async () => {
+    reset();
+    jobs.push({ JobId: 'dsw-1', JobType: 'DSW', Status: 'Running', DisplayName: 'dev' });
+    logs.set('dsw-1', ['PROGRESS {"step":1}']);
+    const state = new Map();
+    const w = createZombieWatcher({ enabled: true, getContext: ctx, logger: silent, state, now: () => 1e12 });
+    const r = await w.tick();
+    expect(r.checked).toBe(0);
+    expect(stops).toEqual([]);
+  });
+});
+
+describe('通知与停止', () => {
+  it('停滞超阈值先通知，不直接停', async () => {
+    reset();
+    jobs.push({ JobId: 'j1', JobType: 'DLC', Status: 'Running', DisplayName: 'train', ResourceConfig: { GPU: 8 } });
+    logs.set('j1', ['PROGRESS {"step":100,"epoch":1}']);
+    const state = new Map();
+    let t = 1_800_000_000_000;
+    const w = createZombieWatcher({ enabled: true, mode: 'full', getContext: ctx, logger: silent, state, now: () => t });
+
+    await w.tick();                       // 首次采样，记为基线
+    t += STALL_THRESHOLD_MS;              // 过了 2 小时，进度没变
+    const r = await w.tick();
+    expect(r.actions?.[0]?.kind).toBe('notify');
+    expect(stops).toEqual([]);
+  });
+
+  it('通知后再等满窗口且仍停滞 → 停止', async () => {
+    reset();
+    jobs.push({ JobId: 'j2', JobType: 'DLC', Status: 'Running', DisplayName: 'train', ResourceConfig: { GPU: 8 } });
+    logs.set('j2', ['PROGRESS {"step":100,"epoch":1}']);
+    const state = new Map();
+    let t = 1_800_000_000_000;
+    const w = createZombieWatcher({ enabled: true, mode: 'full', getContext: ctx, logger: silent, state, now: () => t });
+
+    await w.tick();
+    t += STALL_THRESHOLD_MS;
+    await w.tick();                       // 通知
+    t += GRACE_PERIOD_MS;
+    await w.tick();                       // 该停了
+    expect(stops).toEqual(['j2']);
+  });
+
+  it('判定阶段发现进度恢复 → 撤销通知状态，不停止', async () => {
+    reset();
+    jobs.push({ JobId: 'j3', JobType: 'DLC', Status: 'Running', DisplayName: 'train', ResourceConfig: { GPU: 8 } });
+    logs.set('j3', ['PROGRESS {"step":100,"epoch":1}']);
+    const state = new Map();
+    let t = 1_800_000_000_000;
+    const w = createZombieWatcher({ enabled: true, mode: 'full', getContext: ctx, logger: silent, state, now: () => t });
+
+    await w.tick();
+    t += STALL_THRESHOLD_MS;
+    await w.tick();                       // 通知
+    // 等待窗口内日志恢复
+    logs.set('j3', ['PROGRESS {"step":900,"epoch":2}']);
+    t += GRACE_PERIOD_MS;
+    await w.tick();
+    expect(stops).toEqual([]);
+    // 通知状态被清掉：下次再停滞要重新走完整的「通知 → 等待」流程
+    expect(state.get('j3')?.notifiedAt).toBeUndefined();
+  });
+
+  it('停止前复查捕获「采样后立刻恢复」的窄窗口', async () => {
+    reset();
+    jobs.push({ JobId: 'j5', JobType: 'DLC', Status: 'Running', DisplayName: 'train', ResourceConfig: { GPU: 8 } });
+    logs.set('j5', ['PROGRESS {"step":100,"epoch":1}']);
+    const state = new Map();
+    let t = 1_800_000_000_000;
+    // 让本轮的第二次读取（停止前复查）拿到恢复后的进度
+    let reads = 0;
+    const dlc = await import('../dlc.js');
+    dlc.getJobPagedLogs.mockImplementation(async ({ jobId }) => {
+      reads += 1;
+      const fresh = reads > 3;            // 前三次采样读旧值，复查时读到新值
+      return { ok: true, body: { Contents: [fresh ? 'PROGRESS {"step":900,"epoch":2}' : 'PROGRESS {"step":100,"epoch":1}'] } };
+    });
+
+    const w = createZombieWatcher({ enabled: true, mode: 'full', getContext: ctx, logger: silent, state, now: () => t });
+    await w.tick();                       // read#1 基线
+    t += STALL_THRESHOLD_MS;
+    await w.tick();                       // read#2 通知
+    t += GRACE_PERIOD_MS;
+    const r = await w.tick();             // read#3 判定 → 该停；read#4 复查 → 已恢复
+    expect(r.actions?.[0]?.kind).toBe('recovered');
+    expect(stops).toEqual([]);
+
+    // 恢复 mock，避免影响其它用例
+    dlc.getJobPagedLogs.mockImplementation(async ({ jobId }) => ({ ok: true, body: { Contents: logs.get(jobId) || [] } }));
+  });
+
+  it('抽不到进度时不停止任何任务', async () => {
+    reset();
+    jobs.push({ JobId: 'j4', JobType: 'DLC', Status: 'Running', DisplayName: 'train' });
+    logs.set('j4', ['starting up, no progress lines']);
+    const state = new Map();
+    let t = 1_800_000_000_000;
+    const w = createZombieWatcher({ enabled: true, mode: 'full', getContext: ctx, logger: silent, state, now: () => t });
+    await w.tick();
+    t += 100 * 3600_000;
+    await w.tick();
+    expect(stops).toEqual([]);
+  });
+});
+
+describe('mode=notify（任务 D 核心约束）', () => {
+  it('notify 模式下 stopJob 从未被调用', async () => {
+    reset();
+    jobs.push({ JobId: 'n1', JobType: 'DLC', Status: 'Running', DisplayName: 'train', ResourceConfig: { GPU: 8 } });
+    logs.set('n1', ['PROGRESS {"step":100,"epoch":1}']);
+    const state = new Map();
+    let t = 1_800_000_000_000;
+    const w = createZombieWatcher({ enabled: true, mode: 'notify', getContext: ctx, logger: silent, state, now: () => t });
+
+    await w.tick();
+    t += STALL_THRESHOLD_MS;
+    await w.tick();                    // 通知
+    t += GRACE_PERIOD_MS;
+    const r = await w.tick();          // 本该停止的时刻
+    expect(stops).toEqual([]);         // ← 一次都不能停
+    expect(r.actions?.[0]?.kind).toBe('would-stop');
+    expect(r.actions?.[0]?.stopped).toBe(false);
+  });
+
+  it('notify 模式仍然发通知（不是静默丢弃）', async () => {
+    reset();
+    jobs.push({ JobId: 'n2', JobType: 'DLC', Status: 'Running', DisplayName: 'train', ResourceConfig: { GPU: 8 } });
+    logs.set('n2', ['PROGRESS {"step":100,"epoch":1}']);
+    const state = new Map();
+    let t = 1_800_000_000_000;
+    const w = createZombieWatcher({ enabled: true, mode: 'notify', getContext: ctx, logger: silent, state, now: () => t });
+    await w.tick();
+    t += STALL_THRESHOLD_MS;
+    const r = await w.tick();
+    expect(r.actions?.[0]?.kind).toBe('notify');
+    expect(r.actions?.[0]?.notified).toBe(true);
+  });
+
+  it('默认 mode 是 notify（不显式指定时不会停任务）', async () => {
+    reset();
+    jobs.push({ JobId: 'n3', JobType: 'DLC', Status: 'Running', DisplayName: 'train', ResourceConfig: { GPU: 8 } });
+    logs.set('n3', ['PROGRESS {"step":100,"epoch":1}']);
+    const state = new Map();
+    let t = 1_800_000_000_000;
+    // 注意：不传 mode
+    const w = createZombieWatcher({ enabled: true, getContext: ctx, logger: silent, state, now: () => t });
+    await w.tick();
+    t += STALL_THRESHOLD_MS + GRACE_PERIOD_MS;
+    await w.tick();
+    expect(stops).toEqual([]);
+  });
+});
+
+describe('识别率日志', () => {
+  it('每次采样都落一条结构化的 progress 日志', async () => {
+    reset();
+    jobs.push({ JobId: 'p1', JobType: 'DLC', Status: 'Running', DisplayName: 't', ResourceConfig: { GPU: 8 } });
+    logs.set('p1', ['PROGRESS {"step":42,"epoch":1}']);
+    const lines = [];
+    const logger = { log: (m) => lines.push(String(m)), warn: () => {} };
+    const w = createZombieWatcher({ enabled: true, getContext: ctx, logger, state: new Map(), now: () => 1e12 });
+    await w.tick();
+    const progressLine = lines.find((l) => l.includes('[progress]'));
+    expect(progressLine).toBeTruthy();
+    const payload = JSON.parse(progressLine.slice(progressLine.indexOf('{')));
+    expect(payload).toMatchObject({ jobId: 'p1', parsed: true, source: 'structured', step: 42 });
+  });
+
+  it('解析失败也记日志（parsed:false），便于统计识别率', async () => {
+    reset();
+    jobs.push({ JobId: 'p2', JobType: 'DLC', Status: 'Running', DisplayName: 't', ResourceConfig: { GPU: 8 } });
+    logs.set('p2', ['no progress here']);
+    const lines = [];
+    const w = createZombieWatcher({ enabled: true, getContext: ctx, logger: { log: (m) => lines.push(String(m)), warn: () => {} }, state: new Map(), now: () => 1e12 });
+    await w.tick();
+    const payload = JSON.parse(lines.find((l) => l.includes('[progress]')).slice(lines.find((l) => l.includes('[progress]')).indexOf('{')));
+    expect(payload).toMatchObject({ jobId: 'p2', parsed: false, source: null });
+  });
+});
+
+describe('取数可信度（本轮修正）', () => {
+  it('用配额枚举 + GetJob 核实，而不是 ListJobs 枚举', async () => {
+    reset();
+    // ListJobs 里给一个假任务（模拟它覆盖不全/状态滞后），配额里给真任务
+    jobs.push({ JobId: 'q1', JobType: 'DLC', Status: 'Running', DisplayName: 'real', ResourceConfig: { GPU: 8 } });
+    logs.set('q1', ['PROGRESS {"step":10,"epoch":1}']);
+    const dlc = await import('../dlc.js');
+    const quota = await import('../quota.js');
+    const w = createZombieWatcher({ enabled: true, getContext: ctx, logger: silent, state: new Map(), now: () => 1e12 });
+    await w.tick();
+    // 必须调过 listQuotaWorkloads（枚举）与 getJob（核实）
+    expect(quota.listQuotaWorkloads).toHaveBeenCalled();
+    expect(dlc.getJob).toHaveBeenCalled();
+  });
+
+  it('配额列表标 Running 但 GetJob 说 Stopped → 不进判定', async () => {
+    reset();
+    jobs.push({ JobId: 'q2', JobType: 'DLC', Status: 'Stopped', DisplayName: 'stale', ResourceConfig: { GPU: 8 } });
+    logs.set('q2', ['PROGRESS {"step":1,"epoch":1}']);
+    const state = new Map();
+    let t = 1_800_000_000_000;
+    const w = createZombieWatcher({
+      enabled: true, mode: 'full', getContext: ctx, logger: silent, state, now: () => t,
+    });
+    // 让配额列表谎报 Running（模拟 status 滞后）
+    const quota = await import('../quota.js');
+    quota.listQuotaWorkloads.mockImplementationOnce(async () => ({
+      ok: true, workloads: [{ id: 'q2', name: 'stale', type: 'DLC', status: 'Running' }],
+    }));
+    const r = await w.tick();
+    expect(r.checked).toBe(0);      // GetJob 说 Stopped → 不算在跑
+  });
+
+  it('dsw-* 被排除（DLC 接口查它会 403）', async () => {
+    reset();
+    jobs.push({ JobId: 'dsw-abc', JobType: 'DSW', Status: 'Running', DisplayName: 'dev' });
+    const quota = await import('../quota.js');
+    quota.listQuotaWorkloads.mockImplementationOnce(async () => ({
+      ok: true, workloads: [{ id: 'dsw-abc', name: 'dev', type: 'DSW', status: 'Running' }],
+    }));
+    const w = createZombieWatcher({ enabled: true, getContext: ctx, logger: silent, state: new Map(), now: () => 1e12 });
+    const r = await w.tick();
+    expect(r.checked).toBe(0);
+  });
+});
