@@ -246,7 +246,16 @@ export default function CapacityAlertModal({
     >
       <div
         className={`w-full rounded-2xl border shadow-2xl overflow-hidden ${
-          inline ? 'max-w-none' : 'max-w-lg'
+          inline
+            /**
+             * inline 模式必须**限制高度**。
+             *
+             * 只去掉遮罩但让横幅自然撑高，实测在 /review 上会占满整个首屏
+             * （两条磁盘告警 + 按钮 + 文案 ≈ 700px），复核内容仍被挤出视野 ——
+             * 从「挡住不能操作」变成「能操作但看不见」，等于没解决问题。
+             * 限到 32vh 并让内部列表滚动，首屏还能看到复核页的一部分。
+             */ ? 'max-w-none'
+            : 'max-w-lg'
         } ${
           critical
             ? 'border-red-500/40 bg-dark-900'

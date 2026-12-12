@@ -452,6 +452,24 @@ function LayoutContent() {
 
         {/* Global Status Bar (desktop only) */}
         <GlobalStatusBar demo={demo} />
+
+        {/*
+          审单页的容量告警：作为**内容流的一部分**插在页面顶部。
+
+          为什么必须放在 main 内部而不是 main 之后：
+          放在 main 之后时它出现在内容下方（DOM 顺序），视觉上把复核页挤出视野 ——
+          实测两条磁盘告警会占满首屏，管理员仍然看不到要审的单子。
+          放进内容流后它就在标题上方，高度随内容自适应，不裁剪按钮。
+
+          为什么审单页用横幅而不是遮罩：那里在做审批，
+          被无关的磁盘告警拦住、必须先点「我知道了」才能继续，不合适。
+          告警该看得见，但不该拦路。
+        */}
+        {isReviewingPage && (
+          <div className="px-4 md:px-6 pt-4">
+            <CapacityAlertModal inline />
+          </div>
+        )}
         
         {/* Mobile Header */}
         <header className={clsx("sticky z-30 flex items-center h-14 px-4 bg-dark-950/80 backdrop-blur border-b border-dark-800 md:hidden", demo ? "top-8" : "top-0")}>
@@ -479,18 +497,8 @@ function LayoutContent() {
       {/* AI 错误分析通知（右下角） */}
       <AIAnalysisToast wsRef={{ current: ws }} onViewLogs={handleViewLogs} />
 
-      {/*
-        容量告警：内存 >90% / 磁盘 >80%。
-
-        两种呈现方式取决于当前页面的**任务性质**：
-          · 审单类页面（/review、/apply）→ 横幅。那里在做审批，
-            被无关的磁盘告警拦住、必须先点「我知道了」才能继续，不合适。
-          · 其它页面 → 全屏遮罩强制确认。监控/仪表盘本来就在看资源，
-            强制看一次是合理的。
-
-        告警该看得见，但不该在「用户正在做另一件事」时拦路。
-      */}
-      <CapacityAlertModal inline={isReviewingPage} />
+      {/* 非审单页：全屏强制确认（放这里，因为它需要脱离内容流覆盖整页） */}
+      {!isReviewingPage && <CapacityAlertModal />}
       </div>
     </div>
   );
