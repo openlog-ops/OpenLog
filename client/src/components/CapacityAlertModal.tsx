@@ -71,6 +71,17 @@ export interface CapacityAlertModalProps {
   onAcknowledge?: (alerts: CapacityAlert[]) => void;
   /** 点了「稍后提醒」；until 是抑制到期时间戳（= 点击时刻 + 更短的提醒间隔） */
   onSnooze?: (alerts: CapacityAlert[], until: number) => void;
+  /**
+   * `inline`：降级为页面内横幅，不使用全屏遮罩。
+   *
+   * 用在「审单」这类页面（/review、/apply）上：管理员正在做审批这种要紧事时，
+   * 被一个与本页无关的磁盘告警拦住、必须先点「我知道了」才能继续，体验不合适。
+   * 告警该看得见，但不该拦路 —— 改成顶部横幅后它仍然可见，只是不阻塞。
+   *
+   * 其它页面（监控、仪表盘）保持遮罩：那里本来就在看资源，
+   * 强制确认一次是合理的，也能确保告警被真正看到。
+   */
+  inline?: boolean;
   /** 关掉内置轮询（宿主自己供给数据时用） */
   autoPoll?: boolean;
 }
@@ -90,6 +101,7 @@ export default function CapacityAlertModal({
   capacitySnoozeMinutes,
   onAcknowledge,
   onSnooze,
+  inline = false,
   autoPoll = true,
 }: CapacityAlertModalProps = {}) {
   const controlled = Array.isArray(capacityAlerts);
@@ -219,15 +231,23 @@ export default function CapacityAlertModal({
      * 但 Esc 可以关，且关闭一定会写 snooze。
      */
     <div
-      className="fixed inset-0 z-[100] flex items-center justify-center p-4 backdrop-blur-sm"
-      style={{ background: 'var(--modal-backdrop)' }}
-      role="alertdialog"
-      aria-modal="true"
+      /**
+       * inline 模式：不 fixed、不遮罩、不 backdrop，作为普通块级元素插在页面顶部。
+       * 交互不被拦截，admin 可以一边看告警一边继续审单。
+       */
+      className={inline
+        ? 'w-full'
+        : 'fixed inset-0 z-[100] flex items-center justify-center p-4 backdrop-blur-sm'}
+      style={inline ? undefined : { background: 'var(--modal-backdrop)' }}
+      role={inline ? 'status' : 'alertdialog'}
+      aria-modal={inline ? undefined : true}
       aria-labelledby="capacity-alert-title"
       data-testid="capacity-alert-modal"
     >
       <div
-        className={`w-full max-w-lg rounded-2xl border shadow-2xl overflow-hidden ${
+        className={`w-full rounded-2xl border shadow-2xl overflow-hidden ${
+          inline ? 'max-w-none' : 'max-w-lg'
+        } ${
           critical
             ? 'border-red-500/40 bg-dark-900'
             : 'border-amber-500/40 bg-dark-900'
@@ -325,10 +345,18 @@ export default function CapacityAlertModal({
               稍后提醒
             </button>
           </div>
+          {/*
+            文案压成一行可判断的形式。
+            原来三句叠在一起（60 分钟内不再弹出 / 若届时未恢复会再次提醒 / 持续恶化至少间隔 N 分钟），
+            读者看完仍不知道「我点了到底会怎样」。现在先说「点哪个 → 多久后再出现」，
+            补充条件放到第二行小字，主句只回答一个问题。
+          */}
           <p className="mt-2 text-center text-[11px] text-dark-600">
-            「我知道了」关闭后 {ackSnoozeMinutes} 分钟内不再弹出；「稍后提醒」{shortSnoozeMinutes} 分钟后再提醒
+            「我知道了」→ {ackSnoozeMinutes} 分钟不再提醒 · 「稍后提醒」→ {shortSnoozeMinutes} 分钟后再提醒
             {remaining > 0 ? `（当前 ${remaining} 分钟后到期）` : ''}
-            ；若届时仍未恢复会再次提醒；持续恶化（如告警升级）至少间隔 {MIN_REPEAT_MINUTES} 分钟再提醒。按 Esc 也可关闭
+          </p>
+          <p className="text-center text-[10px] text-dark-700">
+            仍超标会再次提醒；告警升级时间隔至少 {MIN_REPEAT_MINUTES} 分钟。按 Esc 也可关闭
           </p>
         </div>
       </div>

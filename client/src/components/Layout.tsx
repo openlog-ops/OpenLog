@@ -66,6 +66,13 @@ const navItems: Array<{ path: string; icon: typeof Activity; label: string; need
 ];
 
 function LayoutContent() {
+  /**
+   * 当前是否在「审单」页面（/review、/apply）。
+   *
+   * 用路径前缀而不是精确匹配，这样这两个页面的子路由也自动继承横幅模式。
+   * 放在这里而不是模块级，是因为它要跟着路由变化重新求值。
+   */
+  const isReviewingPage = /^\/(review|apply)(\/|$)/.test(window.location.pathname);
   // 演示横幅通栏置顶、不属于任何模块：下面的 fixed 元素要整体下移 32px（h-8）
   const { demo } = useDemoMode();
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -472,16 +479,25 @@ function LayoutContent() {
       {/* AI 错误分析通知（右下角） */}
       <AIAnalysisToast wsRef={{ current: ws }} onViewLogs={handleViewLogs} />
 
-      {/* 容量告警强制确认框：内存 >90% / 磁盘 >80%。
-          内部用 z-[100] 压在所有页面之上；只在超标时渲染，
-          正常状态下对 DOM 没有任何贡献。 */}
-      <CapacityAlertModal />
+      {/*
+        容量告警：内存 >90% / 磁盘 >80%。
+
+        两种呈现方式取决于当前页面的**任务性质**：
+          · 审单类页面（/review、/apply）→ 横幅。那里在做审批，
+            被无关的磁盘告警拦住、必须先点「我知道了」才能继续，不合适。
+          · 其它页面 → 全屏遮罩强制确认。监控/仪表盘本来就在看资源，
+            强制看一次是合理的。
+
+        告警该看得见，但不该在「用户正在做另一件事」时拦路。
+      */}
+      <CapacityAlertModal inline={isReviewingPage} />
       </div>
     </div>
   );
 }
 
 export default function Layout() {
+
   return (
     <AssistantProvider>
       <LayoutContent />
