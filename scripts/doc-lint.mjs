@@ -123,6 +123,18 @@ if (excludeSection) {
   }
 }
 
+/**
+ * 全文行数的**唯一口径**。
+ *
+ * `text.split('\n')` 在文件以换行结尾时会多出一个空元素（483），
+ * 而 `wc -l` / `awk NR` 数的是换行符个数（482）。
+ * 同一份输出里出现过两个数字（⑤.5 说 483、⑥ 说 482），读者立刻会怀疑其它数字。
+ *
+ * 统一为「换行符个数」= `wc -l` 的口径。注意这是**在排除章节之前**算的，
+ * 因为读者会用 wc -l 去核对原始文件。
+ */
+const totalLines = (readFileSync(file, 'utf8').match(/\n/g) || []).length;
+
 let hardErrors = 0;
 
 // 未闭合 ignore 区：最先计入，且必须单独可见
@@ -256,8 +268,8 @@ console.log('=== ⑤.5 ignore 区 ===');
       const markNote = r.via === 'exclude-section' ? '' : `（区间 ${span} 行 − 2 行标记 = ${r.lines} 行内容）`;
       console.log(`  · L${r.from}-L${r.to} 跳过 ${r.lines} 行内容${markNote}${via}`);
     }
-    console.log(`  合计跳过 ${totalSkipped} 行 / 全文 ${lines.length} 行`
-      + `（${(totalSkipped / Math.max(1, lines.length) * 100).toFixed(1)}%）`);
+    console.log(`  合计跳过 ${totalSkipped} 行 / 全文 ${totalLines} 行`
+      + `（${(totalSkipped / Math.max(1, totalLines) * 100).toFixed(1)}%）`);
     /**
      * 长度告警只针对**文件内的 ignore 区**，不针对 `--exclude-section`。
      *
@@ -271,7 +283,7 @@ console.log('=== ⑤.5 ignore 区 ===');
       console.log(`  ⚠ 文件内的 ignore 区超过 ${IGNORE_MAX_LINES} 行 —— 确认里面没有藏真问题`);
       hardErrors += 1;
     }
-    if (totalSkipped / Math.max(1, lines.length) > 0.1) {
+    if (totalSkipped / Math.max(1, totalLines) > 0.1) {
       console.log('  ⚠ 跳过内容超过全文 10% —— 检查覆盖度不足，请缩小 ignore 区');
       hardErrors += 1;
     }
@@ -284,7 +296,7 @@ console.log('=== ⑥ 结构指纹 ===');
   const h2 = lines.filter((l) => /^##\s/.test(l)).length;
   const h3 = lines.filter((l) => /^###\s/.test(l)).length;
   console.log(`  二级标题 ${h2} / 三级标题 ${h3}`);
-  console.log(`  行数 ${lines.length - (text.endsWith('\n') ? 1 : 0)}`);
+  console.log(`  行数 ${totalLines}（口径 = 换行符个数，与 wc -l 一致）`);
 }
 
 console.log(`\n硬错误 ${hardErrors} 处`);
