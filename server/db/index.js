@@ -659,7 +659,8 @@ export function buildSchemaSql(type) {
       user_seen_at ${d.epoch},
       workload_id ${d.text},
       create_error ${d.text},
-      output_path ${d.text}
+      output_path ${d.text},
+      expires_at INTEGER
     )
   `);
 
@@ -982,6 +983,7 @@ async function runMigrations() {
       { name: 'workload_id', definition: d.text },
       { name: 'create_error', definition: d.text },
       { name: 'output_path', definition: d.text },
+      { name: 'expires_at', definition: 'INTEGER' },
     ],
   });
 

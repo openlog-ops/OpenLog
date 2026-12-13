@@ -27,7 +27,7 @@ interface Row {
   memory: number;
   hours: number | null;
   priority: boolean;
-  status: 'pending' | 'approved' | 'rejected';
+  status: 'pending' | 'approved' | 'rejected' | 'expired';
   reviewNote: string;
   createdAt: number | null;
   reviewedAt: number | null;

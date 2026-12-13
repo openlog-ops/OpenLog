@@ -29,7 +29,7 @@ interface Row {
   memory: number;
   hours: number | null;
   priority: boolean;
-  status: 'pending' | 'approved' | 'rejected';
+  status: 'pending' | 'approved' | 'rejected' | 'expired';
   reviewNote: string;
   createdAt: number | null;
   reviewedAt: number | null;
@@ -66,6 +66,12 @@ const STATUS: Record<Row['status'], { label: string; cls: string }> = {
   pending: { label: '待审批', cls: 'border-amber-500/40 text-amber-300' },
   approved: { label: '已批准', cls: 'border-emerald-500/40 text-emerald-300' },
   rejected: { label: '未通过', cls: 'border-red-500/40 text-red-300' },
+  /**
+   * 已过期：审批通过后 24 小时内没有创建任务。
+   * 用灰色而不是红色 —— 这不是「被驳回」，是「时效过了」，
+   * 申请人要做的就是重新提交，没有别的含义。
+   */
+  expired: { label: '已过期', cls: 'border-dark-600 text-dark-400' },
 };
 
 const input = 'w-full rounded-lg border border-dark-700 bg-dark-950 px-3 py-2 text-sm text-dark-100 outline-none focus:border-emerald-500/60';

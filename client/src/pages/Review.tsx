@@ -34,13 +34,17 @@ interface Row {
   memory: number;
   hours: number | null;
   outputPath?: string;
-  status: 'pending' | 'approved' | 'rejected';
+  status: 'pending' | 'approved' | 'rejected' | 'expired';
   reviewNote: string;
   createdAt: number | null;
   reviewedAt: number | null;
   totalCards: number;
   workloadId: string | null;
   createError: string;
+  /** 服务端给出的「这条现在还能不能用」（status=expired 或时间超期都会是 true） */
+  expired?: boolean;
+  /** 审批到期时刻（秒级时间戳），仅 approved / expired 有值 */
+  expiresAt?: number | null;
 }
 
 interface Advice {
@@ -295,7 +299,10 @@ export default function Review() {
             >
               <span className="block truncate text-dark-100">{r.title}</span>
               <span className="mt-0.5 block text-[10px] text-dark-500">
-                {r.userName} · {r.totalCards} 卡 · {r.status === 'pending' ? '待审批' : r.status === 'approved' ? '已批准' : '未通过'}
+                {r.userName} · {r.totalCards} 卡 · {r.status === 'pending' ? '待审批'
+                  : r.status === 'approved' ? '已批准'
+                    : r.status === 'expired' ? '已过期'
+                      : '未通过'}
               </span>
             </button>
           ))}
@@ -442,6 +449,15 @@ export default function Review() {
                   </>
                 )}
               </div>
+
+              {/* 过期提示：拍单时就要看到，不能等点了才知道 */}
+              {(selected.status === 'expired' || selected.expired) && (
+                <p className="rounded border border-dark-600 bg-dark-800/60 px-2 py-1.5 text-[11px] text-dark-300">
+                  {selected.status === 'expired'
+                    ? '这条审批已超过 24 小时有效期，已作废。需要资源请让申请人重新提交。'
+                    : '这条审批已超过 24 小时有效期（时间上超期，尚未标记作废）。创建任务会被拒绝。'}
+                </p>
+              )}
 
               {/* 操作 */}
               <div className="space-y-2 border-t border-dark-800 pt-3">

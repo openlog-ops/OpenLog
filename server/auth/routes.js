@@ -30,7 +30,8 @@ import {
 } from '../auth/orgs.js';
 import { PERMISSIONS, PERMISSION_GROUPS, BUILTIN_ROLES, resolvePermissions } from '../auth/permissions.js';
 import {
-  canApply, createRequest, listRequests, reviewRequest, withdrawRequest, markSeen, RequestError,
+  canApply, createRequest, listRequests, reviewRequest, withdrawRequest, markSeen,
+  expireApprovals, RequestError,
 } from '../auth/requests.js';
 import { checkSpec, nearestPreset, modelFacts, adviseWithModel, PRESETS } from '../auth/advise.js';
 import { checkAdmission } from '../pai/admission.js';
@@ -311,6 +312,25 @@ export default function createAuthRouter({ ensureSettings }) {
    * **它是建议，不是决定**：返回里刻意不含任何「自动批准」字段，
    * 审批仍走 /api/requests/:id/review 由人点。
    */
+  /**
+   * 手动清理过期审批（P4）。
+   *
+   * 把超过 24 小时有效期的 approved 置为 `expired`。
+   * **手动触发、不做定时** —— 自动改状态出错时人不知道发生了什么（派单要求）。
+   *
+   * 权限：`apply.review`（能批的人才能判废，与审批同一权限点）。
+   */
+  router.post('/api/requests/expire', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const result = await expireApprovals();
+    res.json({
+      ...result,
+      message: result.expired > 0
+        ? `已把 ${result.expired} 条超过 24 小时有效期的审批置为过期。`
+        : `扫描 ${result.scanned} 条已批准申请，均未超过 24 小时有效期。`,
+    });
+  });
+
   router.post('/api/requests/review-advice', async (req, res) => {
     res.set('Cache-Control', 'no-store');
     const body = req.body || {};
