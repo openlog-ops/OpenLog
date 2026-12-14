@@ -50,6 +50,8 @@ interface Detail {
   shutdownTimer: { DueTime?: string } | null;
   events: Array<{ Time?: string; Reason?: string; Message?: string }> | null;
   gaps: Gap[];
+  /** 历史 pod（pai_instance_pods 表，min/max 时间戳） */
+  pods?: Array<{ pod: string; firstSeenMs: number; lastSeenMs: number }>;
 }
 
 interface MetricPoint { ts: number; value: number; gpu?: string | null; pod?: string | null }
@@ -359,6 +361,23 @@ export default function InstanceDrawer({ instanceId, onClose, onActionDone }: Pr
                 </div>
               )}
             </section>
+            {/* 历史 pod（pai_instance_pods） */}
+            {detail.pods && detail.pods.length > 0 && (
+              <section data-testid="pod-history">
+                <h3 className="text-[11px] text-dark-500 mb-1.5">历史 pod（{detail.pods.length} 个）</h3>
+                <div className="max-h-32 overflow-y-auto rounded-lg border border-dark-700/60 bg-dark-800/40 px-3 py-1.5 space-y-1">
+                  {detail.pods.map((p) => (
+                    <div key={p.pod} className="flex items-center gap-2 text-[10px] text-dark-400">
+                      <span className="font-mono truncate flex-1" title={p.pod}>{p.pod}</span>
+                      <span className="text-dark-600 font-mono shrink-0">
+                        {new Date(p.firstSeenMs).toLocaleDateString("zh-CN")} – {new Date(p.lastSeenMs).toLocaleDateString("zh-CN")}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
+
 
             {/* 事件 */}
             {detail.events && detail.events.length > 0 && (

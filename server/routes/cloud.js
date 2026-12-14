@@ -1,6 +1,7 @@
 import { saveDailyReport, todayBeijing, listDailyReports, getDailyReport } from '../pai/reports-store.js';
 import { computeFreshness } from '../pai/cms.js';
 import { collectDailyUsage, aggregateHistorySeries } from '../pai/usage-daily.js';
+import { listInstancePods } from '../pai/pod-history.js';
 import { registerSizing } from '../pai/sizing.js';
 /**
  * 云服务路由 —— 公有云账号与算力观测（目前只有阿里云 PAI）。
@@ -644,6 +645,7 @@ export default function createCloudRouter({ ensureSettings, saveSettings, getTsd
         ? { ...metrics.body, hasData: Array.isArray(metrics.body?.PodMetrics) && metrics.body.PodMetrics.length > 0 }
         : null,
       /** 读不到的项与原因 —— 前端据此显示「缺什么权限」，而不是当页面坏了 */
+      pods: (await listInstancePods(instanceId)).pods || [],
       gaps,
     });
   });
@@ -1000,6 +1002,16 @@ export default function createCloudRouter({ ensureSettings, saveSettings, getTsd
       series,
     });
   });
+
+  /**
+   * 实例的历史 pod（批 3）：`pai_instance_pods` 里的映射（每个 pod 一行，min/max 时间戳）。
+   * 数据由回填脚本（点上的 pod 字段）与实时采集器（GetInstance.PodName）写入。
+   */
+  router.get('/api/cloud/aliyun/instances/:id/pods', async (req, res) => {
+    const r = await listInstancePods(String(req.params.id || ''));
+    res.json({ ok: r.ok, pods: r.pods || [], ...(r.error ? { error: r.error } : {}) });
+  });
+
 
   /**
    * 「每日使用趋势」：近 N 天的日聚合（两条集群级曲线：空转卡数 / 平均利用率）。

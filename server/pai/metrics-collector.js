@@ -133,6 +133,7 @@ export function createMetricsCollector({
   getInstanceInfo,
   getMetrics,
   buildDimensions,
+  recordPod,
   writeSamples,
   logger = console,
   now = () => Date.now(),
@@ -169,6 +170,15 @@ export function createMetricsCollector({
         await mapLimit(ids, 4, async (id) => {
           try {
             const info = await getInstanceInfo(id);
+            /**
+             * pod 历史（批 3）：顺手记下当前 PodName —— 只进 `pai_instance_pods` 表，
+             * **不进序列标签**（标签是序列级，30 天 8 个 pod 会把实例裂成 8 条序列）。
+             * 失败不影响采集（只是少一条映射）。
+             */
+            if (typeof recordPod === 'function' && info?.PodName) {
+              try { await recordPod({ instanceId: id, podName: String(info.PodName), tsMs: startedAt }); }
+              catch { /* 采集优先；pod 映射丢了可由回填补 */ }
+            }
             const dims = buildDimensions ? buildDimensions({ instance: info, instanceId: id }) : null;
             if (!dims) {
               errors.push(`${id}：无 PodName（实例未运行/刚创建），跳过`);

@@ -191,3 +191,42 @@ describe('★幂等：同一 (series, ts) 重复写不产生重复点（真 sqli
     expect(names).toContain(DSW_METRIC);
   });
 });
+
+describe('★采集器记录 pod 历史（批 3）', () => {
+  const mk = (over = {}) => createMetricsCollector({
+    logger: quiet,
+    getSnapshot: async () => ({ ok: true, cards: [] }),
+    listDswIds: async () => ['dsw-a'],
+    getInstanceInfo: async () => ({ TenantId: 't1', PodName: 'pod-a', InstanceName: 'dev-a' }),
+    buildDimensions: ({ instance, instanceId }) => ({ userId: instance.TenantId, jobId: instanceId, regionId: 'r', pod: instance.PodName }),
+    getMetrics: async () => [{ timestamp: 1765700000000, gpu: '0', Value: 33 }],
+    writeSamples: vi.fn(async (x) => ({ written: x.length })),
+    ...over,
+  });
+
+  it('拿到 PodName 时调用 recordPod（instanceId/podName/tsMs）', async () => {
+    const recordPod = vi.fn(async () => ({ ok: true }));
+    const c = mk({ recordPod });
+    await c.tick();
+    expect(recordPod).toHaveBeenCalledTimes(1);
+    const arg = recordPod.mock.calls[0][0];
+    expect(arg.instanceId).toBe('dsw-a');
+    expect(arg.podName).toBe('pod-a');
+    expect(typeof arg.tsMs).toBe('number');
+  });
+
+  it('recordPod 抛错不影响采集（样本照样写入）', async () => {
+    const writeSamples = vi.fn(async (x) => ({ written: x.length }));
+    const c = mk({ recordPod: async () => { throw new Error('db down'); }, writeSamples });
+    const r = await c.tick();
+    expect(r.errors).toBe(0);
+    expect(writeSamples.mock.calls[0][0].filter((s) => s.name === DSW_METRIC)).toHaveLength(1);
+  });
+
+  it('没 PodName 时（实例未运行）不调用 recordPod', async () => {
+    const recordPod = vi.fn(async () => ({ ok: true }));
+    const c = mk({ getInstanceInfo: async () => ({ TenantId: 't1' }), recordPod });
+    await c.tick();
+    expect(recordPod).not.toHaveBeenCalled();
+  });
+});

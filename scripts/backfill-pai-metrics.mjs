@@ -20,7 +20,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseBackfillArgs, runBackfill } from '../server/pai/backfill.js';
 import { credentialsFromEnv } from '../server/pai/live.js';
-import { listNodes } from '../server/pai/quota.js';
+import { listNodes, listQuotaWorkloads } from '../server/pai/quota.js';
+import * as dswApi from '../server/pai/dsw.js';
+import { recordInstancePods } from '../server/pai/pod-history.js';
+import { mapLimit } from '../server/concurrency.js';
 import { queryMetricPaged } from '../server/pai/cms.js';
 import { CMS_NAMESPACE } from '../server/pai/metric-catalog.js';
 
@@ -40,10 +43,6 @@ const HELP = `PAI 指标回填 CLI
 const args = parseBackfillArgs(process.argv.slice(2));
 if (args.help) { console.log(HELP); process.exit(0); }
 if (args.error) { console.error(args.error); process.exit(2); }
-if (args.kind === 'dsw') {
-  console.error('dsw 回填尚未实现（批 3 加）；本次只有 --kind node');
-  process.exit(2);
-}
 
 const regionId = process.env.OPENLOG_PAI_REGION || 'cn-wulanchabu';
 const quotaId = process.env.OPENLOG_PAI_QUOTA || '';
@@ -86,6 +85,46 @@ const summary = await runBackfill({
     dimensions: { quotaId, nodeId: node },
     startTime, endTime, period,
   }),
+  listDsw: async () => {
+    const ws = process.env.OPENLOG_PAI_WORKSPACE || '';
+    const r = await listQuotaWorkloads({
+      credentials: cred, regionId, quotaId, workspaceId: process.env.OPENLOG_PAI_JOB_WORKSPACE || ws,
+      pageSize: 100, timeoutMs: 20_000,
+    });
+    if (r && r.ok === false) throw new Error(r.error || '列举任务失败');
+    const ids = (r?.workloads || []).map((w) => String(w.id || '')).filter((id) => /^dsw[-_]/i.test(id));
+    const out = [];
+    await mapLimit(ids, 4, async (id) => {
+      const g = await dswApi.getInstance({ credentials: cred, regionId, workspaceId: ws, instanceId: id });
+      if (!g.ok) throw new Error(`${id}: ${g.error || 'GetInstance 失败'}`);
+      out.push({
+        instanceId: id,
+        instanceName: g.body?.InstanceName || '',
+        tenantId: String(g.body?.TenantId || ''),
+      });
+    });
+    return out;
+  },
+  queryDsw: async ({ inst, startTime, endTime, period }) => {
+    /**
+     * **去掉 pod 维度**：Pod 重建后 pod 名变了，旧数据挂在旧 pod 名下 ——
+     * 带当前 PodName 只能查到 ~4 天；{userId: TenantId, jobId, regionId} 可查 45 天。
+     * 实时采集器不用这个（它用当前 PodName 是对的）。
+     */
+    const r = await dswApi.getMetrics({
+      credentials: cred, regionId, workspaceId: process.env.OPENLOG_PAI_WORKSPACE || '',
+      instanceId: inst.instanceId, metricName: 'CARD_GPU_DUTY_CYCLE',
+      startTime, endTime, period, length: 1440,
+      dimensions: { userId: inst.tenantId, jobId: inst.instanceId, regionId },
+    });
+    if (!r.ok) return { ok: false, error: r.error, code: r.code };
+    const d = r.body?.Datapoints;
+    let datapoints = [];
+    if (typeof d === 'string') { try { datapoints = JSON.parse(d); } catch { datapoints = []; } }
+    else if (Array.isArray(d)) datapoints = d;
+    return { ok: true, datapoints };
+  },
+  recordPods: (entries) => recordInstancePods(entries),
   writeSamples: (samples) => store.writeSamples(samples),
   state, persistState,
   logger: console,

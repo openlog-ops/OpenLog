@@ -4260,6 +4260,11 @@ function startMaintenance() {
         return r.body || {};
       },
       // dimensions 需要 TenantId（不是 UserId）+ PodName，见 pai/dsw.js 的 buildMetricsDimensions
+      // pod 历史：只写 pai_instance_pods（不进序列标签）；失败不影响采集
+      recordPod: async ({ instanceId, podName, tsMs }) => {
+        const { recordInstancePods } = await import('./pai/pod-history.js');
+        await recordInstancePods([{ instanceId, podName, tsMs }]);
+      },
       buildDimensions: ({ instance, instanceId }) => {
         // 同步版本：直接按同一规则拼（避免在同步函数里 await import）
         const tenantId = instance?.TenantId;

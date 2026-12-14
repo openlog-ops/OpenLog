@@ -171,3 +171,82 @@ describe('runBackfill（DI）', () => {
     expect(r.error).toContain('dsw');
   });
 });
+
+describe('runBackfill（DSW 去 pod，批 3）', () => {
+  const mkDsw = (over = {}) => ({
+    days: 1, kind: 'dsw', now: () => Date.parse('2026-12-15T03:00:00.000Z'),
+    listDsw: async () => [{ instanceId: 'dsw-a', instanceName: 'dev-a', tenantId: 't1' }],
+    queryDsw: vi.fn(async () => ({ ok: true, datapoints: [
+      { timestamp: 1000, gpu: '0', Value: 10, pod: 'p-old' },
+      { timestamp: 2000, gpu: '0', Value: 20, pod: 'p-new' },
+    ] })),
+    recordPods: vi.fn(async () => ({ ok: true })),
+    writeSamples: vi.fn(async (s) => ({ written: s.length })),
+    logger: { info() {}, warn() {} }, sleep: async () => {},
+    state: { done: {} }, persistState: vi.fn(),
+    ...over,
+  });
+
+  it('★样本标签是 {instanceId,instanceName,gpu}，不含 pod', async () => {
+    const d = mkDsw();
+    await runBackfill(d);
+    const sent = d.writeSamples.mock.calls[0][0];
+    // 回填要**当天全部时间点**（不是每卡只取最新 —— 那是实时采集的 samplesFromDswEntry）
+    expect(sent).toHaveLength(2);
+    expect(sent[0].name).toBe('pai_dsw_gpu_utilization');
+    expect(sent[0].labels).toEqual({ instanceId: 'dsw-a', instanceName: 'dev-a', gpu: '0' });
+    expect(sent[0].labels.pod).toBeUndefined();
+    expect(sent.map((x) => x.value)).toEqual([10, 20]);
+  });
+
+  it('★ recordPods 收到从点上聚合的 pod 历史（min/max）', async () => {
+    const d = mkDsw();
+    await runBackfill(d);
+    expect(d.recordPods).toHaveBeenCalledTimes(1);
+    expect(d.recordPods.mock.calls[0][0]).toEqual([
+      { instanceId: 'dsw-a', podName: 'p-old', firstMs: 1000, lastMs: 1000 },
+      { instanceId: 'dsw-a', podName: 'p-new', firstMs: 2000, lastMs: 2000 },
+    ]);
+  });
+
+  it('dry-run 不写样本也不记 pod', async () => {
+    const d = mkDsw({ dryRun: true });
+    const r = await runBackfill(d);
+    expect(r.points).toBe(2);
+    expect(d.writeSamples).not.toHaveBeenCalled();
+    expect(d.recordPods).not.toHaveBeenCalled();
+  });
+
+  it('state key 形如 dsw|day|instanceId；resume 能跳过', async () => {
+    const d = mkDsw();
+    await runBackfill(d);
+    const keys = Object.keys(d.state.done);
+    expect(keys).toEqual(['dsw|2026-12-14|dsw-a']);
+    d.resume = true;
+    d.queryDsw.mockClear();
+    const r2 = await runBackfill(d);
+    expect(r2.skipped).toBe(1);
+    expect(d.queryDsw).not.toHaveBeenCalled();
+  });
+
+  it('kind=all：同时跑 node 与 dsw 两类单元', async () => {
+    const d = mkDsw({
+      kind: 'all',
+      listNodes: async () => ['n1'],
+      queryNode: vi.fn(async () => ({ ok: true, points: [{ ts: 1000, value: 5, dims: { gpu: '0' } }] })),
+    });
+    const r = await runBackfill(d);
+    expect(r.units).toBe(2);
+    expect(r.done).toBe(2);
+    const names = d.writeSamples.mock.calls.flatMap((c) => c[0].map((x) => x.name));
+    expect(names).toContain('pai_node_gpu_utilization');
+    expect(names).toContain('pai_dsw_gpu_utilization');
+  });
+
+  it('DSW 查询失败 → 记 error，不写 done', async () => {
+    const d = mkDsw({ queryDsw: vi.fn(async () => ({ ok: false, error: 'boom', status: 500 })) });
+    const r = await runBackfill(d);
+    expect(r.errors).toHaveLength(1);
+    expect(Object.keys(d.state.done)).toHaveLength(0);
+  });
+});

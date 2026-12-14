@@ -24,7 +24,8 @@
  * - `queryMetric` 不分页（1 天窗口被截在 1440 点）—— 回填用 `queryMetricPaged`。
  */
 import { mapLimit } from '../concurrency.js';
-import { NODE_METRIC } from './metrics-collector.js';
+import { NODE_METRIC, DSW_METRIC } from './metrics-collector.js';
+import { podsFromDswPoints } from './pod-history.js';
 import { beijingDayKey, beijingDayStartMs } from './usage-daily.js';
 
 export const BACKFILL_KINDS = Object.freeze(['node', 'dsw', 'all']);
@@ -108,6 +109,32 @@ export function samplesFromNodePoints(node, points) {
   return out;
 }
 
+/**
+ * DSW 的原始点 → 样本（**每个时间点都写**，不是每卡只取最新）。
+ *
+ * 注意与 `metrics-collector.js` 的 `samplesFromDswEntry` 区分：
+ * 那个给实时采集用（只要最新点）；回填要的是当天**全部**时间点（288 时刻 × 卡数）。
+ */
+export function samplesFromDswDatapoints(instanceId, instanceName, datapoints) {
+  let arr = datapoints;
+  if (typeof arr === 'string') { try { arr = JSON.parse(arr); } catch { arr = []; } }
+  if (!Array.isArray(arr)) return [];
+  const out = [];
+  for (const p of arr) {
+    const gpu = p?.gpu;
+    const ts = Number(p?.timestamp ?? p?.ts);
+    const v = Number(p?.Value ?? p?.value);
+    if (!instanceId || gpu == null || !Number.isFinite(ts) || ts <= 0 || !Number.isFinite(v)) continue;
+    out.push({
+      name: DSW_METRIC,
+      labels: { instanceId: String(instanceId), instanceName: String(instanceName || ''), gpu: String(gpu) },
+      value: v,
+      timestamp: ts,
+    });
+  }
+  return out;
+}
+
 /** 哪些失败值得再试（callCms 只重试网络错误，不管 429/5xx） */
 export function isRetryable(res) {
   if (!res) return false;
@@ -140,32 +167,48 @@ const sleepReal = (ms) => new Promise((r) => setTimeout(r, ms));
  */
 export async function runBackfill({
   days = 14, kind = 'node', dryRun = false, resume = false, concurrency = 3, periodSec = 300,
-  listNodes, queryNode, writeSamples, state = {}, persistState = null,
+  listNodes, queryNode, listDsw, queryDsw, recordPods, writeSamples, state = {}, persistState = null,
   logger = console, sleep = sleepReal, now = () => Date.now(), retries = 2,
 } = {}) {
   const summary = { units: 0, done: 0, skipped: 0, points: 0, written: 0, errors: [], days: 0 };
-  if (kind === 'dsw') {
-    return { ...summary, ok: false, error: 'dsw 回填尚未实现（批 3 加）' };
+  const kinds = kind === 'all' ? ['node', 'dsw'] : [kind];
+  if (kinds.includes('dsw') && typeof queryDsw !== 'function') {
+    return { ...summary, ok: false, error: 'dsw 回填需要注入 listDsw / queryDsw' };
   }
   const windows = backfillDayWindows({ days, nowMs: now() });
   summary.days = windows.length;
-
-  const nodes = await listNodes();
-  const nodeList = (nodes || []).filter(Boolean);
-  if (nodeList.length === 0) return { ...summary, ok: false, error: '节点列表为空' };
-
   const done = state.done || (state.done = {});
   const units = [];
-  for (const w of windows) for (const node of nodeList) units.push({ w, node });
+
+  if (kinds.includes('node')) {
+    const nodes = await listNodes();
+    const nodeList = (nodes || []).filter(Boolean);
+    if (nodeList.length === 0 && kinds.length === 1) return { ...summary, ok: false, error: '节点列表为空' };
+    for (const w of windows) for (const node of nodeList) units.push({ type: 'node', w, node });
+  }
+  if (kinds.includes('dsw')) {
+    /**
+     * DSW 回填**必须去 pod 维度**：Pod 重建后 pod 名变了，旧数据挂在旧 pod 名下 ——
+     * 带当前 PodName 只能查到约 4 天；去掉 pod（{userId: TenantId, jobId, regionId}）可查到 45 天。
+     * 实时采集器的 dimensions 不动（它用当前 PodName 是对的）。
+     */
+    const dswList = (await listDsw()) || [];
+    for (const w of windows) for (const inst of dswList) units.push({ type: 'dsw', w, inst });
+  }
   summary.units = units.length;
 
-  await mapLimit(units, Math.max(1, Math.min(5, concurrency)), async ({ w, node }) => {
-    const key = `node|${w.day}|${node}`;
+  await mapLimit(units, Math.max(1, Math.min(5, concurrency)), async (u) => {
+    const { w } = u;
+    const key = u.type === 'node'
+      ? `node|${w.day}|${u.node}`
+      : `dsw|${w.day}|${u.inst.instanceId}`;
     if (resume && done[key]) { summary.skipped += 1; return; }
-    let r = null;
     try {
+      let r = null;
       for (let attempt = 0; attempt <= retries; attempt += 1) {
-        r = await queryNode({ node, startTime: w.startTime, endTime: w.endTime, period: periodSec });
+        r = u.type === 'node'
+          ? await queryNode({ node: u.node, startTime: w.startTime, endTime: w.endTime, period: periodSec })
+          : await queryDsw({ inst: u.inst, startTime: w.startTime, endTime: w.endTime, period: periodSec });
         if (r?.ok) break;
         if (attempt < retries && isRetryable(r)) { await sleep(400 * 2 ** attempt); continue; }
         break;
@@ -174,7 +217,17 @@ export async function runBackfill({
         summary.errors.push(`${key}: ${r?.error || r?.code || '未知错误'}`);
         return;
       }
-      const samples = samplesFromNodePoints(node, r.points);
+      let samples = [];
+      if (u.type === 'node') {
+        samples = samplesFromNodePoints(u.node, r.points);
+      } else {
+        samples = samplesFromDswDatapoints(u.inst.instanceId, u.inst.instanceName, r.datapoints);
+        // pod 历史（点上的 pod 字段 → min/max）—— 不进序列标签，单独一张表
+        if (!dryRun && typeof recordPods === 'function') {
+          try { await recordPods(podsFromDswPoints(u.inst.instanceId, r.datapoints)); }
+          catch (err) { summary.errors.push(`${key} pods: ${String(err?.message || err)}`); }
+        }
+      }
       summary.points += samples.length;
       if (!dryRun && samples.length) {
         const wr = await writeSamples(samples);
@@ -183,8 +236,8 @@ export async function runBackfill({
       done[key] = { samples: samples.length, at: new Date(now()).toISOString() };
       if (persistState && !dryRun) persistState(state);
       summary.done += 1;
-      logger.info?.(`[回填] ${w.day} ${String(node).slice(0, 24)} 点=${samples.length}`
-        + `${dryRun ? '（dry-run 未写）' : ''}`);
+      logger.info?.(`[回填] ${w.day} ${u.type === 'node' ? String(u.node).slice(0, 24) : String(u.inst.instanceId).slice(0, 20)}`
+        + ` 点=${samples.length}${dryRun ? '（dry-run 未写）' : ''}`);
     } catch (err) {
       summary.errors.push(`${key}: ${String(err?.message || err)}`);
     }

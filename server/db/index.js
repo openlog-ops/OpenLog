@@ -1063,6 +1063,28 @@ export function buildSchemaSql(type) {
   `);
 
 
+  /**
+   * 实例的 pod 历史（批 3）：`instance_id -> pod_name -> [first,last]`。
+   *
+   * 为什么单独一张表：TSDB 的序列标签是序列级、不是点级 ——
+   * 把 pod 写进 `pai_dsw_gpu_utilization` 的标签，30 天 8 个 pod 会把一个实例裂成 8 条序列。
+   * 但管理员会问「历史 pod 呢」——所以另存这张轻量表（每个 pod 一行）。
+   *
+   * 回填脚本从「点上的 pod 字段」聚合 min/max ts；实时采集器用 GetInstance.PodName upsert。
+   * 主键 (instance_id, pod_name)：同一 pod 只一行，min/max 只增不减。
+   */
+  statements.push(`
+    CREATE TABLE IF NOT EXISTS pai_instance_pods (
+      instance_id ${d.key} NOT NULL,
+      pod_name ${d.key} NOT NULL,
+      first_seen_ms ${d.epoch} NOT NULL,
+      last_seen_ms ${d.epoch} NOT NULL,
+      updated_at ${d.epoch} DEFAULT (${d.now}),
+      PRIMARY KEY (instance_id, pod_name)
+    )
+  `);
+
+
   return statements;
 }
 
