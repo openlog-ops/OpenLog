@@ -17,7 +17,9 @@
  *   node scripts/doc-lint.mjs <file.md>
  *   node scripts/doc-lint.mjs <file.md> --keywords "ListJobs,EnvPreparing"   # 只统计指定词
  *
- * 退出码：有硬错误（重复标题 / 过期标记）时返回 1，否则 0。
+ * 退出码：0 = 检查过且干净；1 = 检查过、有硬错误；2 = **未覆盖**（空文件/无标题）或参数/读取错误。
+ *
+ * 「2」不等于通过 —— 它表示这次检查没有真正生效。
  */
 import { readFileSync } from 'node:fs';
 
@@ -292,11 +294,45 @@ console.log('=== ⑤.5 ignore 区 ===');
 
 // ── ⑥ 结构指纹 ──────────────────────────────────────────
 console.log('=== ⑥ 结构指纹 ===');
-{
-  const h2 = lines.filter((l) => /^##\s/.test(l)).length;
-  const h3 = lines.filter((l) => /^###\s/.test(l)).length;
-  console.log(`  二级标题 ${h2} / 三级标题 ${h3}`);
-  console.log(`  行数 ${totalLines}（口径 = 换行符个数，与 wc -l 一致）`);
+/** 标题数在退出判定里要用，所以提到块外 */
+const h2 = lines.filter((l) => /^##\s/.test(l)).length;
+const h3 = lines.filter((l) => /^###\s/.test(l)).length;
+console.log(`  二级标题 ${h2} / 三级标题 ${h3}`);
+console.log(`  行数 ${totalLines}（口径 = 换行符个数，与 wc -l 一致）`);
+
+/**
+ * 退出判定：**三档，不是两档**。
+ *
+ * 这里原来只分「有硬错误 → 1 / 否则 → 0」。问题在于「否则」包含了两种情况：
+ *   ① 检查了内容，没发现硬错误   → 这才是通过
+ *   ② 根本没检查到东西（空文件 / 无标题）→ 这是**未覆盖**，不是通过
+ * 第 ② 种最危险：它报「硬错误 0 处」并且退出 0，于是路径打错、glob 匹配到空集合、
+ * 拿一个刚创建的空白文档当靶子 —— 全都会被当成「干净」。
+ * 「报干净」不会被人注意到，所以这类静默失效必须显式拦住。
+ *
+ * 三档与 `prepush-scan.sh` 对齐：
+ *   0 = 检查过，干净
+ *   1 = 检查过，发现硬错误
+ *   2 = **未覆盖**（没内容 / 没结构）或无法检查 —— 不等于通过
+ */
+const NOT_COVERED = [];
+
+if (totalLines === 0) {
+  NOT_COVERED.push('文件是空的（0 行）—— 未检查任何内容');
+}
+if (totalLines > 0 && h2 + h3 === 0) {
+  NOT_COVERED.push('有内容但没有任何二/三级标题 —— 分节规则一条都用不上，未检查任何结构');
+}
+
+if (NOT_COVERED.length > 0) {
+  // 注意措辞：不要写成「硬错误 0 处（无标题）」那种会被读成通过的句子
+  console.log('');
+  console.log('=== 未覆盖：本次检查没有生效 ===');
+  for (const r of NOT_COVERED) console.log(`  ✗ ${r}`);
+  console.log('');
+  console.log('  ⚠ 这不等于通过。退出码 2 = 未覆盖，调用方不要写成「非 1 即成功」。');
+  console.log('     若路径写错或 glob 匹配为空，请先确认目标文件，再重跑。');
+  process.exit(2);
 }
 
 console.log(`\n硬错误 ${hardErrors} 处`);
