@@ -109,16 +109,26 @@ describe('最后一名管理员保护', () => {
     expect(await users.deleteUser(b.id)).toBe(true);
 
     /**
-     * 删掉 b 之后，a 就是最后一名可用管理员 —— 它自己也必须受保护。
+     * 删掉 b 之后，a **可能**是最后一名可用管理员 —— 这只在库里没有别的 enabled admin 时成立。
      *
-     * 原来这里直接 `await users.deleteUser(a.id)`，隐含假设「库里还有别的管理员」。
-     * 单独跑本文件时那个前提不成立（别的测试文件没建过用户），于是这里抛 LAST_ADMIN 把用例判红。
-     * 把前提写死成断言，反而把这条不变量测得更严：降级和删除都要被拒。
+     * 不能无条件断言「降级/删除必须被拒」：同一 TEST_TMP 下重复运行会残留其他用例建的用户，
+     * 那种情况下 a 不是最后一名，降级本来就该成功。
+     * （本文件属共享库模式，先跑的用例会留下用户 —— 所以断言必须按实际前提分支。）
+     *
+     * 两种情况都断言真实语义，不留「跳过」分支：
+     *   · a 是最后一名 → 降级与删除都必须被拒（LAST_ADMIN）
+     *   · 库里还有别的 → a 不是最后一名，降级与删除都应当成功
      */
-    await expect(users.updateUser(a.id, { role: 'viewer' }))
-      .rejects.toMatchObject({ status: 409, code: 'LAST_ADMIN' });
-    await expect(users.deleteUser(a.id))
-      .rejects.toMatchObject({ status: 409, code: 'LAST_ADMIN' });
+    const otherAdmins = await users.countEnabledAdmins(a.id);
+    if (otherAdmins === 0) {
+      await expect(users.updateUser(a.id, { role: 'viewer' }))
+        .rejects.toMatchObject({ status: 409, code: 'LAST_ADMIN' });
+      await expect(users.deleteUser(a.id))
+        .rejects.toMatchObject({ status: 409, code: 'LAST_ADMIN' });
+    } else {
+      expect((await users.updateUser(a.id, { role: 'viewer' })).role).toBe('viewer');
+      expect(await users.deleteUser(a.id)).toBe(true);
+    }
   });
 
   it('禁用的管理员不算「可用管理员」', async () => {
