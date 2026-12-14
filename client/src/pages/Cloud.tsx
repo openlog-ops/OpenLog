@@ -17,6 +17,7 @@
  *   · 手动导入控制台文本   → POST /api/cloud/aliyun/import
  *   · 配置了云账号        → 走 PAI OpenAPI 自动采集（等权限）
  */
+import IdleSummaryLine from '../components/IdleSummaryLine';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Cloud, FileText, Plug, RefreshCw, Send, Settings2, TrendingDown } from 'lucide-react';
 import { apiFetch } from '../api/client';
@@ -78,6 +79,8 @@ interface AttributionWorkload {
   workloadId: string; workloadName: string; userName: string; workloadType: string;
   idleCards: number; sampledCards: number; avgUtilization: number | null; nodes?: string[];
 }
+
+
 interface AttributionUser {
   userName: string; workloads: number; idleCards: number; sampledCards: number;
 }
@@ -1324,6 +1327,7 @@ export default function CloudPage() {
                     </div>
                   )}
                 </div>
+                  <IdleSummaryLine rows={(attr.byWorkload ?? []).filter((w) => w.idleCards > 0)} />
                 {batchMsg && (
                   <p className={`text-[10px] mb-1.5 ${batchMsg.ok ? 'text-emerald-300' : 'text-amber-300'}`}>{batchMsg.text}</p>
                 )}
@@ -1348,8 +1352,8 @@ export default function CloudPage() {
                         </th>
                         <th className="text-left py-1.5 pr-3 font-normal">工作负载</th>
                         <th className="text-left py-1.5 pr-3 font-normal">类型</th>
-                        <th className="text-right py-1.5 pr-3 font-normal">空转</th>
-                        <th className="text-right py-1.5 pr-3 font-normal">均值</th>
+                        <th className="text-right py-1.5 pr-3 font-normal" title="采样卡 = 本次采样到数据的卡数；空转卡 = 其中利用率低于阈值的卡数">空转卡/采样卡</th>
+                        <th className="text-right py-1.5 pr-3 font-normal">平均利用率</th>
                         <th className="text-left py-1.5 pr-3 font-normal">用户</th>
                         <th className="text-right py-1.5 font-normal">操作</th>
                       </tr>
@@ -1377,7 +1381,15 @@ export default function CloudPage() {
                               {w.workloadType?.toUpperCase()}
                             </span>
                           </td>
-                          <td className="py-1.5 pr-3 text-right font-mono text-red-300">{w.idleCards}/{w.sampledCards}</td>
+                              <td className="py-1.5 pr-3 text-right font-mono text-red-300">
+                                {w.idleCards}/{w.sampledCards}
+                                {w.idleCards > 0 && w.idleCards === w.sampledCards && (
+                                  <span
+                                    className="ml-1 px-1 py-0.5 rounded text-[9px] bg-red-500/20 text-red-300 align-middle"
+                                    title="该工作负载采样到的卡全部空转"
+                                  >全空</span>
+                                )}
+                              </td>
                           <td className="py-1.5 pr-3 text-right font-mono text-dark-500">{w.avgUtilization ?? '—'}%</td>
                           <td className="py-1.5 pr-3 text-dark-400 truncate max-w-[160px]" title={w.userName}>{w.userName || '—'}</td>
                           <td className="py-1.5 text-right whitespace-nowrap">
