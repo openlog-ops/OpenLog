@@ -45,3 +45,64 @@ export function summarizeIdle(rows: IdleRow[]): IdleSummary {
     dswIdle, dlcIdle, fullIdleRows,
   };
 }
+
+
+/**
+ * 归因页的「总览」数字：把四个容易互相打架的分母一次算清。
+ *
+ * 这页曾同时出现四个「空转」数：24（summary）/ 16（各工作负载之和）/
+ * 23（某一刻截图）/ 15 —— **四个都对，只是分母不同，而页面没说明**。
+ * 更糟的是「合计 15 张采样卡中 15 张空转（100%）」：那是因为合计只对
+ * `idleCards > 0` 的**显示行**求和，分母天然全是空转卡。
+ *
+ * 所以这里强制区分三个口径，并给出「等式是否成立」：
+ *   · summary：全配额口径（`totalCards` / `idleCards` / `unattributedCards`）
+ *   · rows：已归因口径（`byWorkload` **全量**求和的 `sampledCards` / `idleCards`）
+ *   · 等式：`空转 = DSW 可停 + DLC 不可自动停 + 未归因`
+ */
+export interface IdleOverview {
+  /** 全配额卡数（summary.totalCards） */
+  totalCards: number | null;
+  /** 全配额空转卡数（summary.idleCards） */
+  summaryIdleCards: number | null;
+  /** 已归因到工作负载的空转卡（rows 全量求和） */
+  attributedIdleCards: number;
+  /** rows 全量采样的卡数 —— 合计行**必须**用这个当分母 */
+  sampledCards: number;
+  dswIdle: number;
+  dlcIdle: number;
+  /** 未归因：优先用 summary 给的，否则用「全配额空转 − 已归因」推 */
+  unattributedCards: number | null;
+  /** 采样口径的浪费率（已归因）；分母为 0 → null */
+  sampledRatio: number | null;
+  /** 等式两侧之差；0 表示自洽，非 0 说明数据本身矛盾（应在界面上显式提示） */
+  equationGap: number | null;
+  fullIdleRows: number;
+}
+
+export function buildIdleOverview(
+  summary: { totalCards?: number; idleCards?: number; unattributedCards?: number } | null | undefined,
+  rows: IdleRow[],
+): IdleOverview {
+  const base = summarizeIdle(rows);
+  const totalCards = summary && Number.isFinite(Number(summary.totalCards)) ? Number(summary.totalCards) : null;
+  const summaryIdleCards = summary && Number.isFinite(Number(summary.idleCards)) ? Number(summary.idleCards) : null;
+  const unattributedCards = summary && Number.isFinite(Number(summary.unattributedCards))
+    ? Number(summary.unattributedCards)
+    : (summaryIdleCards != null ? Math.max(0, summaryIdleCards - base.idleCards) : null);
+  const equationGap = summaryIdleCards == null
+    ? null
+    : summaryIdleCards - (base.dswIdle + base.dlcIdle + (unattributedCards ?? 0));
+  return {
+    totalCards,
+    summaryIdleCards,
+    attributedIdleCards: base.idleCards,
+    sampledCards: base.sampledCards,
+    dswIdle: base.dswIdle,
+    dlcIdle: base.dlcIdle,
+    unattributedCards,
+    sampledRatio: base.ratio,
+    equationGap,
+    fullIdleRows: base.fullIdleRows,
+  };
+}

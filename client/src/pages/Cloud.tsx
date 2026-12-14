@@ -1292,7 +1292,7 @@ export default function CloudPage() {
                       <div className="flex-1 h-1.5 rounded-full bg-dark-700 overflow-hidden">
                         <div className="h-full bg-red-500" style={{ width: `${Math.min(100, (u.idleCards / Math.max(1, attr.summary?.idleCards ?? 1)) * 100)}%` }} />
                       </div>
-                      <span className="w-20 text-right font-mono text-red-300">{u.idleCards} / {u.sampledCards} 卡</span>
+                        <span className="w-32 text-right font-mono text-red-300">{u.idleCards} 空转 / {u.sampledCards} 采样（{u.sampledCards > 0 ? `${Math.round((u.idleCards / u.sampledCards) * 100)}%` : "—"}）</span>
                     </div>
                   ))}
                 </div>
@@ -1327,7 +1327,7 @@ export default function CloudPage() {
                     </div>
                   )}
                 </div>
-                  <IdleSummaryLine rows={(attr.byWorkload ?? []).filter((w) => w.idleCards > 0)} />
+                  <IdleSummaryLine rows={attr.byWorkload ?? []} summary={attr.summary} />
                 {batchMsg && (
                   <p className={`text-[10px] mb-1.5 ${batchMsg.ok ? 'text-emerald-300' : 'text-amber-300'}`}>{batchMsg.text}</p>
                 )}
@@ -1353,13 +1353,16 @@ export default function CloudPage() {
                         <th className="text-left py-1.5 pr-3 font-normal">工作负载</th>
                         <th className="text-left py-1.5 pr-3 font-normal">类型</th>
                         <th className="text-right py-1.5 pr-3 font-normal" title="采样卡 = 本次采样到数据的卡数；空转卡 = 其中利用率低于阈值的卡数">空转卡/采样卡</th>
+                        <th className="text-right py-1.5 pr-3 font-normal" title="该工作负载的采样卡中，空转卡所占比例">浪费率</th>
                         <th className="text-right py-1.5 pr-3 font-normal">平均利用率</th>
                         <th className="text-left py-1.5 pr-3 font-normal">用户</th>
                         <th className="text-right py-1.5 font-normal">操作</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {attr.byWorkload.filter((w) => w.idleCards > 0).map((w) => (
+                      {[...attr.byWorkload].filter((w) => w.idleCards > 0)
+                        .sort((a, b) => b.idleCards - a.idleCards || a.workloadId.localeCompare(b.workloadId))
+                        .map((w) => (
                         <tr key={w.workloadId} className="border-b border-dark-800/60 last:border-0">
                           <td className="py-1.5 pr-1">
                             <input
@@ -1390,6 +1393,9 @@ export default function CloudPage() {
                                   >全空</span>
                                 )}
                               </td>
+                            <td className="py-1.5 pr-3 text-right font-mono text-amber-300">
+                              {w.sampledCards > 0 ? `${Math.round((w.idleCards / w.sampledCards) * 100)}%` : '—'}
+                            </td>
                           <td className="py-1.5 pr-3 text-right font-mono text-dark-500">{w.avgUtilization ?? '—'}%</td>
                           <td className="py-1.5 pr-3 text-dark-400 truncate max-w-[160px]" title={w.userName}>{w.userName || '—'}</td>
                           <td className="py-1.5 text-right whitespace-nowrap">
