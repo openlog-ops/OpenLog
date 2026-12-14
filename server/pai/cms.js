@@ -71,6 +71,30 @@ const toIso = (ms) => new Date(Number(ms)).toISOString();
  * @param {number} [opts.timeoutMs]
  * @param {number} [opts.retries] 网络错误重试次数（不含首次）
  */
+/**
+ * 云监控 API 的时间参数格式。
+ *
+ * ## 为什么必须是**带时区**的 ISO
+ *
+ * 原来两处（`attribution-live.js` 的 fmtTime、本文件 `collectQuotaSnapshot` 的 fmt）
+ * 都写成 `d.toISOString().replace('T',' ').replace(/\.\d{3}Z$/,'')` ——
+ * 产出 `2026-12-14 10:30:00`，**一个没有时区的字符串**。
+ * 云监控把这种串当**北京时间**解析，于是「最近一小时」实际查的是 8 小时前那一小时。
+ *
+ * 2026-12-14 实测（cn-wulanchabu / CARD_GPU_DUTY_CYCLE / period 300）：
+ * ```
+ * 无时区 "2026-12-14 09:32:24"  → 最新点 02:30Z（距今 482 分钟 = 8 小时）
+ * ISO 带 Z "…T09:32:24.000Z"    → 最新点 10:30Z（距今 2 分钟）   ← 正确
+ * 带 +08:00 偏移                 → parse param time error（接口不接受）
+ * ```
+ * 所以正确写法就是 `toISOString()` 原样。
+ */
+export function formatCmsTime(v) {
+  if (v instanceof Date) return v.toISOString();
+  if (typeof v === 'number') return new Date(v).toISOString();
+  return String(v);
+}
+
 export async function callCms({
   action, params = {}, credentials, regionId, timeoutMs = 10000, retries = NETWORK_RETRIES,
 }) {
@@ -426,9 +450,8 @@ async function fetchPoints({
 export async function collectQuotaSnapshot({
   quotaId, regionId, credentials, startTime, endTime, period = 300, concurrency = 4, prefer = 'last',
 }) {
-  const fmt = (v) => (v instanceof Date
-    ? v.toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, '')
-    : String(v));
+  // 带时区的 ISO（见 formatCmsTime 的实测记录）—— 无时区会被当成北京时间，数据会旧 8 小时
+  const fmt = formatCmsTime;
   const st = fmt(startTime);
   const en = fmt(endTime);
   const dims = { quotaId };

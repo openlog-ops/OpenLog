@@ -16,6 +16,8 @@ vi.mock('../quota.js', () => ({
 }));
 vi.mock('../cms.js', () => ({
   queryMetric: vi.fn(),
+  // attribution-live 现在从 cms.js 取这个格式化函数（必须带时区，见它的注释）
+  formatCmsTime: (v) => (v instanceof Date ? v.toISOString() : String(v)),
   latestByDim: (points, key) => {
     const m = new Map();
     for (const p of points) {
@@ -158,5 +160,23 @@ describe('getAttribution', () => {
     expect(r.ok).toBe(true);
     expect(r.errors.join(' ')).toContain('ListNodePods');
     expect(r.nodesSample ?? r.nodeCount).toBeGreaterThan(0);
+
   });
+    it('★传给云监控的 startTime/endTime 必须带时区，且端点是「现在」（不是 8 小时前）', async () => {
+      wireHappyPath();
+      cms.queryMetric.mockClear();
+      const before = Date.now();
+      await live.getAttribution({ quotaId: 'q-tz', regionId: 'cn-wulanchabu', force: true });
+      const calls = cms.queryMetric.mock.calls;
+      expect(calls.length).toBeGreaterThan(0);
+      for (const [args] of calls) {
+        // 带时区：旧实现产出的是 'YYYY-MM-DD HH:mm:ss'（无 T 无 Z）
+        expect(args.startTime, 'startTime 必须带 Z').toMatch(/Z$/);
+        expect(args.endTime, 'endTime 必须带 Z').toMatch(/Z$/);
+        // 端点接近现在：若把 UTC 当北京时间，endTime 会早 8 小时
+        const endMs = Date.parse(args.endTime);
+        expect(Math.abs(before - endMs), 'endTime 应接近当前时间，而不是早 8 小时').toBeLessThan(120_000);
+      }
+    });
+
 });

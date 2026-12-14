@@ -104,6 +104,10 @@ interface Attribution {
   summary?: { totalCards: number; idleCards: number; attributedCards: number; unattributedCards: number; workloadsWithIdle: number };
   byWorkload?: AttributionWorkload[];
   byUser?: AttributionUser[];
+  /** 新鲜度自检（服务端算的）：最新采样点比窗口末尾旧超过一个 period 时为 true */
+  stale?: boolean;
+  dataAgeMinutes?: number | null;
+  latestSampleAt?: string | null;
   nodeCount?: number; workloadCount?: number; podCount?: number;
   cached?: boolean;
   error?: string;
@@ -1258,6 +1262,12 @@ export default function CloudPage() {
 
         {attr?.ok && (
           <div className="space-y-4">
+            {attr.stale && (
+              <p className="text-[11px] text-amber-300/90 mb-1.5" data-testid="attribution-stale">
+                ⚠ 数据陈旧：最新采样点距今 <span className="font-mono">{attr.dataAgeMinutes ?? "—"}</span> 分钟
+                {attr.latestSampleAt && (<> （<span className="font-mono">{attr.latestSampleAt}</span>）</>)}                —— 可能时区或采集异常，请确认后再据此决策
+              </p>
+            )}
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
               <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2.5">
                 <p className="text-[11px] text-red-300/80">空转卡</p>

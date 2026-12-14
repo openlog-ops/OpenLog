@@ -11,7 +11,7 @@
  * 所以必须缓存，且与 live 一样取 60 秒（云监控最细粒度就是 60 秒）。
  */
 
-import { queryMetric, latestByDim } from './cms.js';
+import { queryMetric, latestByDim, formatCmsTime } from './cms.js';
 import { listNodes, listNodePods, listQuotaWorkloads, getQuota } from './quota.js';
 import { attributeCards } from './attribution.js';
 import { credentialsFromEnv, describeCredentials } from './live.js';
@@ -20,7 +20,37 @@ const CACHE_TTL_MS = 60_000;
 const cache = new Map();
 
 /** 云监控要求的时间格式：`YYYY-MM-DD HH:mm:ss`（UTC） */
-const fmtTime = (d) => d.toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, '');
+// 带时区 ISO（无时区会被云监控当成北京时间 → 数据旧 8 小时，实测见 cms.js 的 formatCmsTime）
+const fmtTime = formatCmsTime;
+
+/**
+ * 数据新鲜度自检。
+ *
+ * ## 为什么需要它
+ *
+ * 2026-12-14 线上出现过「窗口在走、采样点不动」：请求 endTime 是 10:30Z，
+ * 返回采样点却是 02:30Z（差 8 小时）——根因是时间串没带时区、云监控按北京时间解析。
+ *
+ * **修好格式不等于以后不会再错**：只要有人把格式改回去、或换了个接口，症状又会是
+ * 「页面显示旧数」。而旧数本身是**自洽的**（所有指标都来自同一份快照），从数字上看不出异常 ——
+ * 这正是它危险的地方（等式自洽 ≠ 数据新鲜）。
+ *
+ * 所以显式算「最新采样点离窗口末尾多远」：超过一个 period 就标 stale，
+ * 让页面能说「数据是 8 小时前的」，而不是默默展示。
+ */
+export function computeFreshness({ latestSampleTs, endTimeMs, periodMs = 300_000 }) {
+  if (!Number.isFinite(latestSampleTs) || latestSampleTs <= 0 || !Number.isFinite(endTimeMs)) {
+    return { stale: false, dataAgeMinutes: null, latestSampleAt: null };
+  }
+  // 采样点比窗口末尾还晚（时钟偏差）时按 0 算，不产生负的 age
+  const ageMs = Math.max(0, endTimeMs - latestSampleTs);
+  return {
+    stale: ageMs > periodMs,
+    dataAgeMinutes: Math.round(ageMs / 60_000),
+    latestSampleAt: new Date(latestSampleTs).toISOString(),
+  };
+}
+
 
 /**
  * 跑一次完整归因。
@@ -103,6 +133,8 @@ export async function getAttribution({
   const endTime = new Date(now);
   const startTime = new Date(now - windowMinutes * 60_000);
   const cards = [];
+  /** 所有节点采样点里最新的那个 ts（ms）—— 用来判断「数据是不是旧了」 */
+  let latestSampleTs = 0;
   for (const nodeId of nodes) {
     const r = await queryMetric({
       credentials: cred, regionId,
@@ -117,6 +149,7 @@ export async function getAttribution({
     }
     for (const [gpu, p] of latestByDim(r.points, 'gpu').entries()) {
       cards.push({ nodeId, gpu, utilization: p.value });
+    if (Number(p.ts) > latestSampleTs) latestSampleTs = Number(p.ts);
     }
   }
 
@@ -135,6 +168,7 @@ export async function getAttribution({
     credential: describeCredentials(cred),
     quotaId, regionId,
     window: { startTime: fmtTime(startTime), endTime: fmtTime(endTime), minutes: windowMinutes },
+    ...computeFreshness({ latestSampleTs, endTimeMs: endTime.getTime(), periodMs: 300_000 }),
     nodeCount: nodes.length,
     workloadCount: workloads.length,
     podCount: pods.length,
