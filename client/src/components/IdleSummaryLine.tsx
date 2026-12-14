@@ -40,7 +40,7 @@ export default function IdleSummaryLine({ rows, summary }: Props) {
           {' ＝ '}DSW 可立即停 <span className="font-mono" data-testid="idle-dsw">{o.dswIdle}</span>
           {' ＋ '}DLC 不可自动停 <span className="font-mono" data-testid="idle-dlc">{o.dlcIdle}</span>
           {' ＋ '}未归因{' '}
-          <span className="font-mono" data-testid="idle-unattributed">{o.unattributedCards ?? '—'}</span>
+          <span className="font-mono" data-testid="idle-unattributed">{o.unattributedIdleCards ?? '—'}</span>
           {o.equationGap != null && o.equationGap !== 0 && (
             <span className="ml-1 text-red-300" title="数据本身不自洽：三块之和与全配额空转数不等">
               （等式差 {o.equationGap}，数据不自洽）
@@ -57,6 +57,20 @@ export default function IdleSummaryLine({ rows, summary }: Props) {
         )}
         {o.fullIdleRows > 0 && <> {' · '}其中 <span className="font-mono">{o.fullIdleRows}</span> 行全空转</>}
       </p>
+      {o.noWorkloadCards != null && o.noWorkloadCards > 0 && (
+        /**
+         * 与上面的「未归因空转」是**两个不同的数**：
+         *   未归因空转   = 全配额空转 − 已归因空转（24 − 16 = 8）
+         *   未归因卡（本行）= 全配额卡 − 已归因卡（76 − 60 = 16）
+         * 混在一起会让读者以为等式不成立。
+         */
+        <p className="text-dark-500" data-testid="idle-no-workload">
+          另有 <span className="font-mono">{o.noWorkloadCards}</span> 张卡未归因到任何工作负载
+          {o.totalCards != null && (<> （全配额 <span className="font-mono">{o.totalCards}</span>
+            {' − '}已归因 <span className="font-mono">{o.totalCards - o.noWorkloadCards}</span>）</>)}
+          ；这部分不在上面的等式里
+        </p>
+      )}
     </div>
   );
 }

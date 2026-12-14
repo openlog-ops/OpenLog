@@ -65,17 +65,30 @@ export interface IdleOverview {
   totalCards: number | null;
   /** 全配额空转卡数（summary.idleCards） */
   summaryIdleCards: number | null;
-  /** 已归因到工作负载的空转卡（rows 全量求和） */
+  /** 已归因到工作负载的空转卡（byWorkload 全量求和） */
   attributedIdleCards: number;
-  /** rows 全量采样的卡数 —— 合计行**必须**用这个当分母 */
+  /** byWorkload 全量采样的卡数 —— 合计行**必须**用这个当分母 */
   sampledCards: number;
   dswIdle: number;
   dlcIdle: number;
-  /** 未归因：优先用 summary 给的，否则用「全配额空转 − 已归因」推 */
-  unattributedCards: number | null;
+  /**
+   * **未归因的空转卡** = 全配额空转 − 已归因空转（减法得来）。
+   *
+   * 注意不要与 `summary.unattributedCards` 混用 —— 那是**另一个数**：
+   * 服务端 `attribution.js` 里 `unattributedCards = totalCards − attributedCards`
+   * （"没有任何工作负载可归属的卡"，76 − 60 = 16），与"空转但未归因"（24 − 16 = 8）不同。
+   * 混用会让等式凭空差 −8，界面报出假的「数据不自洽」。
+   */
+  unattributedIdleCards: number | null;
+  /** 未归因到任何工作负载的卡数（summary.unattributedCards），单独一行展示，不参与等式 */
+  noWorkloadCards: number | null;
   /** 采样口径的浪费率（已归因）；分母为 0 → null */
   sampledRatio: number | null;
-  /** 等式两侧之差；0 表示自洽，非 0 说明数据本身矛盾（应在界面上显式提示） */
+  /**
+   * 等式两侧之差：`summaryIdle − (dswIdle + dlcIdle + unattributedIdle)`。
+   * 由于未归因空转是减法得来的，正常情况下**恒为 0**；
+   * 只有 `byWorkload` 的空转之和超过 `summary.idleCards`（真的冲突）时才会非 0。
+   */
   equationGap: number | null;
   fullIdleRows: number;
 }
@@ -87,12 +100,18 @@ export function buildIdleOverview(
   const base = summarizeIdle(rows);
   const totalCards = summary && Number.isFinite(Number(summary.totalCards)) ? Number(summary.totalCards) : null;
   const summaryIdleCards = summary && Number.isFinite(Number(summary.idleCards)) ? Number(summary.idleCards) : null;
-  const unattributedCards = summary && Number.isFinite(Number(summary.unattributedCards))
-    ? Number(summary.unattributedCards)
-    : (summaryIdleCards != null ? Math.max(0, summaryIdleCards - base.idleCards) : null);
+  const noWorkloadCards = summary && Number.isFinite(Number(summary.unattributedCards))
+    ? Number(summary.unattributedCards) : null;
+
+  // 未归因的**空转**卡：减法得来，不依赖 summary.unattributedCards（语义不同）
+  const unattributedIdleCards = summaryIdleCards == null
+    ? null
+    : Math.max(0, summaryIdleCards - (base.dswIdle + base.dlcIdle));
+
   const equationGap = summaryIdleCards == null
     ? null
-    : summaryIdleCards - (base.dswIdle + base.dlcIdle + (unattributedCards ?? 0));
+    : summaryIdleCards - (base.dswIdle + base.dlcIdle + (unattributedIdleCards ?? 0));
+
   return {
     totalCards,
     summaryIdleCards,
@@ -100,7 +119,8 @@ export function buildIdleOverview(
     sampledCards: base.sampledCards,
     dswIdle: base.dswIdle,
     dlcIdle: base.dlcIdle,
-    unattributedCards,
+    unattributedIdleCards,
+    noWorkloadCards,
     sampledRatio: base.ratio,
     equationGap,
     fullIdleRows: base.fullIdleRows,

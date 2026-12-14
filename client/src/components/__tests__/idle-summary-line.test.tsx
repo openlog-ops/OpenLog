@@ -47,7 +47,15 @@ const LIVE_ROWS = [
   { workloadType: 'dsw', sampledCards: 8, idleCards: 0 },
   { workloadType: 'dsw', sampledCards: 9, idleCards: 0 },
 ];
-const LIVE_SUMMARY = { totalCards: 76, idleCards: 24, unattributedCards: 8 };
+/**
+ * 线上 3011 的真实 summary 形状（2026-12-14 拉取）：
+ *   totalCards 76 / idleCards 24 / attributedCards 60 / unattributedCards 16
+ *
+ * 注意 `unattributedCards: 16` 是「**没有归因到任何工作负载的卡数**」= 76 − 60，
+ * **不是**「未归因的空转卡」。后者 = 24 − 16 = 8，由减法得来。
+ * 上一版把 16 当成 8 用 → 等式差 −8 → 页面报出假的「数据不自洽」。
+ */
+const LIVE_SUMMARY = { totalCards: 76, idleCards: 24, attributedCards: 60, unattributedCards: 16 };
 
 describe('★分母必须是「全量采样」，不是「显示行」', () => {
   it('★采样合计 = 60（全量），不是 23（只看空转行）', () => {
@@ -99,22 +107,39 @@ describe('★等式：空转 = DSW 可停 + DLC 不可自动停 + 未归因', ()
     expect(el.querySelector('[data-testid="idle-dlc"]')!.textContent).toBe('9');
     expect(el.querySelector('[data-testid="idle-unattributed"]')!.textContent).toBe('8');
     expect(buildIdleOverview(LIVE_SUMMARY, LIVE_ROWS).equationGap).toBe(0);
+    // ★不能出现假警报：数据其实是自洽的
+    expect(el.textContent || '').not.toContain('数据不自洽');
+    expect(el.textContent || '').not.toContain('等式差');
   });
 
-  it('★数据不自洽时显式提示（不静默显示一个错的等式）', () => {
+  it('★真的冲突时才提示「数据不自洽」（byWorkload 空转之和 > summary.idleCards）', () => {
+    // rows 的空转合计是 16，而 summary 说只有 10 —— 这是真冲突，不是字段语义问题
     const el = render({
       rows: LIVE_ROWS,
-      summary: { totalCards: 76, idleCards: 30, unattributedCards: 8 },   // 30 ≠ 7+9+8
+      summary: { totalCards: 76, idleCards: 10, unattributedCards: 66 },
     });
     const text = el.querySelector('[data-testid="idle-overview"]')!.textContent || '';
     expect(text).toContain('等式差');
     expect(text).toContain('数据不自洽');
   });
 
-  it('summary 缺 unattributedCards 时按「全配额空转 − 已归因」推算', () => {
-    const o = buildIdleOverview({ totalCards: 76, idleCards: 24 }, LIVE_ROWS);
-    expect(o.unattributedCards).toBe(8);   // 24 − 16
-    expect(o.equationGap).toBe(0);
+  it('★summary.unattributedCards（16）单独一行，且明确「不在上面的等式里」', () => {
+    const el = render({ rows: LIVE_ROWS, summary: LIVE_SUMMARY });
+    const line = el.querySelector('[data-testid="idle-no-workload"]')!;
+    expect(line.textContent).toContain('16');
+    expect(line.textContent).toContain('未归因到任何工作负载');
+    expect(line.textContent).toContain('不在上面的等式里');
+    // 两者不能混：等式里是 8，这一行是 16
+    expect(el.querySelector('[data-testid="idle-unattributed"]')!.textContent).toBe('8');
+  });
+
+  it('未归因空转**总是**由减法得来，不依赖 summary.unattributedCards', () => {
+    const withField = buildIdleOverview(LIVE_SUMMARY, LIVE_ROWS);
+    const withoutField = buildIdleOverview({ totalCards: 76, idleCards: 24 }, LIVE_ROWS);
+    expect(withField.unattributedIdleCards).toBe(8);
+    expect(withoutField.unattributedIdleCards).toBe(8);   // 两者一致
+    expect(withoutField.noWorkloadCards).toBeNull();      // 但「未归因卡」未知
+    expect(withoutField.equationGap).toBe(0);
   });
 });
 
