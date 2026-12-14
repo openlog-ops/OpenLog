@@ -718,6 +718,12 @@ export async function getPodEvents({ credentials, regionId, jobId, podId, worksp
  * 注意：日志内容可能含训练代码打印的路径、token 等敏感信息，
  * 调用方（路由层）要限制可见范围，不要把它塞进公开响应缓存。
  *
+ * ⚠ **实测（2026-12-15）**：`pageNumber` **被忽略** —— pageNumber=1/2/3/10（pageSize=500）
+ * 返回的是同一批 100 条对象（`Logs` 为数组，元素含 Content/Id/Time/PodId…），
+ * 响应没有 `NextToken` → **无法翻到更早的日志**。
+ * 要拿整段请用 `getPodLogs`（一次给最近 2000 行）；**不要照着 pageNumber 参数名写循环**
+ * （循环 N 次只会拿到 N 遍同一批）。
+ *
  * @param {object} opts
  * @param {object} opts.credentials
  * @param {string} opts.regionId
@@ -753,6 +759,11 @@ export async function getJobPagedLogs({
  * 单个 Pod 的日志。
  *
  * PodId 必须来自 `getJob()` 的 `Pods[].PodId` —— 编一个会吃 400 InvalidParameter。
+ *
+ * ⚠ **实测（2026-12-15）**：`offset` 与 `line` **都被忽略** ——
+ * line=10/200/500/2000 一律返回最近 2000 行；offset=0/100/500/1000 内容完全相同。
+ * 没有 `NextToken` → **只能拿最近窗口，拿不到更早**。
+ * 解析日志用这个接口（它拿得到整段）；**不要写 offset/line 循环**。
  *
  * @param {object} opts
  * @param {object} opts.credentials
