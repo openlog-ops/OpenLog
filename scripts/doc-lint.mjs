@@ -185,13 +185,39 @@ function where(needle, limit = 5) {
 // ── ① 重复标题 ──────────────────────────────────────────
 console.log('=== ① 重复标题 ===');
 {
+  /**
+   * 判重的作用域是**同一父级之下**，不是整个文件。
+   *
+   * 反例（真实存在）：`CHANGELOG.md` 每个版本下都有 `### 新增 / ### 修复 / ### 验证`。
+   * 全文范围判重会把它们全判成「重复标题」，于是工具对一份完全正确的文档报硬错误 ——
+   * 而这种误报会训练人忽略工具输出，比没有工具更糟。
+   *
+   * 判重键 = 父级链 + 自身（如 `v1.7.9 > 验证`）。
+   * 父级链用**标题栈**维护：遇到级别不高于栈顶的标题就先出栈，
+   * 只存一个 parent 变量会在 `####` 挂在 `###` 下时算错。
+   *
+   * 判重范围仍是 H2/H3（与改动前一致）；H1 只参与父级链，本身不判重。
+   */
   const seen = new Map();
+  const stack = [];   // [{ level, text }]
   for (let i = 0; i < lines.length; i += 1) {
-    const m = /^(#{2,3})\s+(.*)$/.exec(lines[i]);
+    const m = /^(#{1,6})\s+(.*)$/.exec(lines[i]);
     if (!m) continue;
-    const key = `${m[1]} ${m[2].trim()}`;
-    if (!seen.has(key)) seen.set(key, []);
-    seen.get(key).push(i + 1);
+    const level = m[1].length;
+    const text = m[2].trim();
+
+    // 出栈：把所有「级别 >= 当前」的祖先弹出，剩下的才是真正的父级链
+    while (stack.length && stack[stack.length - 1].level >= level) stack.pop();
+    const parentChain = stack.map((x) => x.text);
+
+    if (level >= 2 && level <= 3) {
+      const path = [...parentChain, text].join(' > ');
+      const key = `${m[1]} ${path}`;
+      if (!seen.has(key)) seen.set(key, []);
+      seen.get(key).push(i + 1);
+    }
+
+    stack.push({ level, text });
   }
   const dups = [...seen.entries()].filter(([, at]) => at.length > 1);
   if (dups.length) {
@@ -200,8 +226,9 @@ console.log('=== ① 重复标题 ===');
       console.log(`  ✗ 重复: ${key}`);
       console.log(`     出现在 L${at.join(', L')}`);
     }
+    console.log('     判重范围 = 同一父级之下；不同父级下同名标题不算重复');
   } else {
-    console.log('  ✓ 无重复');
+    console.log('  ✓ 无重复（范围：同一父级之下）');
   }
 }
 

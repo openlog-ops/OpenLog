@@ -866,7 +866,7 @@ K8s / HAMi 从「只看得到分配」补到「分配 vs 实测 + 调度策略 +
 
 没有真实机器/数据时页面不再全空：服务端从内置假数据回答，客户端明确告诉用户「这是演示」。
 
-### 新增
+### 新增（演示模式配套）
 
 - **前端演示横幅**：新增 `client/src/components/DemoBanner.tsx`，挂在 `Layout` 内容区顶部，
   读 `GET /api/demo` 的 `{ demo: boolean }`；`demo === true` 时显示琥珀色
