@@ -15,19 +15,14 @@
  */
 import { useCallback, useEffect, useState } from 'react';
 import { apiFetch } from '../../api/client';
+import {
+  hasSample, latestSampledDay, missingSampleDays, type DailyUsageItem,
+} from '../../utils/dailyUsage';
 
-interface DailyItem {
-  day: string;
-  idleCards: number;
-  avgUtilization: number | null;
-  samples: number;
-  seriesCount: number;
-  error?: string;
-}
 interface DailyResp {
   ok: boolean;
   days?: number;
-  items?: DailyItem[];
+  items?: DailyUsageItem[];
   timezone?: string;
   error?: string;
   code?: string;
@@ -55,9 +50,12 @@ export default function DailyUsageTrend() {
 
   useEffect(() => { void load(); }, [load]);
 
-  const items = Array.isArray(data?.items) ? data!.items : [];
-  const maxIdle = Math.max(1, ...items.map((d) => d.idleCards || 0));
-  const maxUtil = Math.max(1, ...items.map((d) => d.avgUtilization ?? 0));
+  const items: DailyUsageItem[] = Array.isArray(data?.items) ? (data!.items as DailyUsageItem[]) : [];
+  const withData = items.filter((d) => hasSample(d));
+  const maxIdle = Math.max(1, ...withData.map((d) => d.idleCards || 0));
+  const maxUtil = Math.max(1, ...withData.map((d) => d.avgUtilization ?? 0));
+  const latest = latestSampledDay(items);
+  const missing = missingSampleDays(items);
 
   return (
     <section className="glass rounded-xl p-5" data-testid="daily-usage-trend">
@@ -98,21 +96,41 @@ export default function DailyUsageTrend() {
 
       {items.length > 0 && (
         <div className="space-y-4">
+          {withData.length === 0 && (
+            <p className="text-[11px] text-dark-500" data-testid="daily-usage-all-empty">
+              近 {items.length} 天都还没有采样数据（采集器尚未运行或尚未写入）
+            </p>
+          )}
+
           {/* 空转卡数 */}
+          {withData.length > 0 && (
           <div>
             <p className="text-[11px] text-dark-500 mb-1">空转卡数（当天各采样时刻的平均）</p>
             <div className="flex items-end gap-1 h-16" data-testid="daily-usage-idle">
               {items.map((d) => (
-                <div
-                  key={d.day}
-                  className="flex-1 flex flex-col justify-end"
-                  title={`${d.day} · 空转 ${d.idleCards} 卡 · 样本 ${d.samples}`}
-                >
+                hasSample(d) ? (
                   <div
-                    className="bg-red-500/70 rounded-t-sm min-h-[1px]"
-                    style={{ height: `${Math.max(2, (d.idleCards / maxIdle) * 100)}%` }}
-                  />
-                </div>
+                    key={d.day}
+                    className="flex-1 flex flex-col justify-end"
+                    data-testid="daily-usage-bar-idle-sampled"
+                    title={`${d.day} · 空转 ${d.idleCards} 卡 · 样本 ${d.samples}`}
+                  >
+                    <div
+                      className="bg-red-500/70 rounded-t-sm min-h-[1px]"
+                      style={{ height: `${Math.max(2, (d.idleCards / maxIdle) * 100)}%` }}
+                    />
+                  </div>
+                ) : (
+                  /* 无采样：不画红柱（0 卡空转是假的）；画一根灰细线 + hover 说明 */
+                  <div
+                    key={d.day}
+                    className="flex-1 flex flex-col justify-end"
+                    data-testid="daily-usage-nosample"
+                    title={`${d.day} · 该日无采样（采集器尚未运行）`}
+                  >
+                    <div className="bg-dark-700 rounded-t-sm h-[2px]" />
+                  </div>
+                )
               ))}
             </div>
             <div className="flex justify-between text-[9px] text-dark-600 mt-1">
@@ -120,30 +138,58 @@ export default function DailyUsageTrend() {
               <span>{items[items.length - 1].day}</span>
             </div>
           </div>
+          )}
 
           {/* 平均利用率 */}
+          {withData.length > 0 && (
           <div>
             <p className="text-[11px] text-dark-500 mb-1">平均利用率（%）</p>
             <div className="flex items-end gap-1 h-16" data-testid="daily-usage-util">
               {items.map((d) => (
-                <div
-                  key={d.day}
-                  className="flex-1 flex flex-col justify-end"
-                  title={`${d.day} · 平均利用率 ${d.avgUtilization ?? '—'}%`}
-                >
+                hasSample(d) && d.avgUtilization != null ? (
                   <div
-                    className="bg-sky-500/70 rounded-t-sm min-h-[1px]"
-                    style={{ height: `${Math.max(2, ((d.avgUtilization ?? 0) / maxUtil) * 100)}%` }}
-                  />
-                </div>
+                    key={d.day}
+                    className="flex-1 flex flex-col justify-end"
+                    title={`${d.day} · 平均利用率 ${d.avgUtilization}% · 样本 ${d.samples}`}
+                  >
+                    <div
+                      className="bg-sky-500/70 rounded-t-sm min-h-[1px]"
+                      style={{ height: `${Math.max(2, (d.avgUtilization / maxUtil) * 100)}%` }}
+                    />
+                  </div>
+                ) : (
+                  <div
+                    key={d.day}
+                    className="flex-1 flex flex-col justify-end"
+                    title={`${d.day} · 该日无采样（采集器尚未运行）`}
+                  >
+                    <div className="bg-dark-700 rounded-t-sm h-[2px]" />
+                  </div>
+                )
               ))}
             </div>
           </div>
+          )}
 
-          {/* 最近的数（一眼能读，不用看柱子） */}
+          {/* 汇总说明：无采样的天数必须说出来，否则读者会以为趋势是平线 */}
+          {missing > 0 && (
+            <p className="text-[10px] text-dark-500" data-testid="daily-usage-missing">
+              近 {items.length} 天中有 <span className="font-mono">{missing}</span> 天无采样
+              （采集器上线前的日期不算 0 卡空转）
+            </p>
+          )}
+
+          {/* 最近有采样的一天 */}
           <p className="text-[11px] text-dark-400" data-testid="daily-usage-latest">
-            最近一天 {items[items.length - 1].day}：空转 <span className="font-mono text-red-300">{items[items.length - 1].idleCards}</span> 卡，
-            平均利用率 <span className="font-mono text-sky-300">{items[items.length - 1].avgUtilization ?? '—'}%</span>
+            {latest ? (
+              <>
+                最近有采样的一天 {latest.day}：空转{' '}
+                <span className="font-mono text-red-300">{latest.idleCards}</span> 卡，
+                平均利用率 <span className="font-mono text-sky-300">{latest.avgUtilization ?? '—'}%</span>
+              </>
+            ) : (
+              '尚无采集数据'
+            )}
           </p>
         </div>
       )}
