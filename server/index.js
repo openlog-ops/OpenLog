@@ -55,6 +55,7 @@ import { createDigestScheduler } from './pai/digest-scheduler.js';
 import { createCullerScheduler } from './pai/culler-scheduler.js';
 import { createDswDailyReporter } from './pai/dsw-daily-report.js';
 import { createZombieWatcher } from './pai/zombie-watcher.js';
+import { createDswGuard } from './pai/dsw-guard.js';
 import { credentialsFromEnv } from './pai/live.js';
 import { getLiveSnapshot } from './pai/live.js';
 import { getAttribution } from './pai/attribution-live.js';
@@ -1179,6 +1180,8 @@ let paiDswReporter = null;
  * 所以状态放在模块级，不从配置重建。
  */
 let paiZombieWatcher = null;
+/** DSW 结构核对（规则 v0.4 R1）：独立 watcher，只告警不处置 */
+let paiDswGuard = null;
 const paiZombieState = new Map();
 try {
   paiCullerScheduler = createCullerScheduler({
@@ -4158,6 +4161,52 @@ function startMaintenance() {
   } catch (err) {
     console.warn('[僵尸巡检] 初始化失败：', errorMessage(err));
   }
+
+  /**
+   * DSW 结构核对（规则 v0.4 R1 / R4）：**独立 watcher**，不并进僵尸巡检。
+   *
+   * 为什么不合并：僵尸管「该停没停」，这里管「结构偏离」——两者的判断周期、
+   * 告警含义、处置方式都不同，混在一轮里将来一方调整会牵连另一方。
+   *
+   * 三条硬约束：
+   *   1. **永不处置**（不 stopInstance / deleteInstance）—— 管理员硬约束
+   *   2. 默认关闭（OPENLOG_PAI_DSW_GUARD=1 才开），与僵尸巡检一致
+   *   3. 按状态去重：偏离状态变化立即报，未变则每天最多一条
+   *
+   * 取数走**配额工作负载枚举**而不是 ListInstances：
+   * 后者对 workspace 200001 返回空数组（实测 TotalCount=0），与统计矛盾。
+   */
+  try {
+    if (paiDswGuard) paiDswGuard.stop();
+    paiDswGuard = createDswGuard({
+      enabled: process.env.OPENLOG_PAI_DSW_GUARD === '1',
+      intervalMs: envPositiveInt(process.env.OPENLOG_PAI_DSW_GUARD_INTERVAL_MS, 10 * 60_000),
+      getWorkloads: async () => {
+        const { listQuotaWorkloads } = await import('./pai/quota.js');
+        const r = await listQuotaWorkloads({
+          credentials: credentialsFromEnv(),
+          regionId: process.env.OPENLOG_PAI_REGION || 'cn-wulanchabu',
+          quotaId: process.env.OPENLOG_PAI_QUOTA || '',
+          workspaceId: process.env.OPENLOG_PAI_JOB_WORKSPACE || process.env.OPENLOG_PAI_WORKSPACE || '',
+          pageSize: 100,
+          timeoutMs: 20_000,
+        });
+        if (r && r.ok === false) throw new Error(r.error || '列举任务失败');
+        return r?.workloads || [];
+      },
+      notify: async (text) => {
+        const { sendFeishu } = await import('./pai/notify.js');
+        const webhook = process.env.OPENLOG_PAI_DSW_GUARD_WEBHOOK
+          || process.env.OPENLOG_PAI_DIGEST_WEBHOOK || '';
+        return sendFeishu(webhook, text);
+      },
+      logger: console,
+    });
+    paiDswGuard.start();
+  } catch (err) {
+    console.warn('[DSW 核对] 初始化失败：', errorMessage(err));
+  }
+
 
   /**
    * 闲置自动停止的自动巡检：新实例自动获得保护，不依赖人点按钮。

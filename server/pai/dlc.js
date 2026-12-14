@@ -447,8 +447,13 @@ export function buildCreateJobBody(spec = {}) {
   if (!Number.isSafeInteger(replicas) || replicas < 1) problems.push('Worker 数必须是 ≥1 的整数');
   if (replicas > 8) problems.push('单次 Worker 数不能超过 8');
 
-  const totalCards = (Number.isSafeInteger(gpu) ? gpu : 0) * (Number.isSafeInteger(replicas) ? replicas : 1);
-  if (totalCards > 32) problems.push(`合计 ${totalCards} 卡，超过单次上限 32 卡`);
+  /**
+   * v0.4（2026-12-14）取消 32 卡单次上限：卡数约束改由分区容量表达
+   * （见 pai/admission.js 的 QUOTA_TOTAL / P0_CARDS / NORMAL_POOL_CARDS）。
+   * 这里原本是 `if (totalCards > 32) problems.push(…)` —— 与 v3 派单
+   * 「普通训练不设人为 32 卡总限」直接矛盾，已移除。
+   * 单 Worker ≤16 卡、Worker 数 ≤8 两个结构上限保留（约束「一台机器怎么摆」）。
+   */
 
   const minutes = maxRunningMinutes == null ? null : Number(maxRunningMinutes);
   if (minutes !== null && (!Number.isFinite(minutes) || minutes < 0)) {

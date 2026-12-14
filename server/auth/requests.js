@@ -12,7 +12,11 @@
 import crypto from 'node:crypto';
 import { getDb, isDbReady, withTransaction } from '../db/index.js';
 import { findById } from './users.js';
-import { checkAdmission } from '../pai/admission.js';
+import {
+  checkAdmission, checkZoneAdmission,
+  PRIORITY_LEVELS, DEFAULT_PRIORITY_LEVEL,
+} from '../pai/admission.js';
+import { resolveZoneUsage, formatZoneBlock, formatZoneUnverified } from '../pai/zone-usage.js';
 import { resolveMounts, checkOutputOwnership, normalizeIds, MountError } from './mounts.js';
 
 export class RequestError extends Error {
@@ -23,7 +27,12 @@ export class RequestError extends Error {
   }
 }
 
-/** 单次申请的上限：与高速通道 32 卡上限对齐，避免一眼就知道填不出结果的单子 */
+/**
+ * 结构上限（不是总量上限）。
+ *
+ * 原来这里还有一句「单次申请的上限：与高速通道 32 卡上限对齐」——
+ * v0.4 取消了 32 卡总量上限，那句注释一并移除；卡数的真实约束见分区容量。
+ */
 /**
  * 审批有效期：24 小时（规则 v0.2 决策 4）。
  *
@@ -77,7 +86,18 @@ export function isApprovalExpired(row, nowSeconds = Math.floor(Date.now() / 1000
   return Number(nowSeconds) >= expires;
 }
 
-const MAX_CARDS = 32;
+/**
+ * v0.4（2026-12-14）**取消 32 卡单次上限**。
+ *
+ * 依据：v3 派单原文「普通训练不设人为 32 卡总限；如云端、配额或节点确有约束，
+ * 按实际来源报出」—— 而这里的 `MAX_CARDS = 32` 是与该要求直接矛盾的遗留实现。
+ * 更关键的是它与分区容量语义冲突：一个 P1 请求 40 卡，到底该报「超过 32」
+ * 还是「超过常规池可用」？前者是无依据的人造约束，后者才是真实约束。
+ *
+ * 卡数的真实约束现在来自分区容量（`QUOTA_TOTAL` / `P0_CARDS` / `NORMAL_POOL_CARDS`，
+ * 见 `pai/admission.js`）。**单 Worker 16 卡、Worker 数 8 两个结构上限保留** ——
+ * 它们约束「一台机器怎么摆」，与总量无关。
+ */
 const MAX_REPLICAS = 8;
 
 function toInt(value, min, max, label) {
@@ -131,6 +151,14 @@ export function publicRequest(row, extra = {}) {
     mountIds: (() => { try { return JSON.parse(row.mount_ids || '[]'); } catch { return []; } })(),
     /** 规格版本号：任何影响执行的字段变更都会 +1 */
     specVersion: Number(row.spec_version) || 0,
+    /**
+     * 优先级等级（v0.4 R2/R5）。
+     *
+     * 与已弃用的 `priority`（boolean 复选框）不是一回事：那个字段没有任何行为语义，
+     * 保留仅为兼容旧前端；判定一律用 `priorityLevel`。
+     */
+    priorityLevel: PRIORITY_LEVELS.includes(row.priority_level)
+      ? row.priority_level : DEFAULT_PRIORITY_LEVEL,
     /** 批准时的规格快照 —— 提交以它为准，不是以当前字段为准 */
     approvedSpec: (() => {
       try { return row.approved_spec ? JSON.parse(row.approved_spec) : null; } catch { return null; }
@@ -197,11 +225,48 @@ export async function createRequest(user, input = {}) {
   const gpu = toInt(input.gpu ?? 1, 0, 16, '每 Worker 卡数');
   const cpu = toInt(input.cpu ?? 8, 1, 1024, '每 Worker CPU 核');
   const memory = toInt(input.memory ?? 64, 1, 4096, '每 Worker 内存 GiB');
+  /**
+   * 优先级等级（v0.4 R2/R5）：缺省 P1。
+   *
+   * **P0 是唯一能进 16 卡区的依据**，所以它必须是显式声明的等级，
+   * 不能从任何历史字段推断 —— 见 §Q1 的定案。
+   */
+  const priorityLevel = (() => {
+    const raw = String(input.priorityLevel ?? '').trim().toUpperCase();
+    if (!raw) return DEFAULT_PRIORITY_LEVEL;
+    if (!PRIORITY_LEVELS.includes(raw)) {
+      throw new RequestError(400,
+        `优先级只能是 ${PRIORITY_LEVELS.join(' / ')}（收到「${input.priorityLevel}」）`,
+        'INVALID_PRIORITY_LEVEL');
+    }
+    return raw;
+  })();
+
   const hours = input.hours == null || input.hours === ''
     ? null : toInt(input.hours, 1, 240, '预计时长（小时）');
 
-  if (replicas * gpu > MAX_CARDS) {
-    throw new RequestError(400, `单次申请最多 ${MAX_CARDS} 卡（当前 ${replicas * gpu} 卡）`, 'TOO_MANY_CARDS');
+  /**
+   * **分区容量天花板（v0.4 R2/R3）—— 申请阶段就要拦。**
+   *
+   * 为什么必须在提交时就查：32 卡人为上限取消之后，结构上限是
+   * `replicas ≤ 8` × `gpu ≤ 16` = **128 卡**，而整份配额只有 `QUOTA_TOTAL`(96)。
+   * 若不拦，「取消 32」就等于「允许申请超过整份配额的卡数」—— 那不是放松人造约束，
+   * 是留下一个真空。
+   *
+   * 这里只做**静态天花板**（本次申请 ≤ 所属分区的容量），不查 PAI 占用：
+   * 「在占用 + 本次 > 容量」需要查 PAI 实时状态，放在审批/创建链路里做
+   * （fail-closed，见 Q2 定案）。两级配合才不会把 PAI 不可用变成「不能提交申请」。
+   */
+  {
+    const zone = checkZoneAdmission({
+      priorityLevel,
+      requestedCards: replicas * gpu,
+      // 不传 inUse → 只校验静态天花板
+    });
+    if (!zone.ok) {
+      const b = zone.blockers[0];
+      throw new RequestError(400, b.reason, b.rule === 'R2' ? 'P0_CAPACITY_EXCEEDED' : 'NORMAL_POOL_CAPACITY_EXCEEDED');
+    }
   }
 
   /**
@@ -269,8 +334,8 @@ export async function createRequest(user, input = {}) {
   const id = crypto.randomUUID();
   await getDb().run(
     `INSERT INTO app_requests (id, user_id, org_id, title, purpose, replicas, gpu, cpu, memory, hours, priority, output_path,
-       image, template_id, command, input_path, mount_ids, spec_version)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       image, template_id, command, input_path, mount_ids, spec_version, priority_level)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     id, String(user.id), verdict.org ? verdict.org.id : null, title, purpose,
     replicas, gpu, cpu, memory, hours, input.priority ? 1 : 0,
     outputOwnership ? outputOwnership.normalized : (String(input.outputPath || '').trim() || null),
@@ -280,6 +345,7 @@ export async function createRequest(user, input = {}) {
     String(input.inputPath || '').trim(),
     JSON.stringify(normalizeIds(input.mountIds)),
     1,   // 首次提交即版本 1
+    priorityLevel,
   );
   const rows = await getDb().all('SELECT * FROM app_requests WHERE id = ?', id);
   return publicRequest(rows?.[0], { userName: user.username, orgName: verdict.org?.name || '' });
@@ -612,6 +678,14 @@ export async function reviewRequest(reviewer, id, { status, note = '', createSco
           memory: Number(cur.memory) || 0,
           hours: cur.hours == null ? null : Number(cur.hours),
           specVersion: Number(cur.spec_version) || 0,
+          /**
+           * 优先级等级（v0.4 R5）：**必须进快照**。
+           *
+           * P0 是唯一能进 16 卡区的依据，创建时按快照取值、不读申请单当前值 ——
+           * 否则批准后有人把 P1 改成 P0，就能拿到一个未经审批的 16 卡区资格。
+           */
+          priorityLevel: PRIORITY_LEVELS.includes(cur.priority_level)
+            ? cur.priority_level : DEFAULT_PRIORITY_LEVEL,
           /** 快照自身的口径标记，便于以后排查「这条是按哪版逻辑拍的」 */
           snapshotOf: 'approval',
           takenAt: reviewedAt,
@@ -671,6 +745,68 @@ export async function reviewRequest(reviewer, id, { status, note = '', createSco
      * 按**批准快照**创建（不是按申请单当前字段）。
      * 缺镜像/命令会在调 PAI 之前抛 SPEC_INCOMPLETE，不会回落默认值。
      */
+    /**
+     * **动态分区校验（v0.4 R2/R3）：在占用 + 本次 ≤ 容量。**
+     *
+     * 申请阶段只做了静态天花板（本次 ≤ 容量）；这里补上「已有占用」这一半，
+     * 否则 P0 区可以被两个 16 卡任务各建一次、合计 32 卡 —— 规则等于没兑现。
+     *
+     * **fail-closed**：查询失败就拒绝创建。两个区都不例外，因为
+     * 「常规池溢出」平台同样不会拦（80 + 8 DSW = 88 ≤ 96 仍会被接受），
+     * 它只会安静吃掉 P0 区储备，而那正是 R2 禁止的事。
+     * 校验点在创建而非提交，所以 fail 的代价是「这次创建被拒、稍后重试」，
+     * 不是「提不了申请」。
+     */
+    {
+      const snapLevel = (approvalSnapshot && approvalSnapshot.priorityLevel)
+        || DEFAULT_PRIORITY_LEVEL;
+      const snapCards = ((approvalSnapshot && approvalSnapshot.replicas) || 1)
+        * ((approvalSnapshot && approvalSnapshot.gpu) || 0);
+      const { listQuotaWorkloads } = await import('../pai/quota.js');
+      const { credentialsFromEnv } = await import('../pai/live.js');
+      /**
+       * `createScope.zoneUsage` 是**测试注入点**：给一个已解析好的占用快照，
+       * 就不去查 PAI。生产路径不传它（路由只从环境构造 createScope），
+       * 所以「跳过校验」这件事在生产上不可达 —— 它不是开关，是一个依赖。
+       */
+      const injected = createScope && typeof createScope.zoneUsage === 'object'
+        && createScope.zoneUsage !== null ? createScope.zoneUsage : null;
+      const usage = injected || await resolveZoneUsage({
+        listWorkloads: async () => {
+          const r = await listQuotaWorkloads({
+            credentials: credentialsFromEnv(),
+            regionId: process.env.OPENLOG_PAI_REGION || 'cn-wulanchabu',
+            workspaceId: process.env.OPENLOG_PAI_JOB_WORKSPACE || process.env.OPENLOG_PAI_WORKSPACE || '',
+            quotaId: process.env.OPENLOG_PAI_QUOTA || '',
+            pageSize: 100,
+            timeoutMs: 20000,
+          });
+          if (r && r.ok === false) throw new Error(r.error || '列举任务失败');
+          return r?.workloads || [];
+        },
+      });
+
+      if (!usage.ok) {
+        // fail-closed：核实不了就不建
+        throw new RequestError(409,
+          formatZoneUnverified(snapLevel, usage.error), 'ZONE_USAGE_UNVERIFIED');
+      }
+
+      const zoneCheck = checkZoneAdmission({
+        priorityLevel: snapLevel,
+        requestedCards: snapCards,
+        p0InUseCards: usage.p0InUseCards,
+        normalInUseCards: usage.normalInUseCards,
+      });
+      if (!zoneCheck.ok) {
+        throw new RequestError(409,
+          formatZoneBlock(zoneCheck.blockers[0], {
+            priorityLevel: snapLevel, requestedCards: snapCards, usage,
+          }),
+          snapLevel === 'P0' ? 'P0_ZONE_FULL' : 'NORMAL_POOL_FULL');
+      }
+    }
+
     const { settleSubmitted, settleFailed, settleUnconfirmed } = await import('./submissions.js');
     const snapshot = approvalSnapshot
       || (() => { try { return JSON.parse(fresh.approved_spec || 'null'); } catch { return null; } })();

@@ -1,0 +1,114 @@
+/**
+ * 分区占用解析（v0.4 R2 / R3，Q2 定案）。
+ *
+ * ## 为什么要「求交」而不是只算本库
+ *
+ * 本库只知道「我提交过哪些 workload_id」，不知道它们有没有结束。
+ * 只按本库累加的话，已结束的任务会被**永久算作占用**，P0 区越用越「满」，
+ * 最后把 16 卡保护区锁死 —— 那不是保护，是自锁。
+ *
+ * 所以：**本库的 workload_id ∩ PAI 实时 workload 列表**，只算仍存在的。
+ *
+ * ## 为什么按「创建时」而不是「提交申请时」查
+ *
+ * 同一个依赖放在链路不同位置，故障代价差一个数量级：
+ *   · 申请时查 → PAI 抖动会导致**提不了申请**（业务中断）
+ *   · 创建时查 → 抖动只导致**这次创建被拒**，用户重试即可
+ * 所以本模块只在创建前调用。
+ *
+ * ## fail-closed
+ *
+ * 查询失败时**拒绝创建**，而不是放行。理由：常规池与 P0 区的溢出**平台都不会拦**
+ * （总量 96 是上限，常规池涨到 80 时 80+8=88 ≤ 96 仍会被接受），
+ * 也就是它只会安静吃掉 P0 区储备 —— 那正是 R2 禁止的事。
+ */
+import { getDb } from '../db/index.js';
+import { P0_ADMITTED_LEVEL, P0_CARDS, NORMAL_POOL_CARDS } from './admission.js';
+
+/** 本库中「已提交且未确认结束」的申请（有 workload_id 就说明提交过）。 */
+export async function listSubmittedRequests(db = null) {
+  const conn = db || getDb();
+  return conn.all(
+    "SELECT id, priority_level, workload_id, gpu, replicas FROM app_requests "
+    + "WHERE status IN ('approved','expired') AND workload_id IS NOT NULL AND TRIM(workload_id) <> ''",
+  );
+}
+
+/**
+ * 解析两个区的在用卡数。
+ *
+ * @param {object} opts
+ * @param {Function} opts.listWorkloads 返回 PAI 实时 workload 数组（只读）
+ * @param {object} [opts.db]            可选，注入数据库句柄（测试用）
+ * @returns {Promise<{ok:true, p0InUseCards, p0ActiveCount, normalInUseCards, normalActiveCount}
+ *          | {ok:false, error:string}>}
+ */
+export async function resolveZoneUsage({ listWorkloads, db = null } = {}) {
+  if (typeof listWorkloads !== 'function') {
+    return { ok: false, error: '缺少 PAI workload 枚举函数' };
+  }
+
+  let live;
+  try {
+    live = await listWorkloads();
+  } catch (err) {
+    return { ok: false, error: String(err?.message || err).slice(0, 200) };
+  }
+  if (!Array.isArray(live)) {
+    return { ok: false, error: 'PAI workload 枚举返回结构异常' };
+  }
+
+  const liveIds = new Set(live.map((w) => String(w?.id || '')).filter(Boolean));
+  const rows = await listSubmittedRequests(db).catch(() => null);
+  if (!rows) return { ok: false, error: '读取本库已提交申请失败' };
+
+  let p0InUseCards = 0; let p0ActiveCount = 0;
+  let normalInUseCards = 0; let normalActiveCount = 0;
+
+  for (const r of rows) {
+    const wid = String(r.workload_id || '').trim();
+    if (!liveIds.has(wid)) continue;   // 已结束/已消失 → 不计占用
+    const cards = (Number(r.replicas) || 1) * (Number(r.gpu) || 0);
+    if (String(r.priority_level) === P0_ADMITTED_LEVEL) {
+      p0InUseCards += cards; p0ActiveCount += 1;
+    } else {
+      normalInUseCards += cards; normalActiveCount += 1;
+    }
+  }
+
+  return {
+    ok: true,
+    p0InUseCards, p0ActiveCount,
+    normalInUseCards, normalActiveCount,
+  };
+}
+
+/**
+ * 把 `checkZoneAdmission` 的 blocker 翻成一句带数字、可直接给人看的话。
+ *
+ * 验收方指定格式：
+ * `P0 区当前在占用 X 卡（N 个仍存在的 workload），加本次 Y 卡将超过 16 卡`
+ */
+export function formatZoneBlock(blocker, { priorityLevel, requestedCards, usage }) {
+  if (!blocker) return '';
+  const isP0 = String(priorityLevel) === P0_ADMITTED_LEVEL;
+  const zoneName = isP0 ? 'P0 区' : '常规池';
+  const capacity = isP0 ? P0_CARDS : NORMAL_POOL_CARDS;
+  const inUse = isP0 ? usage?.p0InUseCards : usage?.normalInUseCards;
+  const active = isP0 ? usage?.p0ActiveCount : usage?.normalActiveCount;
+
+  if (Number.isFinite(inUse) && Number.isFinite(active)) {
+    return `${zoneName}当前在占用 ${inUse} 卡（${active} 个仍存在的 workload），`
+      + `加本次 ${requestedCards} 卡将超过 ${capacity} 卡（规则 ${blocker.rule}）`;
+  }
+  // 静态天花板（申请阶段，没有 usage）
+  return `${blocker.reason}（规则 ${blocker.rule}）`;
+}
+
+/** fail-closed 时的统一文案：要能让人一眼看出是依赖问题、不是配额问题。 */
+export function formatZoneUnverified(priorityLevel, error) {
+  const isP0 = String(priorityLevel) === P0_ADMITTED_LEVEL;
+  const zoneName = isP0 ? 'P0 区' : '常规池';
+  return `无法核实${zoneName}占用（查询失败），已拒绝创建。`
+    + `这不代表配额不足，而是 PAI 状态查询异常：${error}`;
+}

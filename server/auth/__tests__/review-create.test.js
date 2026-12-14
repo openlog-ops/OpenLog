@@ -57,6 +57,14 @@ async function seed() {
   return { req, root };
 }
 
+/**
+ * 测试用的「两区都空」占用快照。
+ *
+ * 生产路径不传这个字段（路由只从环境构造 createScope），所以它是**依赖注入**，
+ * 不是「跳过校验」的开关 —— 校验逻辑照跑，只是数据来源换成固定值。
+ */
+const EMPTY_ZONE_USAGE = { ok: true, p0InUseCards: 0, p0ActiveCount: 0, normalInUseCards: 0, normalActiveCount: 0 };
+
 describe('只记审批不创建', () => {
   it('不传 createScope 时审批成功但不产生 workloadId', async () => {
     const { req, root } = await seed();
@@ -79,7 +87,7 @@ describe('创建失败必须回滚', () => {
     // 用一个必然失败的范围：没有凭据
     const out = await requestsMod.reviewRequest(
       { id: root.id, role: 'root' }, req.id,
-      { status: 'approved', createScope: { credentials: null, regionId: 'r', workspaceId: 'ws-test-0001' } },
+      { status: 'approved', createScope: { credentials: null, regionId: 'r', workspaceId: 'ws-test-0001', zoneUsage: EMPTY_ZONE_USAGE } },
     );
     expect(out.createFailed).toBe(true);
     expect(out.status).toBe('pending');       // ← 关键：回滚了
@@ -92,7 +100,7 @@ describe('创建失败必须回滚', () => {
     const { req, root } = await seed();
     await requestsMod.reviewRequest(
       { id: root.id, role: 'root' }, req.id,
-      { status: 'approved', createScope: { credentials: null, regionId: 'r', workspaceId: 'ws-test-0001' } },
+      { status: 'approved', createScope: { credentials: null, regionId: 'r', workspaceId: 'ws-test-0001', zoneUsage: EMPTY_ZONE_USAGE } },
     );
     // 第二次审批应该还能进行（因为它已回到 pending）
     const out = await requestsMod.reviewRequest({ id: root.id, role: 'root' }, req.id, { status: 'rejected', note: '重试' });
@@ -105,7 +113,7 @@ describe('创建因任何原因失败都要回滚', () => {
     const { req, root } = await seed();
     const out = await requestsMod.reviewRequest(
       { id: root.id, role: 'root' }, req.id,
-      { status: 'approved', createScope: { credentials: { accessKeyId: 'a', accessKeySecret: 'b' }, regionId: 'r', workspaceId: 'ws-test-0001' } },
+      { status: 'approved', createScope: { credentials: { accessKeyId: 'a', accessKeySecret: 'b' }, regionId: 'r', workspaceId: 'ws-test-0001', zoneUsage: EMPTY_ZONE_USAGE } },
     );
     /**
      * 这里不锁定具体错误文案：失败原因可能是「缺 ResourceId」「开关未开」
@@ -207,7 +215,7 @@ describe('批准快照：缺配置时拒绝创建，不回落默认值（v3 派�
     await mutate(req.id, dbm.getDb());
     return requestsMod.reviewRequest({ id: rootId, role: 'root' }, req.id, {
       status: 'approved',
-      createScope: { credentials: { accessKeyId: 'a', accessKeySecret: 'b' }, regionId: 'r', workspaceId: 'ws' },
+      createScope: { credentials: { accessKeyId: 'a', accessKeySecret: 'b' }, regionId: 'r', workspaceId: 'ws', zoneUsage: EMPTY_ZONE_USAGE },
     });
   };
 
@@ -299,7 +307,7 @@ describe('★规格变更先合并再拍快照（v3 复审要求）', () => {
       status: 'approved',
       // /root 不在任何授权挂载下 → 准入拒绝
       override: { replicas: 1, gpu: 1, cpu: 8, memory: 64, hours: 1, outputPath: '/root/bad' },
-      createScope: { credentials: { accessKeyId: 'a', accessKeySecret: 'b' }, regionId: 'r', workspaceId: 'ws' },
+      createScope: { credentials: { accessKeyId: 'a', accessKeySecret: 'b' }, regionId: 'r', workspaceId: 'ws', zoneUsage: EMPTY_ZONE_USAGE },
     })).rejects.toMatchObject({ code: 'OVERRIDE_INVALID' });
 
     const { getDb } = await import('../../db/index.js');
@@ -337,7 +345,7 @@ describe('★并发：双击与跨版本只发一次创建（v3 复审要求）'
   it('★同一申请双击：只成功一次，另一次得到业务冲突（不是驱动层错误）', async () => {
     const u = await mkApp2();
     const req = await mkReq(u);
-    const scope = { credentials: { accessKeyId: 'a', accessKeySecret: 'b' }, regionId: 'r', workspaceId: 'ws' };
+    const scope = { credentials: { accessKeyId: 'a', accessKeySecret: 'b' }, regionId: 'r', workspaceId: 'ws', zoneUsage: EMPTY_ZONE_USAGE };
     const results = await Promise.allSettled([
       requestsMod.reviewRequest({ id: rootId3, role: 'root' }, req.id, { status: 'approved', createScope: scope }),
       requestsMod.reviewRequest({ id: rootId3, role: 'root' }, req.id, { status: 'approved', createScope: scope }),
@@ -354,7 +362,7 @@ describe('★并发：双击与跨版本只发一次创建（v3 复审要求）'
   it('★并发后最多一条活跃提交记录（不会重复建单）', async () => {
     const u = await mkApp2();
     const req = await mkReq(u);
-    const scope = { credentials: { accessKeyId: 'a', accessKeySecret: 'b' }, regionId: 'r', workspaceId: 'ws' };
+    const scope = { credentials: { accessKeyId: 'a', accessKeySecret: 'b' }, regionId: 'r', workspaceId: 'ws', zoneUsage: EMPTY_ZONE_USAGE };
     await Promise.allSettled([
       requestsMod.reviewRequest({ id: rootId3, role: 'root' }, req.id, { status: 'approved', createScope: scope }),
       requestsMod.reviewRequest({ id: rootId3, role: 'root' }, req.id, { status: 'approved', createScope: scope }),
@@ -379,7 +387,7 @@ describe('★并发：双击与跨版本只发一次创建（v3 复审要求）'
     );
     await expect(requestsMod.reviewRequest({ id: rootId3, role: 'root' }, req.id, {
       status: 'approved',
-      createScope: { credentials: { accessKeyId: 'a', accessKeySecret: 'b' }, regionId: 'r', workspaceId: 'ws' },
+      createScope: { credentials: { accessKeyId: 'a', accessKeySecret: 'b' }, regionId: 'r', workspaceId: 'ws', zoneUsage: EMPTY_ZONE_USAGE },
     })).rejects.toMatchObject({ code: 'PENDING_SUBMISSION' });
     // 审批状态回滚，且没有新增提交记录
     const row = (await getDb().all('SELECT status FROM app_requests WHERE id = ?', req.id))[0];
@@ -472,7 +480,7 @@ describe('★创建失败回滚要清干净（快照与有效期）', () => {
     const out = await requestsMod.reviewRequest({ id: rid4, role: 'root' }, req.id, {
       status: 'approved',
       // 缺 workspace → NO_JOB_WORKSPACE，属于「明确未受理」
-      createScope: { credentials: { accessKeyId: 'a', accessKeySecret: 'b' }, regionId: 'r', workspaceId: '' },
+      createScope: { credentials: { accessKeyId: 'a', accessKeySecret: 'b' }, regionId: 'r', workspaceId: '', zoneUsage: EMPTY_ZONE_USAGE },
     });
     expect(out.status).toBe('pending');
     expect(out.createFailed).toBe(true);
@@ -488,5 +496,139 @@ describe('★创建失败回滚要清干净（快照与有效期）', () => {
     expect(row.workload_id).toBeNull();
     // 对外接口也不该再吐快照
     expect(out.approvedSpec).toBeNull();
+  });
+});
+
+describe('★v0.4：优先级等级进数据流（R5）', () => {
+  const mkApp = async (over = {}) => {
+    const orgs = await import('../orgs.js');
+    const org = await orgs.createOrg({ name: `g${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`, canApply: true });
+    const u = await users.createUser({
+      username: `a${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`,
+      password: 'applicant-pass-1', role: 'applicant', orgId: org.id,
+    });
+    return { u, org };
+  };
+  const base = {
+    title: 'prio', replicas: 1, gpu: 1, cpu: 8, memory: 64, hours: 1,
+    outputPath: `${TEST_CONTAINER_PATH}/p`, mountIds: [TEST_MOUNT_ID], image: 'i:1', command: 'c',
+  };
+
+  it('不传优先级 → 缺省 P1（不是 P0）', async () => {
+    const { u, org } = await mkApp();
+    const req = await requestsMod.createRequest(
+      { id: u.id, username: u.username, enabled: true, orgId: org.id, role: 'applicant' }, { ...base },
+    );
+    expect(req.priorityLevel).toBe('P1');
+  });
+
+  it('显式 P0 → 落库并回显', async () => {
+    const { u, org } = await mkApp();
+    const req = await requestsMod.createRequest(
+      { id: u.id, username: u.username, enabled: true, orgId: org.id, role: 'applicant' },
+      { ...base, priorityLevel: 'p0' },   // 小写也应被规范成 P0
+    );
+    expect(req.priorityLevel).toBe('P0');
+  });
+
+  it('★非法等级 → 400 INVALID_PRIORITY_LEVEL（不静默回落）', async () => {
+    const { u, org } = await mkApp();
+    await expect(requestsMod.createRequest(
+      { id: u.id, username: u.username, enabled: true, orgId: org.id, role: 'applicant' },
+      { ...base, priorityLevel: 'P9' },
+    )).rejects.toMatchObject({ code: 'INVALID_PRIORITY_LEVEL' });
+  });
+
+  it('★优先级必须进批准快照（创建时按快照取值）', async () => {
+    const { u, org } = await mkApp();
+    const { getDb } = await import('../../db/index.js');
+    const rows = await getDb().all("SELECT id FROM app_users WHERE role='root' LIMIT 1");
+    const rootId = rows[0].id;
+    const req = await requestsMod.createRequest(
+      { id: u.id, username: u.username, enabled: true, orgId: org.id, role: 'applicant' },
+      { ...base, priorityLevel: 'P0' },
+    );
+    const out = await requestsMod.reviewRequest({ id: rootId, role: 'root' }, req.id, { status: 'approved' });
+    expect(out.approvedSpec).toMatchObject({ priorityLevel: 'P0' });
+  });
+
+  it('★批准后改申请单的 priority_level 不影响已拍快照', async () => {
+    const { u, org } = await mkApp();
+    const { getDb } = await import('../../db/index.js');
+    const rows = await getDb().all("SELECT id FROM app_users WHERE role='root' LIMIT 1");
+    const rootId = rows[0].id;
+    const req = await requestsMod.createRequest(
+      { id: u.id, username: u.username, enabled: true, orgId: org.id, role: 'applicant' },
+      { ...base, priorityLevel: 'P1' },
+    );
+    await requestsMod.reviewRequest({ id: rootId, role: 'root' }, req.id, { status: 'approved' });
+    await getDb().run("UPDATE app_requests SET priority_level = 'P0' WHERE id = ?", req.id);
+    const row = (await getDb().all('SELECT approved_spec FROM app_requests WHERE id = ?', req.id))[0];
+    expect(JSON.parse(row.approved_spec).priorityLevel).toBe('P1');   // 快照仍是 P1
+  });
+});
+
+describe('★v0.4 静态天花板：申请阶段就拦住超配额卡数', () => {
+  const mkApp = async () => {
+    const orgs = await import('../orgs.js');
+    const org = await orgs.createOrg({ name: `g${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`, canApply: true });
+    const u = await users.createUser({
+      username: `a${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`,
+      password: 'applicant-pass-1', role: 'applicant', orgId: org.id,
+    });
+    return { u, org };
+  };
+  const base = {
+    title: 'cap', cpu: 8, memory: 64, hours: 1,
+    outputPath: `${TEST_CONTAINER_PATH}/c`, mountIds: [TEST_MOUNT_ID], image: 'i:1', command: 'c',
+  };
+
+  it('★P1 要 128 卡（8×16，超过配额 96）→ 拒绝，报常规池容量', async () => {
+    const { u, org } = await mkApp();
+    await expect(requestsMod.createRequest(
+      { id: u.id, username: u.username, enabled: true, orgId: org.id, role: 'applicant' },
+      { ...base, replicas: 8, gpu: 16 },
+    )).rejects.toMatchObject({ code: 'NORMAL_POOL_CAPACITY_EXCEEDED' });
+  });
+
+  it('★P0 要 32 卡（超过 P0 区 16）→ 拒绝，报 P0 区容量', async () => {
+    const { u, org } = await mkApp();
+    await expect(requestsMod.createRequest(
+      { id: u.id, username: u.username, enabled: true, orgId: org.id, role: 'applicant' },
+      { ...base, replicas: 4, gpu: 8, priorityLevel: 'P0' },
+    )).rejects.toMatchObject({ code: 'P0_CAPACITY_EXCEEDED' });
+  });
+
+  it('P1 要 72 卡（恰好常规池上限）→ 放行', async () => {
+    const { u, org } = await mkApp();
+    const req = await requestsMod.createRequest(
+      { id: u.id, username: u.username, enabled: true, orgId: org.id, role: 'applicant' },
+      { ...base, replicas: 8, gpu: 9 },   // 72 卡
+    );
+    expect(req.totalCards).toBe(72);
+  });
+
+  it('★P0 要 16 卡（恰好 P0 区上限）→ 放行', async () => {
+    const { u, org } = await mkApp();
+    const req = await requestsMod.createRequest(
+      { id: u.id, username: u.username, enabled: true, orgId: org.id, role: 'applicant' },
+      { ...base, replicas: 1, gpu: 16, priorityLevel: 'P0' },
+    );
+    expect(req.priorityLevel).toBe('P0');
+    expect(req.totalCards).toBe(16);
+  });
+
+  it('报错文案带规则号与算式（不是笼统的「准入失败」）', async () => {
+    const { u, org } = await mkApp();
+    try {
+      await requestsMod.createRequest(
+        { id: u.id, username: u.username, enabled: true, orgId: org.id, role: 'applicant' },
+        { ...base, replicas: 8, gpu: 16 },
+      );
+      throw new Error('应当抛出');
+    } catch (err) {
+      expect(err.message).toMatch(/常规池容量 72 卡/);
+      expect(err.message).toMatch(/96 − 8 DSW − 16 P0 = 72/);
+    }
   });
 });

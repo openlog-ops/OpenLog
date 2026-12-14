@@ -38,10 +38,10 @@ export function checkSpec(input) {
   const memory = Number(input.memory) || 0;
   const totalCards = replicas * gpu;
 
-  if (totalCards > 32) {
-    out.push({ level: 'block', title: `合计 ${totalCards} 卡，超过单次上限 32 卡`,
-      detail: '请拆成多张申请，或先申请其中一部分跑通再追加。' });
-  }
+  /**
+   * v0.4：不再对总卡数设人为上限（原为 32 卡 block 项）。
+   * 卡数的真实约束来自分区容量，由准入校验负责；这里只管「配比是否合理」。
+   */
 
   if (gpu === 0 && cpu === 0) {
     out.push({ level: 'block', title: '既没有卡也没有 CPU', detail: '至少填一项，否则这张单没有意义。' });

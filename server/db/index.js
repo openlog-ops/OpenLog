@@ -926,7 +926,8 @@ export function buildSchemaSql(type) {
       input_path ${d.text} DEFAULT '',
       mount_ids ${d.text} DEFAULT '',
       spec_version INTEGER NOT NULL DEFAULT 0,
-      approved_spec ${d.text} DEFAULT ''
+      approved_spec ${d.text} DEFAULT '',
+      priority_level ${d.text} DEFAULT 'P1'
     )
   `);
 
@@ -1335,6 +1336,15 @@ async function runMigrations() {
       { name: 'mount_ids', definition: d.text },
       { name: 'spec_version', definition: 'INTEGER DEFAULT 0' },
       { name: 'approved_spec', definition: d.text },
+      /**
+       * 优先级等级 P0/P1/P2（规则 v0.4 R2/R5）。
+       *
+       * **DEFAULT 'P1' 就是迁移策略**：老数据一律填 P1，不按旧的 `priority`（boolean）
+       * 推断 —— 那个字段只是一个从未参与任何判定的复选框，
+       * 用它追授「可进 16 卡区」的资格，等于让历史遗留的真假值决定今天的权限。
+       * 若管理员日后确认当年勾选过的人应视为 P0，那是一次显式的数据迁移，单独做、单独审计。
+       */
+      { name: 'priority_level', definition: `${d.text} DEFAULT 'P1'` },
     ],
   });
 

@@ -48,10 +48,20 @@ describe('请求体校验', () => {
     expect(buildCreateJobBody({ ...base, gpuPerWorker: 17 }).ok).toBe(false);
   });
 
-  it('合计超 32 卡被拒（派单的单次上限）', () => {
+  /**
+   * v0.4（2026-12-14）**取消了 32 卡单次上限**。
+   *
+   * 依据：v3 派单原文「普通训练不设人为 32 卡总限」；且该上限与分区容量语义冲突 ——
+   * 一个 P1 请求 40 卡，报「超过 32」是无依据的人造约束，报「超过常规池可用」才是真实约束。
+   * 现在卡数约束由准入校验按分区容量表达，创建体本身不再拦总卡数。
+   *
+   * 单 Worker ≤16、Worker 数 ≤8 两个结构上限**仍然保留**（下面两条用例守着）。
+   */
+  it('★64 卡（16×4）不再被拒 —— 32 卡总量上限已取消', () => {
     const r = buildCreateJobBody({ ...base, gpuPerWorker: 16, workers: 4 });
-    expect(r.ok).toBe(false);
-    expect(r.problems.join()).toMatch(/32 卡/);
+    expect(r.ok).toBe(true);
+    expect(r.body.JobSpecs[0].PodCount).toBe(4);
+    expect(r.body.JobSpecs[0].ResourceConfig.GPU).toBe('16');
   });
 
   it('Worker 数超 8 被拒', () => {
