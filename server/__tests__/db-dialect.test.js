@@ -88,18 +88,18 @@ describe('schemaDialect —— 三种方言的类型/默认值', () => {
 });
 
 describe('buildSchemaSql —— 方言化 DDL', () => {
-  it('生成全部 13 张表 + 2 个索引（共 15 条语句）', () => {
+  it('生成全部 14 张表 + 4 个索引（共 18 条语句）', () => {
     const sqls = buildSchemaSql('sqlite');
     /**
-     * 11 → 13 张表：新增 app_mounts（受控挂载）与 app_submissions（提交记录）
-     * +2 条索引语句：idx_app_submissions_active（部分唯一）、idx_app_submissions_request
-     * 所以 statements 总数是 15，不是 13 —— 表数量与语句数量要分开看。
-     */
-    expect(sqls).toHaveLength(15);
-    expect(sqls.filter((x) => /CREATE TABLE IF NOT EXISTS/i.test(x))).toHaveLength(13);
-    expect(sqls.filter((x) => /CREATE (UNIQUE )?INDEX/i.test(x))).toHaveLength(2);
+       * 13 → 14 张表：新增 pai_daily_reports（日报留痕，C 批）
+       * +2 条索引：uq_pai_daily_reports_kind_day（唯一）、idx_pai_daily_reports_day
+       * 索引总数 2 → 4，语句总数 15 → 18 —— 表数量与语句数量要分开看。
+       */
+    expect(sqls).toHaveLength(18);
+    expect(sqls.filter((x) => /CREATE TABLE IF NOT EXISTS/i.test(x))).toHaveLength(14);
+    expect(sqls.filter((x) => /CREATE (UNIQUE )?INDEX/i.test(x))).toHaveLength(4);
     const joined = sqls.join('\n');
-    for (const table of ['machines', 'log_records', 'analysis_records', 'alert_configs', 'kv_store', 'skills', 'app_users', 'app_requests', 'app_role_permissions', 'app_orgs', 'app_roles', 'app_mounts', 'app_submissions']) {
+    for (const table of ['machines', 'log_records', 'analysis_records', 'alert_configs', 'kv_store', 'skills', 'app_users', 'app_requests', 'app_role_permissions', 'app_orgs', 'app_roles', 'app_mounts', 'app_submissions', 'pai_daily_reports']) {
       expect(joined).toContain(`CREATE TABLE IF NOT EXISTS ${table}`);
     }
   });

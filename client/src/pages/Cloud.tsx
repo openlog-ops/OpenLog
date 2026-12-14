@@ -22,6 +22,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Cloud, FileText, Plug, RefreshCw, Send, Settings2, TrendingDown } from 'lucide-react';
 import { apiFetch } from '../api/client';
 import DailyUsageTrend from './cloud/DailyUsageTrend';
+import ReportHistory from './cloud/ReportHistory';
 import { renderMarkdownToHtml } from '../utils/markdown';
 import InstanceDrawer from './cloud/InstanceDrawer';
 import JobDrawer from './cloud/JobDrawer';
@@ -1236,6 +1237,9 @@ export default function CloudPage() {
           </div>
         )}
       </section>
+
+      {/* 日报历史（落库后的列表，点开看 markdown） */}
+      <ReportHistory />
 
       {/* 浪费归因 */}
       <section hidden={activeTab !== 'attrib'} className="glass rounded-xl p-5">

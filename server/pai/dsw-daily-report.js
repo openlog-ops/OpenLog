@@ -17,6 +17,7 @@
  *   OPENLOG_PAI_DSW_REPORT_ENABLED  设为 0 关闭
  */
 
+import { saveDailyReport } from './reports-store.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { listQuotaWorkloads } from './quota.js';
@@ -190,6 +191,12 @@ export function createDswDailyReporter({ getConfig, logger = console, dataDir } 
         return { ok: false, error: usage.error };
       }
       const report = buildDswDailyReport(usage, { ymd });
+      // 日报留痕（C 批）：落库失败不影响发送
+      try {
+        await saveDailyReport({ kind: 'dsw', day: ymd, title: report.title || '', markdown: report.markdown || '' });
+      } catch (err) {
+        logger.warn?.(`[开发机日报] 落库失败（不影响发送）：${err?.message || err}`);
+      }
       const webhook = cfg.webhook || '';
       let sent = { ok: false, skipped: true };
       if (webhook) sent = await sendFeishu(webhook, { ...report, level: 'info' });

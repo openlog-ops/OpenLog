@@ -1032,6 +1032,37 @@ export function buildSchemaSql(type) {
       ON app_submissions (request_id, spec_version)
   `);
 
+  /**
+   * 日报留痕（C 批）。
+   *
+   * 每天 9:00 的 PAI 日报 / DSW 日报此前只写日志或发 webhook —— 页面查不到历史。
+   * 这里落库：`kind` = pai | dsw，`day` = 北京时间 YYYY-MM-DD，
+   * **同一 (kind, day) 只保留一条**（覆盖）—— 9:00 定时与手动生成可能都跑一次，
+   * 存两份几乎相同的 markdown 只会让历史列表出现重复项。
+   *
+   * kind/day 用 `d.key`（MySQL 的 TEXT 不能做唯一索引的一部分）；markdown 用 `d.text`。
+   */
+  statements.push(`
+    CREATE TABLE IF NOT EXISTS pai_daily_reports (
+      id ${d.id} PRIMARY KEY,
+      kind ${d.key} NOT NULL,
+      day ${d.key} NOT NULL,
+      title ${d.text} DEFAULT '',
+      markdown ${d.text} NOT NULL DEFAULT '',
+      created_at ${d.epoch} DEFAULT (${d.now}),
+      updated_at ${d.epoch} DEFAULT (${d.now})
+    )
+  `);
+  statements.push(`
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_pai_daily_reports_kind_day
+      ON pai_daily_reports (kind, day)
+  `);
+  statements.push(`
+    CREATE INDEX IF NOT EXISTS idx_pai_daily_reports_day
+      ON pai_daily_reports (day DESC)
+  `);
+
+
   return statements;
 }
 

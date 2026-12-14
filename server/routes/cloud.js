@@ -1,3 +1,4 @@
+import { saveDailyReport, todayBeijing, listDailyReports, getDailyReport } from '../pai/reports-store.js';
 import { computeFreshness } from '../pai/cms.js';
 import { collectDailyUsage, aggregateHistorySeries } from '../pai/usage-daily.js';
 import { registerSizing } from '../pai/sizing.js';
@@ -496,9 +497,15 @@ export default function createCloudRouter({ ensureSettings, saveSettings, getTsd
       regionId,
       consoleUrl: consoleUrlFor({ regionId, workspaceId: process.env.OPENLOG_PAI_WORKSPACE || '200001', quotaId }),
     });
+    // 手动生成日报也落库（同日同 kind 覆盖）—— 与 9:00 定时共用一条历史
+    let saved = null;
+    try {
+      saved = await saveDailyReport({ kind: 'pai', day: todayBeijing(), title: digest.title, markdown: digest.markdown });
+    } catch { /* 落库失败不影响返回日报 */ }
     res.json({
       ok: true,
       ...digest,
+      saved,
       classification,
       dataAge: attr.window?.endTime || null,
       cached: attr.cached || false,
@@ -535,6 +542,35 @@ export default function createCloudRouter({ ensureSettings, saveSettings, getTsd
     } catch (err) {
       return res.status(502).json({ error: `推送失败：${err?.message || err}`, code: 'SEND_FAILED' });
     }
+  });
+
+  /**
+   * 日报历史：列表（按 day 倒序，可按 kind 过滤，分页）
+   *
+   * kind = pai | dsw；不传 = 全部。分页 limit 默认 20（最多 100）。
+   */
+  router.get('/api/cloud/aliyun/reports', async (req, res) => {
+    const r = await listDailyReports({
+      kind: req.query.kind ? String(req.query.kind) : undefined,
+      limit: Number(req.query.limit) || 20,
+      offset: Number(req.query.offset) || 0,
+    });
+    if (!r.ok) return res.status(400).json(r);
+    res.json(r);
+  });
+
+  /** 日报单篇：按 id 取（也可 /reports/<kind>/<day>？—— 用 query 传 kind+day 更简单） */
+  router.get('/api/cloud/aliyun/reports/:id', async (req, res) => {
+    const r = await getDailyReport({ id: String(req.params.id || '') });
+    if (!r.ok) return res.status(r.code === 'NOT_FOUND' ? 404 : 400).json(r);
+    res.json(r);
+  });
+
+  /** 日报单篇按 (kind, day) 取：/reports/by-day?kind=pai&day=2026-12-14 */
+  router.get('/api/cloud/aliyun/reports-by-day', async (req, res) => {
+    const r = await getDailyReport({ kind: String(req.query.kind || ''), day: String(req.query.day || '') });
+    if (!r.ok) return res.status(r.code === 'NOT_FOUND' ? 404 : 400).json(r);
+    res.json(r);
   });
 
   // ══════════════════════════════════════════════════════════════

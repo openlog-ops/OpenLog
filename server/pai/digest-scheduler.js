@@ -15,6 +15,7 @@
  *   OPENLOG_PAI_DIGEST_REGION    区域（默认 cn-wulanchabu）
  */
 
+import { saveDailyReport } from './reports-store.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { getAttribution } from './attribution-live.js';
@@ -75,6 +76,16 @@ export function createDigestScheduler({ dataDir, logger = console } = {}) {
       regionId: regionId(),
       consoleUrl: consoleUrlFor({ regionId: regionId(), workspaceId: process.env.OPENLOG_PAI_WORKSPACE || '200001', quotaId: quotaId() }),
     });
+
+    /**
+     * 日报留痕（C 批）：除了发 webhook，还落库 —— 页面能查历史。
+     * 落库失败**不影响发送**（正文已在 digest 里，丢了只是页面少一条历史）。
+     */
+    try {
+      await saveDailyReport({ kind: 'pai', day: ymd, title: digest.title, markdown: digest.markdown });
+    } catch (err) {
+      logger.warn?.(`[PAI日报] 落库失败（不影响发送）：${err?.message || err}`);
+    }
 
     const url = webhook();
     if (!url) {
