@@ -56,6 +56,7 @@ import { createCullerScheduler } from './pai/culler-scheduler.js';
 import { createDswDailyReporter } from './pai/dsw-daily-report.js';
 import { createZombieWatcher } from './pai/zombie-watcher.js';
 import { createDswGuard } from './pai/dsw-guard.js';
+import { createMetricsCollector } from './pai/metrics-collector.js';
 import { credentialsFromEnv } from './pai/live.js';
 import { getLiveSnapshot } from './pai/live.js';
 import { getAttribution } from './pai/attribution-live.js';
@@ -1182,6 +1183,8 @@ let paiDswReporter = null;
 let paiZombieWatcher = null;
 /** DSW 结构核对（规则 v0.4 R1）：独立 watcher，只告警不处置 */
 let paiDswGuard = null;
+/** PAI 指标采集器（节点卡 / DSW 单实例 → TSDB）；默认开，OPENLOG_PAI_METRICS_COLLECTOR=0 可关 */
+let paiMetricsCollector = null;
 const paiZombieState = new Map();
 try {
   paiCullerScheduler = createCullerScheduler({
@@ -4206,6 +4209,89 @@ function startMaintenance() {
   } catch (err) {
     console.warn('[DSW 核对] 初始化失败：', errorMessage(err));
   }
+
+  /**
+   * PAI 指标采集（节点卡利用率 + DSW 单实例卡级利用率 → TSDB）。
+   *
+   * 为什么需要它：归因页/抽屉读的是实时快照（60 分钟窗口），过了就没了 ——
+   * 「每日使用趋势」「单实例 7 天历史」没有数据源。TSDB 30 天保留早已就绪，缺的是采集。
+   *
+   * **默认开**（只读 PAI/云监控 + 只写本地 TSDB，没有任何写云端动作），
+   * 可用 `OPENLOG_PAI_METRICS_COLLECTOR=0` 关闭；间隔默认 300s（`OPENLOG_PAI_METRICS_PERIOD_SEC`）。
+   */
+  try {
+    if (paiMetricsCollector) paiMetricsCollector.stop();
+    const metricsRegion = process.env.OPENLOG_PAI_REGION || 'cn-wulanchabu';
+    const metricsPeriodSec = envPositiveInt(process.env.OPENLOG_PAI_METRICS_PERIOD_SEC, 300);
+    paiMetricsCollector = createMetricsCollector({
+      enabled: process.env.OPENLOG_PAI_METRICS_COLLECTOR !== '0',
+      intervalMs: metricsPeriodSec * 1000,
+      getSnapshot: async () => {
+        const { getLiveSnapshot } = await import('./pai/live.js');
+        return getLiveSnapshot({
+          credentials: credentialsFromEnv(),
+          regionId: metricsRegion,
+          quotaId: process.env.OPENLOG_PAI_QUOTA || '',
+          period: metricsPeriodSec,
+        });
+      },
+      listDswIds: async () => {
+        const { listQuotaWorkloads } = await import('./pai/quota.js');
+        const r = await listQuotaWorkloads({
+          credentials: credentialsFromEnv(),
+          regionId: metricsRegion,
+          quotaId: process.env.OPENLOG_PAI_QUOTA || '',
+          workspaceId: process.env.OPENLOG_PAI_JOB_WORKSPACE || process.env.OPENLOG_PAI_WORKSPACE || '',
+          pageSize: 100,
+          timeoutMs: 20_000,
+        });
+        if (r && r.ok === false) throw new Error(r.error || '列举任务失败');
+        return (r?.workloads || []).map((w) => String(w.id || '')).filter((id) => /^dsw[-_]/i.test(id));
+      },
+      getInstanceInfo: async (id) => {
+        const dsw = await import('./pai/dsw.js');
+        const r = await dsw.getInstance({
+          credentials: credentialsFromEnv(),
+          regionId: metricsRegion,
+          workspaceId: process.env.OPENLOG_PAI_WORKSPACE || '',
+          instanceId: id,
+        });
+        if (!r.ok) throw new Error(r.error || 'GetInstance 失败');
+        return r.body || {};
+      },
+      // dimensions 需要 TenantId（不是 UserId）+ PodName，见 pai/dsw.js 的 buildMetricsDimensions
+      buildDimensions: ({ instance, instanceId }) => {
+        // 同步版本：直接按同一规则拼（避免在同步函数里 await import）
+        const tenantId = instance?.TenantId;
+        const pod = instance?.PodName;
+        if (!tenantId || !pod || !instanceId) return null;
+        return { userId: String(tenantId), jobId: String(instanceId), regionId: metricsRegion, pod: String(pod) };
+      },
+      getMetrics: async ({ instanceId, dimensions, periodSec }) => {
+        const dsw = await import('./pai/dsw.js');
+        // 显式时间窗（不传 StartTime/EndTime 会拿到一段很旧的数据 —— 见 metricsTimeWindow 注释）
+        const { startTime, endTime } = dsw.metricsTimeWindow({ wantPoints: 4, periodSec });
+        const r = await dsw.getMetrics({
+          credentials: credentialsFromEnv(),
+          regionId: metricsRegion,
+          workspaceId: process.env.OPENLOG_PAI_WORKSPACE || '',
+          instanceId,
+          metricName: 'CARD_GPU_DUTY_CYCLE',
+          startTime, endTime, period: periodSec, length: 60,
+          dimensions,
+        });
+        if (!r.ok) throw new Error(r.error || 'GetMetrics 失败');
+        const d = r.body?.Datapoints;
+        if (typeof d === 'string') { try { return JSON.parse(d); } catch { return []; } }
+        return Array.isArray(d) ? d : [];
+      },
+      writeSamples: (samples) => tsdb.store.writeSamples(samples),
+    });
+    paiMetricsCollector.start();
+  } catch (err) {
+    console.warn('[PAI 指标采集] 初始化失败：', errorMessage(err));
+  }
+
 
 
   /**
