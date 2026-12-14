@@ -40,6 +40,7 @@ import {
   createIdleInstanceCuller, deleteIdleInstanceCuller,
   createInstanceShutdownTimer, deleteInstanceShutdownTimer, getInstanceShutdownTimer,
   getMetrics,
+  buildMetricsDimensions,
 } from '../pai/dsw.js';
 
 // 只读约束：本路由只用 listInstances / getIdleInstanceCuller 两个封装，
@@ -824,13 +825,34 @@ export default function createCloudRouter({ ensureSettings, saveSettings }) {
     const metricName = String(req.query.metric || 'CARD_GPU_DUTY_CYCLE');
     const length = String(Math.min(120, Math.max(1, Number(req.query.length) || 30)));
 
+    const instanceId = String(req.params.id || '');
+    const regionId = String(req.query.regionId || 'cn-wulanchabu');
+    const workspaceId = resolveWorkspace(req);
+
+    /**
+     * GetMetrics 必须带 `Dimensions`（2026-12-14 实测，见 dsw.js 的 buildMetricsDimensions）。
+     * 需要的四项里有两项只能从 GetInstance 取：`TenantId`（当 userId）与 `PodName`（当 pod）。
+     */
+    const inst = await getInstance({ credentials, regionId, workspaceId, instanceId });
+    if (!inst.ok) {
+      return res.status(502).json({
+        ok: false, code: inst.code, error: inst.error,
+        permission: explainPermission(inst.error),
+        metric: metricName,
+      });
+    }
+    const dimensions = buildMetricsDimensions({ instance: inst.body, regionId, instanceId });
+    if (!dimensions) {
+      // 没有 PodName（实例未运行/刚创建）：这是「暂无指标」，不是参数错误 —— 分开报
+      return res.json({
+        ok: true, metric: metricName, count: 0, latest: null, points: [],
+        empty: true,
+        reason: '该实例暂无指标：实例未运行或刚创建（没有 PodName，云监控还没有它的维度）',
+      });
+    }
+
     const r = await getMetrics({
-      credentials,
-      regionId: String(req.query.regionId || 'cn-wulanchabu'),
-      workspaceId: resolveWorkspace(req),
-      instanceId: String(req.params.id || ''),
-      metricName,
-      length,
+      credentials, regionId, workspaceId, instanceId, metricName, length, dimensions,
     });
 
     if (!r.ok) {

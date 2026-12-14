@@ -298,7 +298,7 @@ export default function InstanceDrawer({ instanceId, onClose, onActionDone }: Pr
                   <div className="flex items-baseline justify-between">
                     <span className="text-[11px] text-dark-400">{metricData.label}</span>
                     <span className="text-sm font-mono text-sky-300">
-                      {metricData.latest ? `${metricData.latest.value.toFixed(1)}%` : '无数据'}
+                      {metricData.latest ? `${metricData.latest.value.toFixed(1)}%` : '暂无数据'}
                     </span>
                   </div>
                   {metricData.points && metricData.points.length > 1 && (
@@ -314,6 +314,11 @@ export default function InstanceDrawer({ instanceId, onClose, onActionDone }: Pr
                     </div>
                   )}
                   <p className="text-[10px] text-dark-600 mt-1">{metricData.count} 个采样点</p>
+                  {metricData.count === 0 && (
+                    <p className="text-[10px] text-dark-500 mt-1" data-testid="metrics-empty">
+                      该实例暂无指标 —— 实例可能刚创建/未运行，或云监控尚未产生该指标
+                    </p>
+                  )}
                 </div>
               )}
             </section>

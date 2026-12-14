@@ -14,6 +14,7 @@ import {
   getInstanceEvents,
   getInstanceMetrics,
   getMetrics,
+  buildMetricsDimensions,
   getIdleInstanceCuller,
   getInstanceShutdownTimer,
   listInstanceStatistics,
@@ -302,5 +303,69 @@ describe('encodeQuery / dswRequest 的底层行为', () => {
     expect(init.method).toBe('DELETE');
     expect(init.body).toBeUndefined();
     expect(headers['x-acs-action']).toBe('DeleteInstance');
+  });
+});
+
+/**
+ * ★GetMetrics 的 Dimensions（2026-12-14 实测）
+ *
+ * 缺陷现场：`/api/cloud/aliyun/instances/dsw-…/metrics` 直接 502
+ * `Invalid parameter Dimensions is required` —— 该接口**必填 Dimensions**。
+ *
+ * 实测（dsw-m982339nwq5h7pbcn8 / cn-wulanchabu / CARD_GPU_DUTY_CYCLE）：
+ * ```
+ * {userId: UserId,   jobId, regionId, pod} → userId/jobId must match the instance
+ * {userId: TenantId, jobId, regionId, pod} → ok，3 个点（含 gpu / Value）
+ * {UserId, JobId, ...}（PascalCase）        → must use exact casing
+ * 只给 userId+jobId（缺 regionId/pod）      → 同样 must match the instance
+ * ```
+ * 所以：键名 camelCase、四项齐全、**userId 取 TenantId 而不是 UserId**。
+ */
+describe('★GetMetrics 的 Dimensions', () => {
+  it('buildMetricsDimensions：userId 取自 TenantId（不是 UserId）', () => {
+    const dims = buildMetricsDimensions({
+      instance: { TenantId: '1422162332846204', UserId: '206636986065893666', PodName: 'dsw-1137978-xyz' },
+      regionId: 'cn-wulanchabu', instanceId: 'dsw-m982339nwq5h7pbcn8',
+    });
+    expect(dims).toEqual({
+      userId: '1422162332846204',      // ← TenantId
+      jobId: 'dsw-m982339nwq5h7pbcn8',
+      regionId: 'cn-wulanchabu',
+      pod: 'dsw-1137978-xyz',
+    });
+    expect(dims.userId).not.toBe('206636986065893666');   // 传 UserId 会被拒
+  });
+
+  it('缺 PodName（实例未运行/刚创建）→ null（调用方应报「暂无指标」而不是拿去打接口）', () => {
+    expect(buildMetricsDimensions({
+      instance: { TenantId: '1422162332846204' },
+      regionId: 'cn-wulanchabu', instanceId: 'dsw-x',
+    })).toBeNull();
+  });
+
+  it('缺 TenantId 或 regionId → null', () => {
+    expect(buildMetricsDimensions({ instance: { PodName: 'p' }, regionId: 'r', instanceId: 'i' })).toBeNull();
+    expect(buildMetricsDimensions({ instance: { TenantId: 't', PodName: 'p' }, instanceId: 'i' })).toBeNull();
+  });
+
+  it('getMetrics 把 dimensions 序列化进 Dimensions 查询参数', async () => {
+    await getMetrics({
+      credentials: CRED, regionId: R, instanceId: 'dsw-abc1', metricName: 'CARD_GPU_DUTY_CYCLE',
+      dimensions: { userId: '1422', jobId: 'dsw-abc1', regionId: R, pod: 'dsw-abc1-pod' },
+    });
+    const u = new URL(lastCall().url);
+    const dims = JSON.parse(u.searchParams.get('Dimensions'));
+    expect(dims).toMatchObject({ userId: '1422', jobId: 'dsw-abc1', regionId: R, pod: 'dsw-abc1-pod' });
+  });
+
+  it('dimensions 传字符串时原样透传（便于复现/调试）', async () => {
+    const raw = '{"userId":"1","jobId":"j","regionId":"r","pod":"p"}';
+    await getMetrics({ credentials: CRED, regionId: R, instanceId: 'dsw-abc1', metricName: 'm', dimensions: raw });
+    expect(new URL(lastCall().url).searchParams.get('Dimensions')).toBe(raw);
+  });
+
+  it('不传 dimensions 时不带该参数（保持旧行为，不伪造一个假维度）', async () => {
+    await getMetrics({ credentials: CRED, regionId: R, instanceId: 'dsw-abc1', metricName: 'm' });
+    expect(new URL(lastCall().url).searchParams.has('Dimensions')).toBe(false);
   });
 });

@@ -383,12 +383,39 @@ export function getInstanceMetrics({
 }
 
 /**
+ * 构造 `GetMetrics` 需要的 `Dimensions`。
+ *
+ * ## 2026-12-14 实测（dsw-m982339nwq5h7pbcn8 / cn-wulanchabu / CARD_GPU_DUTY_CYCLE）
+ *
+ * ```
+ * {userId: UserId,   jobId, regionId, pod} → Invalid parameter Dimensions userId/jobId must match the instance
+ * {userId: TenantId, jobId, regionId, pod} → ok，3 个点（含 gpu / Value）
+ * {UserId, JobId, ...}（PascalCase）        → must use exact casing
+ * 只给 userId+jobId（缺 regionId/pod）      → 同样 must match the instance
+ * ```
+ *
+ * 结论：键名必须 camelCase、四项都要有；**`userId` 取 `TenantId`（不是 `UserId`）**。
+ *
+ * 没有 PodName（实例未运行/刚创建）时返回 null —— 调用方据此报「暂无指标」，
+ * 而不是拿缺字段的 Dimensions 去打接口（那样只会得到参数错误，看不出是「没数据」）。
+ */
+export function buildMetricsDimensions({ instance, regionId, instanceId } = {}) {
+  const tenantId = instance?.TenantId;
+  const pod = instance?.PodName;
+  const jobId = instanceId || instance?.InstanceId;
+  if (!tenantId || !pod || !jobId || !regionId) return null;
+  return { userId: String(tenantId), jobId: String(jobId), regionId: String(regionId), pod: String(pod) };
+}
+
+
+/**
  * GetMetrics —— `GET /api/v2/instance/{InstanceId}/cms/metrics`
  * 走云监控取指标：Namespace 与 MetricName 都是必填（实测记录 5）。
  */
 export function getMetrics({
   credentials, regionId, workspaceId, timeoutMs,
   instanceId, namespace = DSW_CMS_NAMESPACE, metricName, startTime, endTime, length, period,
+  dimensions,
 } = {}) {
   if (!metricName) {
     return Promise.resolve(result({
@@ -402,7 +429,20 @@ export function getMetrics({
     action: 'GetMetrics',
     method: 'GET',
     path: instancePath(instanceId, { singular: true, suffix: 'cms/metrics' }),
-    query: { Namespace: namespace, MetricName: metricName, StartTime: startTime, EndTime: endTime, Length: length, Period: period },
+    query: {
+      Namespace: namespace, MetricName: metricName,
+      /**
+       * **Dimensions 必填**（实测：不传报 `Invalid parameter Dimensions is required`）。
+       * 键必须 camelCase 且四项齐全：`{ userId, jobId, regionId, pod }`。
+       * 其中 **`userId` 取 GetInstance 的 `TenantId`，不是 `UserId`**
+       * （传 UserId 会报 `Dimensions userId/jobId must match the instance`）。
+       * 详见 buildMetricsDimensions 的说明与 2026-12-14 实测记录。
+       */
+      Dimensions: typeof dimensions === 'string'
+        ? dimensions
+        : (dimensions ? JSON.stringify(dimensions) : undefined),
+      StartTime: startTime, EndTime: endTime, Length: length, Period: period,
+    },
     credentials, regionId, workspaceId, timeoutMs,
   });
 }
