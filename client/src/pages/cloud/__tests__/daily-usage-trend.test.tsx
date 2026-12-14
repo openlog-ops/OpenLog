@@ -50,6 +50,40 @@ const SEVEN_DAYS = [
 const apiFetch = vi.fn();
 vi.mock('../../../api/client', () => ({ apiFetch: (...a: unknown[]) => apiFetch(...a) }));
 
+/**
+ * recharts 在 jsdom 里 0 尺寸（ResponsiveContainer 拿不到宽高）。
+ * 按 dashboard-*-test.tsx 的既有做法用桩：桩把**关键 props** 写到 data-* 上，
+ * 供断言 —— 例如 LineChart 的 data（无采样日 value=null）、Line 的 connectNulls。
+ */
+vi.mock('recharts', async () => {
+  const React = await import('react');
+  return {
+    ResponsiveContainer: ({ children }: any) => React.createElement('div', { 'data-testid': 'rc-container' }, children),
+    LineChart: ({ data, children }: any) => React.createElement(
+      'div',
+      { 'data-testid': 'rc-linechart', 'data-rows': JSON.stringify((data || []).map((r: any) => [r.day, r.value])) },
+      children,
+    ),
+    Line: (props: any) => React.createElement('div', {
+      'data-testid': 'rc-line',
+      'data-connect-nulls': String(props.connectNulls),
+      'data-stroke-width': String(props.strokeWidth),
+    }),
+    XAxis: (props: any) => React.createElement('div', { 'data-testid': 'rc-xaxis', 'data-key': String(props.dataKey) }),
+    YAxis: (props: any) => React.createElement('div', {
+      'data-testid': 'rc-yaxis',
+      'data-domain': JSON.stringify(props.domain ?? null),
+      'data-font-size': String(props.tick?.fontSize ?? ''),
+    }),
+    Tooltip: (props: any) => React.createElement(
+      'div', { 'data-testid': 'rc-tooltip' },
+      typeof props.content === 'function'
+        ? props.content({ active: true, payload: [{ payload: { day: '2026-12-14', value: 13.8, samples: 88 } }], label: '2026-12-14' })
+        : null,
+    ),
+  };
+});
+
 let root: Root | null = null;
 let host: HTMLDivElement | null = null;
 
@@ -76,10 +110,11 @@ describe('★DOM：无采样日不画成 0 卡空转', () => {
   it('6 个无采样日渲染为「无采样」标记，而不是红柱', async () => {
     const el = await renderComponent();
     expect(el.querySelectorAll('[data-testid="daily-usage-nosample"]')).toHaveLength(6);
-    expect(el.querySelectorAll('[data-testid="daily-usage-idle-point"]')).toHaveLength(1);
+      const rows = JSON.parse(el.querySelector('[data-testid="daily-usage-idle"] [data-testid="rc-linechart"]')!.getAttribute('data-rows')!);
+      expect(rows.filter(([, v]: any) => v != null)).toHaveLength(1);
     // hover 文案说明原因
     const first = el.querySelector('[data-testid="daily-usage-nosample"]')!;
-    expect(first.querySelector('title')!.textContent).toContain('无采样');
+      expect(first.getAttribute('title')).toContain('无采样');
   });
 
   it('★「最近一天」指向有采样的那天（12-14），不是无采样的最后一条', async () => {
@@ -102,7 +137,7 @@ describe('★DOM：无采样日不画成 0 卡空转', () => {
     apiFetch.mockResolvedValue({ ok: true, items: [row('2026-12-13', 0), row('2026-12-14', 0)], days: 2 });
     const el = await renderComponent();
     expect(el.textContent).toContain('尚无采集数据');
-    expect(el.querySelectorAll('[data-testid="daily-usage-idle-point"]')).toHaveLength(0);
+      expect(el.querySelector('[data-testid="daily-usage-idle"]')).toBeNull();
   });
 });
 
@@ -140,7 +175,7 @@ describe('niceMax', () => {
   });
 });
 
-describe('★DOM：折线图（y 轴 / hover / 断线）', () => {
+describe('★DOM：折线图（recharts 桩 / y 轴 / hover / 断线）', () => {
   const GAP_DAYS = [
     row('2026-12-10', 5, 1, 10),
     row('2026-12-11', 5, 2, 20),
@@ -149,34 +184,42 @@ describe('★DOM：折线图（y 轴 / hover / 断线）', () => {
     row('2026-12-14', 5, 4, 40),
   ];
 
-  it('★ 无采样日断线：两段 polyline（不是一条连过去）', async () => {
-    apiFetch.mockResolvedValue({ ok: true, items: GAP_DAYS, days: 3 });
+  it('★ 无采样日断线：Line 的 data 里该日是 null + connectNulls=false', async () => {
+    apiFetch.mockResolvedValue({ ok: true, items: GAP_DAYS, days: 5 });
     const el = await renderComponent();
-    const segs = el.querySelectorAll('[data-testid="daily-usage-idle-segment"]');
-    expect(segs).toHaveLength(2);
-    // 两段各 2 个点 → 2 条 polyline；断点那天不连
+    const chart = el.querySelector('[data-testid="daily-usage-idle"]')!;
+    const rows = JSON.parse(chart.querySelector('[data-testid="rc-linechart"]')!.getAttribute('data-rows')!);
+    expect(rows.find(([d]: any) => d === '2026-12-12')[1]).toBeNull();
+    expect(rows.find(([d]: any) => d === '2026-12-11')[1]).toBe(2);
+    expect(chart.querySelector('[data-testid="rc-line"]')!.getAttribute('data-connect-nulls')).toBe('false');
   });
 
-  it('★ y 轴有 3 条刻度线（0 / 中值 / 最大值）', async () => {
-    apiFetch.mockResolvedValue({ ok: true, items: SEVEN_DAYS, days: 7 });
+  it('★ y 轴：字号 12；利用率 domain [0,100]', async () => {
     const el = await renderComponent();
-    const texts = [...el.querySelectorAll('svg text')].map((t) => t.textContent);
-    expect(texts).toContain('0');
-    expect(texts.length).toBeGreaterThanOrEqual(3);
+    const idleY = el.querySelector('[data-testid="daily-usage-idle"] [data-testid="rc-yaxis"]')!;
+    expect(idleY.getAttribute('data-font-size')).toBe('12');
+    const utilY = el.querySelector('[data-testid="daily-usage-util"] [data-testid="rc-yaxis"]')!;
+    expect(utilY.getAttribute('data-domain')).toBe('[0,100]');
+    expect(utilY.getAttribute('data-font-size')).toBe('12');
   });
 
-  it('★ hover 值：采样点的命中区带 title（日期 · 值）', async () => {
-    apiFetch.mockResolvedValue({ ok: true, items: SEVEN_DAYS, days: 7 });
+  it('★ hover：Tooltip 渲染日期 · 值 · 样本', async () => {
     const el = await renderComponent();
-    const hit = el.querySelector('[data-testid="daily-usage-idle-point"]');
-    expect(hit).toBeTruthy();
-    expect(hit!.querySelector('title')!.textContent).toContain('2026-12-14');
+    const tt = el.querySelector('[data-testid="daily-usage-idle"] [data-testid="rc-tooltip"]')!;
+    expect(tt.textContent).toContain('2026-12-14');
+    expect(tt.textContent).toContain('13.8');
+    expect(tt.textContent).toContain('88');
   });
 
   it('无采样日的 title 写「该日无采样」', async () => {
-    apiFetch.mockResolvedValue({ ok: true, items: SEVEN_DAYS, days: 7 });
     const el = await renderComponent();
-    const g = el.querySelector('[data-testid="daily-usage-nosample"]')!;
-    expect(g.querySelector('title')!.textContent).toContain('无采样');
+    const span = el.querySelector('[data-testid="daily-usage-nosample"]')!;
+    expect(span.getAttribute('title')).toContain('无采样');
+  });
+
+  it('容器 testid 仍在（daily-usage-idle / daily-usage-util）', async () => {
+    const el = await renderComponent();
+    expect(el.querySelector('[data-testid="daily-usage-idle"]')).toBeTruthy();
+    expect(el.querySelector('[data-testid="daily-usage-util"]')).toBeTruthy();
   });
 });
