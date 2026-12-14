@@ -107,7 +107,18 @@ describe('最后一名管理员保护', () => {
     // 把 a 升回管理员后，就能降级/删除 b
     await users.updateUser(a.id, { role: 'admin' });
     expect(await users.deleteUser(b.id)).toBe(true);
-    await users.deleteUser(a.id);
+
+    /**
+     * 删掉 b 之后，a 就是最后一名可用管理员 —— 它自己也必须受保护。
+     *
+     * 原来这里直接 `await users.deleteUser(a.id)`，隐含假设「库里还有别的管理员」。
+     * 单独跑本文件时那个前提不成立（别的测试文件没建过用户），于是这里抛 LAST_ADMIN 把用例判红。
+     * 把前提写死成断言，反而把这条不变量测得更严：降级和删除都要被拒。
+     */
+    await expect(users.updateUser(a.id, { role: 'viewer' }))
+      .rejects.toMatchObject({ status: 409, code: 'LAST_ADMIN' });
+    await expect(users.deleteUser(a.id))
+      .rejects.toMatchObject({ status: 409, code: 'LAST_ADMIN' });
   });
 
   it('禁用的管理员不算「可用管理员」', async () => {
@@ -197,6 +208,19 @@ describe('authenticate', () => {
 
 describe('bootstrapFirstAdmin', () => {
   it('库里已有用户时不重复创建', async () => {
+    /**
+     * 前置：库里已经存在 root。
+     *
+     * bootstrapFirstAdmin 的语义是「已有用户但**没有 root**」（老部署从共享令牌升级上来）
+     * 才把最早的 admin 提升为 root —— 所以「已有用户」本身不足以保证返回 null。
+     * 原断言默认了「有用户就必然有 root」，单独跑本文件时不成立（没有别的文件建过 root），
+     * 于是它会真的去提升一个 admin 并返回该用户，把用例判红。
+     */
+    const db = await import('../../db/index.js');
+    const roots = await db.getDb().all("SELECT id FROM app_users WHERE role = 'root' LIMIT 1");
+    if (!roots.length) {
+      await users.createUser({ username: uniq('bootroot'), password: 'boot-root-pass-1', role: 'root' });
+    }
     const before = await users.countUsers();
     expect(await users.bootstrapFirstAdmin({ dataDir: dir, logger: { warn() {} } })).toBeNull();
     expect(await users.countUsers()).toBe(before);
