@@ -61,7 +61,9 @@ const GPU_PEAK_FLOPS = [
    *
    * 所以 fp16/fp8 留 null 占位：`lookupPeakTflops` 返回 null →
    * MFU 不可算（页面显示「缺 GP7V 峰值」）；**不拿别的卡类比填数**。
-   * 官方数字到了只改这一行。MFU 用 BF16 稠密峰值（文档说支持 BF16）。
+   * **拿到官方峰值后要改两处**：把 fp16 填上、并把 peakUnpublished 去掉（或改 false）——
+   * 只填数字虽然已经绕过峰值未知分支，但这个标志会一直挂在表上，误导后来人。
+   * MFU 用 BF16 稠密峰值（文档说支持 BF16）。
    */
   { pattern: /真武\s*810\s*E|PPU[-_ ]?ZW\s*810\s*E|\bGP7V\b/i, fp16: null, fp8: null, peakUnpublished: true },
 ];
