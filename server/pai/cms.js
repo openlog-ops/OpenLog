@@ -229,6 +229,71 @@ export async function queryMetric({
 }
 
 /**
+ * 分页拉取一段窗口的全部指标点（`Length=1440` + `NextToken` 循环）。
+ *
+ * ## 为什么单独一个函数而不改 `queryMetric`
+ *
+ * - 实时快照/归因走的是 `queryMetric`（60 分钟窗口，点数远小于 1440 一页）——
+ *   给它加分页只会给现有链路添风险。
+ * - 回填要拉「一天 / 多天」的窗口，实测单节点 1 天 3800 点（3 页）→ **不分页会截断**。
+ *
+ * ## 实测（2026-12-15，acs_pai_quota / CARD_GPU_DUTY_CYCLE / period 300）
+ *
+ * ```
+ * 1 天单节点：Length=1440 + NextToken → 3 页 / 3800 点 / 唯一 (ts,gpu) 3800
+ *             时间点 262（< 288）—— 历史本来就有缺档，**不是分页丢的**
+ * 调用量：6 节点 x 30 天 x 3 页 ≈ 540 次；DSW 1 天 1152 点一页拿全
+ * ```
+ *
+ * ⚠ **Namespace 必须用 `CMS_NAMESPACE`（acs_pai_quota），不要手写字面量** ——
+ * 探针里手写 `acs_pai_dsw` 时同一个 (ts,gpu) 会挂多个 jobId/pod，看起来像「翻页重复」。
+ *
+ * @param {object} opts
+ * @param {number} [opts.maxPages=200] 安全阀：防止 NextToken 死循环
+ * @param {(p:{page:number,count:number,total:number})=>void} [opts.onPage]
+ */
+export async function queryMetricPaged({
+  credentials, regionId, namespace = CMS_NAMESPACE, metricName, dimensions,
+  startTime, endTime, period = 300, maxPages = 200, pageSize = 1440, onPage,
+} = {}) {
+  const points = [];
+  const seenTokens = new Set();
+  let token;
+  let pages = 0;
+  for (let i = 0; i < maxPages; i += 1) {
+    const params = {
+      Namespace: namespace,
+      MetricName: metricName,
+      Dimensions: JSON.stringify(dimensions || {}),
+      StartTime: startTime,
+      EndTime: endTime,
+      Period: period,
+      Length: pageSize,
+    };
+    if (token) params.NextToken = token;
+    const r = await callCms({ action: 'DescribeMetricList', params, credentials, regionId });
+    if (!r.ok) {
+      return { ok: false, points: [], pages, error: r.error, code: r.code };
+    }
+    pages += 1;
+    const arr = parseDatapoints(r.body?.Datapoints);
+    points.push(...normalizePoints(arr));
+    if (typeof onPage === 'function') onPage({ page: pages, count: arr.length, total: points.length });
+    const next = r.body?.NextToken;
+    if (!next) { token = undefined; break; }
+    if (seenTokens.has(next)) {
+      // NextToken 自环 = 服务端问题；停下并如实报告，不能无限转
+      return { ok: false, points, pages, error: 'NextToken 重复（分页自环）', code: 'PAGINATION_LOOP' };
+    }
+    seenTokens.add(next);
+    token = next;
+  }
+  const truncated = Boolean(token);
+  return { ok: true, points, pages, truncated };
+}
+
+
+/**
  * 取每个维度组合的**最新一点**。
  *
  * 比 DescribeMetricList 省：List 要把整个窗口的点全扫出来再自己取最新，Last 只回一条

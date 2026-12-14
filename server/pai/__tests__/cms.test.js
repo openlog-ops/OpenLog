@@ -7,7 +7,7 @@
  * 所以这里把「签名风格选择」也当成契约的一部分来测。
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { latestByDim, queryMetric, collectQuotaSnapshot, callCms } from '../cms.js';
+import { latestByDim, queryMetric, queryMetricPaged, collectQuotaSnapshot, callCms } from '../cms.js';
 
 const CRED = { accessKeyId: 'testid', accessKeySecret: 'testsecret' };
 
@@ -173,5 +173,107 @@ describe('collectQuotaSnapshot —— 三路并发 + 逐节点拉单卡', () => 
     expect(snap.utilizationPercent).toBeNull();
     expect(snap.errors.join(' ')).toContain('配额利用率');
     expect(snap.errors.join(' ')).toContain('Forbidden.RAM');
+  });
+});
+
+/**
+ * ★queryMetricPaged —— Length=1440 + NextToken 分页（回填用）。
+ *
+ * 实测：1 天单节点 3800 点 / 3 页；`queryMetric` 不分页会被截在 1440 点。
+ * 所以单独一个函数，**不改 queryMetric**（实时链路用不到分页）。
+ */
+describe('★queryMetricPaged —— 分页', () => {
+  const jsonResp = (body) => new Response(JSON.stringify(body), { status: 200 });
+  const mk = (rows, nextToken) => jsonResp({
+    Datapoints: JSON.stringify(rows),
+    ...(nextToken ? { NextToken: nextToken } : {}),
+  });
+  const q = (over = {}) => queryMetricPaged({
+    credentials: CRED, regionId: 'cn-wulanchabu', metricName: 'CARD_GPU_DUTY_CYCLE',
+    dimensions: { quotaId: 'q1', nodeId: 'n1' },
+    startTime: '2026-12-13T16:00:00.000Z', endTime: '2026-12-14T16:00:00.000Z',
+    period: 300, ...over,
+  });
+
+  it('三页聚合，且每页带 Length=1440、第二页带 NextToken', async () => {
+    const urls = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+      const u = new URL(String(url));
+      urls.push(u);
+      const tok = u.searchParams.get('NextToken');
+      if (!tok) return mk([{ timestamp: 1000, Value: 1, gpu: '0' }], 't1');
+      if (tok === 't1') return mk([{ timestamp: 2000, Value: 2, gpu: '0' }], 't2');
+      return mk([{ timestamp: 3000, Value: 3, gpu: '0' }]);
+    });
+    const r = await q();
+    expect(r.ok).toBe(true);
+    expect(r.pages).toBe(3);
+    expect(r.points.map((p) => p.ts)).toEqual([1000, 2000, 3000]);
+    expect(r.truncated).toBe(false);
+    expect(urls[0].searchParams.get('Length')).toBe('1440');
+    expect(urls[0].searchParams.get('NextToken')).toBeNull();
+    expect(urls[1].searchParams.get('NextToken')).toBe('t1');
+    expect(urls[2].searchParams.get('NextToken')).toBe('t2');
+  });
+
+  it('无 NextToken → 一页结束', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(mk([{ timestamp: 1000, Value: 1, gpu: '0' }]));
+    const r = await q();
+    expect(r.ok).toBe(true);
+    expect(r.pages).toBe(1);
+    expect(r.truncated).toBe(false);
+  });
+
+  it('NextToken 自环 → 停下并报 PAGINATION_LOOP（不死循环）', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => mk([{ timestamp: 1000, Value: 1, gpu: '0' }], 'same'));
+    const r = await q({ maxPages: 10 });
+    expect(r.ok).toBe(false);
+    expect(r.code).toBe('PAGINATION_LOOP');
+    expect(r.pages).toBe(2);   // 第一页拿到 same，第二页发现 same 已见过
+  });
+
+  it('maxPages 用尽但还有下一页 → truncated=true（不静默丢数据）', async () => {
+    let n = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      n += 1;
+      return mk([{ timestamp: 1000 + n, Value: 1, gpu: '0' }], `t${n}`);
+    });
+    const r = await q({ maxPages: 2 });
+    expect(r.ok).toBe(true);
+    expect(r.pages).toBe(2);
+    expect(r.truncated).toBe(true);
+  });
+
+  it('上游失败 → ok=false 带 code，不抛', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResp({ Code: 403, Message: 'ExplicitDeny' }));
+    const r = await q();
+    expect(r.ok).toBe(false);
+    expect(r.error).toContain('ExplicitDeny');
+  });
+
+  it('默认 namespace 来自 CMS_NAMESPACE（acs_pai_quota），不是手写字面量', async () => {
+    let ns = null;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+      ns = new URL(String(url)).searchParams.get('Namespace');
+      return mk([{ timestamp: 1000, Value: 1, gpu: '0' }]);
+    });
+    await q();
+    expect(ns).toBe('acs_pai_quota');
+  });
+
+  it('onPage 回调能拿到每页条数与累计', async () => {
+    const pages = [];
+    let n = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      n += 1;
+      return n === 1 ? mk([{ timestamp: 1000, Value: 1, gpu: '0' }], 't1')
+        : mk([{ timestamp: 2000, Value: 1, gpu: '0' }, { timestamp: 2001, Value: 1, gpu: '1' }]);
+    });
+    const r = await q({ onPage: (p) => pages.push(p) });
+    expect(r.points).toHaveLength(3);
+    expect(pages).toEqual([
+      { page: 1, count: 1, total: 1 },
+      { page: 2, count: 2, total: 3 },
+    ]);
   });
 });
