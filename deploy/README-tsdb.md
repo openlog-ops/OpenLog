@@ -238,11 +238,14 @@ openlog_cpu_usage_percent:5m_count
 ```bash
 TOKEN=$(docker exec openlog cat /app/data/.auth_token)
 
+# 地址用 127.0.0.1，不要用 localhost：
+# localhost 可能先解析到 ::1，若同机别的服务（如容器端口转发）占着 3001，
+# 请求会打到那个服务上并返回 200 —— 拿到的是别人的响应，状态码却是绿的。
 curl -s -H "Authorization: Bearer $TOKEN" \
-  "http://localhost:3001/api/v1/query?query=openlog_memory_usage_percent"
+  "http://127.0.0.1:3001/api/v1/query?query=openlog_memory_usage_percent"
 
 curl -s -H "Authorization: Bearer $TOKEN" \
-  "http://localhost:3001/api/v1/query_range?query=rate(openlog_tsdb_samples_total[5m])&start=$(date -d '1 hour ago' +%s)&end=$(date +%s)&step=60"
+  "http://127.0.0.1:3001/api/v1/query_range?query=rate(openlog_tsdb_samples_total[5m])&start=$(date -d '1 hour ago' +%s)&end=$(date +%s)&step=60"
 ```
 
 ## 支持的 PromQL
