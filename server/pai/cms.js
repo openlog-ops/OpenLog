@@ -273,7 +273,8 @@ export async function queryMetricPaged({
     if (token) params.NextToken = token;
     const r = await callCms({ action: 'DescribeMetricList', params, credentials, regionId });
     if (!r.ok) {
-      return { ok: false, points: [], pages, error: r.error, code: r.code };
+      // status 回传给调用方（回填脚本按 429/5xx 决定要不要再重试；callCms 只重试网络错误）
+      return { ok: false, points: [], pages, error: r.error, code: r.code, status: r.status };
     }
     pages += 1;
     const arr = parseDatapoints(r.body?.Datapoints);
