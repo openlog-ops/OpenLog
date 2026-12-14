@@ -191,3 +191,70 @@ describe('★显示名回查：覆盖「云端已建但本地没拿到 JobId」'
     expect(u.p0InUseCards).toBe(8);
   });
 });
+
+describe('★卡数来源：取批准快照，不取行上的列值', () => {
+  it('★override 把 8 卡改成 16 卡批准 → 按 16 计（不按行上的 8）', async () => {
+    await clear();
+    await dbm.getDb().run(
+      `INSERT INTO app_requests (id, user_id, title, status, priority_level, workload_id, gpu, replicas, approved_spec)
+       VALUES (?,?,?,?,?,?,?,?,?)`,
+      'req-ovr-up', 'u1', 't', 'approved', 'P0', 'job-up', 8, 1,
+      JSON.stringify({ gpu: 16, replicas: 1, priorityLevel: 'P0' }),
+    );
+    const u = await resolveZoneUsage({ listWorkloads: async () => [{ id: 'job-up' }] });
+    expect(u.p0InUseCards).toBe(16);   // 不是 8
+  });
+
+  it('★override 把 16 卡改成 8 卡批准 → 按 8 计（不按行上的 16）', async () => {
+    await clear();
+    await dbm.getDb().run(
+      `INSERT INTO app_requests (id, user_id, title, status, priority_level, workload_id, gpu, replicas, approved_spec)
+       VALUES (?,?,?,?,?,?,?,?,?)`,
+      'req-ovr-dn', 'u1', 't', 'approved', 'P0', 'job-dn', 16, 1,
+      JSON.stringify({ gpu: 8, replicas: 1, priorityLevel: 'P0' }),
+    );
+    const u = await resolveZoneUsage({ listWorkloads: async () => [{ id: 'job-dn' }] });
+    expect(u.p0InUseCards).toBe(8);    // 不是 16；否则会挡住本可放行的申请
+  });
+
+  it('★v0.4 场景：两个「行上 8 卡、快照 16 卡」的任务 → 合计 32，P0 区超限可被发现', async () => {
+    await clear();
+    for (const i of [1, 2]) {
+      await dbm.getDb().run(
+        `INSERT INTO app_requests (id, user_id, title, status, priority_level, workload_id, gpu, replicas, approved_spec)
+         VALUES (?,?,?,?,?,?,?,?,?)`,
+        `req-hit-${i}`, 'u1', 't', 'approved', 'P0', `job-hit-${i}`, 8, 1,
+        JSON.stringify({ gpu: 16, replicas: 1, priorityLevel: 'P0' }),
+      );
+    }
+    const u = await resolveZoneUsage({
+      listWorkloads: async () => [{ id: 'job-hit-1' }, { id: 'job-hit-2' }],
+    });
+    // 若误用列值会得到 16（看似合规）；用快照才得到 32（真实超限）
+    expect(u.p0InUseCards).toBe(32);
+    expect(u.p0InUseCards).toBeGreaterThan(P0_CARDS);
+  });
+
+  it('无 approved_spec 时回退到行值（老数据兼容）', async () => {
+    await clear();
+    await dbm.getDb().run(
+      `INSERT INTO app_requests (id, user_id, title, status, priority_level, workload_id, gpu, replicas, approved_spec)
+       VALUES (?,?,?,?,?,?,?,?,?)`,
+      'req-nosnap', 'u1', 't', 'approved', 'P0', 'job-ns', 4, 2, null,
+    );
+    const u = await resolveZoneUsage({ listWorkloads: async () => [{ id: 'job-ns' }] });
+    expect(u.p0InUseCards).toBe(8);    // 4 × 2
+  });
+
+  it('★gpu:0（纯 CPU 任务）是合法值，不能被 || 错算成行上的旧值', async () => {
+    await clear();
+    await dbm.getDb().run(
+      `INSERT INTO app_requests (id, user_id, title, status, priority_level, workload_id, gpu, replicas, approved_spec)
+       VALUES (?,?,?,?,?,?,?,?,?)`,
+      'req-cpu', 'u1', 't', 'approved', 'P0', 'job-cpu', 16, 1,
+      JSON.stringify({ gpu: 0, replicas: 1, priorityLevel: 'P0' }),
+    );
+    const u = await resolveZoneUsage({ listWorkloads: async () => [{ id: 'job-cpu' }] });
+    expect(u.p0InUseCards).toBe(0);    // 若用 || 会得到 16
+  });
+});

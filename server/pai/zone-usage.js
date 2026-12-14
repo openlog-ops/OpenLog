@@ -37,7 +37,8 @@ import { P0_ADMITTED_LEVEL, P0_CARDS, NORMAL_POOL_CARDS } from './admission.js';
 export async function listSubmittedRequests(db = null) {
   const conn = db || getDb();
   return conn.all(
-    "SELECT r.id, r.title, r.priority_level, r.workload_id, r.gpu, r.replicas FROM app_requests r "
+    "SELECT r.id, r.title, r.priority_level, r.workload_id, r.gpu, r.replicas, r.approved_spec "
+    + "FROM app_requests r "
     + "WHERE r.status IN ('approved','expired') "
     + "  AND ( (r.workload_id IS NOT NULL AND TRIM(r.workload_id) <> '') "
     + "        OR EXISTS (SELECT 1 FROM app_submissions s WHERE s.request_id = r.id "
@@ -93,7 +94,25 @@ export async function resolveZoneUsage({ listWorkloads, db = null } = {}) {
     // 没有可用 JobId 时，用显示名回查（覆盖 unconfirmed：云端可能已建但本地没拿到 id）
     const byName = !byId && liveNames.has(expectedWorkloadName({ title: r.title }, r.id));
     if (!byId && !byName) continue;    // 已结束/已消失 → 不计占用
-    const cards = (Number(r.replicas) || 1) * (Number(r.gpu) || 0);
+    /**
+     * 卡数**取批准快照，不取行上的列值**。
+     *
+     * 原因：审批人可以用 `override` 改卡数（requests.js:562），而批准时的 UPDATE
+     * 只写 `approved_spec`、**不回写 `gpu`/`replicas` 列**（requests.js:694）。
+     * 用列值记账的后果是双向的：
+     *   · 8 卡改成 16 卡批准 → 只记 8 卡 → P0 区被少算一倍
+     *   · 16 卡改成 8 卡批准 → 仍记 16 卡 → 挡住本可放行的申请
+     * 前者正好打在 P0 区 16 卡的临界点上：少算 8 卡就足够让第二个 16 卡任务挤进来。
+     *
+     * `gpu` 用 `??` 而不是 `||`：`gpu: 0`（纯 CPU 任务）是合法值，
+     * 用 `||` 会把它错算成行上的旧值。
+     */
+    const snap = (() => {
+      try { return JSON.parse(r.approved_spec || 'null'); } catch { return null; }
+    })();
+    const replicas = Number(snap?.replicas) || Number(r.replicas) || 1;
+    const gpu = snap?.gpu != null ? Number(snap.gpu) : (Number(r.gpu) || 0);
+    const cards = replicas * gpu;
     if (String(r.priority_level) === P0_ADMITTED_LEVEL) {
       p0InUseCards += cards; p0ActiveCount += 1;
     } else {
