@@ -37,6 +37,12 @@ describe('GPU 峰值算力表', () => {
     expect(lookupPeakTflops('')).toBeNull();
     expect(lookupPeakTflops(null)).toBeNull();
   });
+
+  it('★ 真武 810E / GP7V：表里有占位但峰值为 null（官方未公开，不猜）', () => {
+    expect(lookupPeakTflops('真武 810E')).toBeNull();
+    expect(lookupPeakTflops('PPU-ZW810E')).toBeNull();
+    expect(lookupPeakTflops('GP7V')).toBeNull();
+  });
 });
 
 describe('模型激活参数量解析', () => {
@@ -295,6 +301,23 @@ describe('buildMfuResult —— MFU 换算', () => {
     });
     expect(r.available).toBe(false);
     expect(r.reason).toContain('未知 GPU 型号');
+  });
+
+  it('★ 真武 810E（GP7V）：原因是「峰值未公开」而不是「未知型号」', () => {
+    const r = buildMfuResult({
+      prev: { timeMs: 1000, promptTokens: 0, generationTokens: 0 },
+      cur: { timeMs: 3000, promptTokens: 0, generationTokens: 100 },
+      gpus: [{ index: 0, name: 'PPU-ZW810E', busId: 'b' }],
+      procs: [],
+      paramsB: 3,
+      engine: 'vllm',
+    });
+    expect(r.available).toBe(false);
+    expect(r.reason).toContain('未公开');
+    expect(r.reason).toContain('GP7V');
+    expect(r.reason).not.toContain('未知 GPU 型号');
+    expect(r.mfu).toBeUndefined();
+    expect(r.tokensPerSec).toBe(50);
   });
 
   it('解析不出参数量且无 FLOPs 计数 → 不可用且说明原因', () => {

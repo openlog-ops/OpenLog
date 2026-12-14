@@ -52,6 +52,18 @@ const GPU_PEAK_FLOPS = [
   { pattern: /T4\b/i, fp16: 65, fp8: null },
   { pattern: /V100/i, fp16: 125, fp8: null },
   { pattern: /H20/i, fp16: 148, fp8: 296 },
+  /**
+   * 真武 810E（平台字段 gpuType=GP7V；作业日志里的设备名是 PPU-ZW810E）
+   *
+   * 官方文档：https://help.aliyun.com/zh/document_detail/3175802.html 《芯片型号与规格 - 真武 PPU》
+   *   - 公开：96GB 显存、片间互联 700GB/s、支持精度 FP32 / BF16 / INT8
+   *   - **未公开**：单卡峰值算力（第三方资料也写「绝对算力未公开」）
+   *
+   * 所以 fp16/fp8 留 null 占位：`lookupPeakTflops` 返回 null →
+   * MFU 不可算（页面显示「缺 GP7V 峰值」）；**不拿别的卡类比填数**。
+   * 官方数字到了只改这一行。MFU 用 BF16 稠密峰值（文档说支持 BF16）。
+   */
+  { pattern: /真武\s*810\s*E|PPU[-_ ]?ZW\s*810\s*E|\bGP7V\b/i, fp16: null, fp8: null, peakUnpublished: true },
 ];
 
 /** 单次差分窗口的上下限：过大丢弃旧窗口，过小视为无效采样 */
@@ -351,9 +363,20 @@ export function buildMfuResult({ prev, cur, gpus, procs, paramsB, engine, dtype 
 
   const peaks = targetGpus.map(g => lookupPeakTflops(g.name, dtype)).filter(Boolean);
   if (peaks.length === 0) {
+    /**
+     * 区分两种「没有峰值」：
+     *   已知型号但官方未公开（真武 810E / GP7V）→ 说「缺 GP7V 峰值」，不猜；
+     *   完全陌生的型号 → 说「未知 GPU 型号」。
+     * 两者都 available:false、不产生 mfu（不显示 0）。
+     */
+    const peakUnpublished = targetGpus.some((g) => GPU_PEAK_FLOPS.some(
+      (e) => e.peakUnpublished && e.pattern.test(String(g.name || '')),
+    ));
     return {
       available: false,
-      reason: `未知 GPU 型号「${targetGpus[0].name}」的峰值算力`,
+      reason: peakUnpublished
+        ? `「${targetGpus[0].name}」的官方峰值算力未公开（真武 810E / GP7V）—— 缺 GP7V 峰值，暂不计算 MFU`
+        : `未知 GPU 型号「${targetGpus[0].name}」的峰值算力`,
       engine,
       model: cur.model || null,
       tokensPerSec,
