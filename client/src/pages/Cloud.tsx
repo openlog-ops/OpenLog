@@ -21,6 +21,7 @@ import IdleSummaryLine from '../components/IdleSummaryLine';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Cloud, FileText, Plug, RefreshCw, Send, Settings2, TrendingDown } from 'lucide-react';
 import { apiFetch } from '../api/client';
+import DailyUsageTrend from './cloud/DailyUsageTrend';
 import { renderMarkdownToHtml } from '../utils/markdown';
 import InstanceDrawer from './cloud/InstanceDrawer';
 import JobDrawer from './cloud/JobDrawer';
@@ -814,6 +815,9 @@ export default function CloudPage() {
           )}
         </section>
       )}
+
+      {/* 每日使用趋势（TSDB 日聚合） */}
+      <DailyUsageTrend />
 
       {/* 治理 / 归因 切换（概览与资产常显，不参与切换） */}
       <div className="flex items-center gap-1 border-b border-dark-800">

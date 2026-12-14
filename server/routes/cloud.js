@@ -1,4 +1,5 @@
 import { computeFreshness } from '../pai/cms.js';
+import { collectDailyUsage, aggregateHistorySeries } from '../pai/usage-daily.js';
 import { registerSizing } from '../pai/sizing.js';
 /**
  * 云服务路由 —— 公有云账号与算力观测（目前只有阿里云 PAI）。
@@ -68,7 +69,7 @@ function publicAccount(acc) {
   };
 }
 
-export default function createCloudRouter({ ensureSettings, saveSettings }) {
+export default function createCloudRouter({ ensureSettings, saveSettings, getTsdbStore = null }) {
   const router = express.Router();
 
   const writeEnabled = () => process.env.OPENLOG_CLOUD_WRITE === '1';
@@ -916,6 +917,68 @@ export default function createCloudRouter({ ensureSettings, saveSettings }) {
       window: { startTime, endTime, period: periodSec },
     });
   });
+
+  /**
+   * 单实例指标的**历史**（来自 TSDB，不是实时快照）。
+   *
+   * 实时接口只给最近 60 个点（~1 小时），跨天看不了；
+   * 历史走 `pai_dsw_gpu_utilization{instanceId,instanceName,gpu}` —— 由采集器每 5 分钟写入。
+   *
+   * 范围：1h / 24h / 7d / 30d（30d = TSDB 保留期上限）。
+   * 返回每个时间点**各卡的平均值**（`points`），以及按卡拆开的 `series`。
+   */
+  router.get('/api/cloud/aliyun/instances/:id/metrics/history', async (req, res) => {
+    const store = typeof getTsdbStore === 'function' ? getTsdbStore() : null;
+    if (!store) return res.status(503).json({ ok: false, error: 'TSDB 未启用', code: 'TSDB_DISABLED' });
+    const instanceId = String(req.params.id || '');
+    const RANGE_MS = { '1h': 3600e3, '24h': 86400e3, '7d': 7 * 86400e3, '30d': 30 * 86400e3 };
+    const range = String(req.query.range || '7d');
+    const span = RANGE_MS[range];
+    if (!span) return res.status(400).json({ ok: false, error: 'range 只支持 1h / 24h / 7d / 30d', code: 'BAD_RANGE' });
+    /**
+     * TSDB 里只采了 `pai_dsw_gpu_utilization`（对应 CARD_GPU_DUTY_CYCLE）。
+     * 其它指标（配额/节点级）没有采集 → 明确报「历史仅支持 GPU 利用率」，
+     * 而不是拿 GPU 的序列冒充别的指标。
+     */
+    const metric = String(req.query.metric || 'CARD_GPU_DUTY_CYCLE');
+    if (metric !== 'CARD_GPU_DUTY_CYCLE') {
+      return res.status(400).json({
+        ok: false, code: 'HISTORY_METRIC_UNSUPPORTED',
+        error: `历史数据仅采集了 GPU 利用率（CARD_GPU_DUTY_CYCLE），不支持 ${metric}`,
+      });
+    }
+    const end = Number.isFinite(Number(req.query.end)) ? Number(req.query.end) : Date.now();
+    const start = end - span;
+    const r = await store.queryRange({
+      metricName: 'pai_dsw_gpu_utilization',
+      matchers: [{ name: 'instanceId', value: instanceId }],
+      start, end, limit: 200_000,
+    });
+    if (r?.error) return res.status(500).json({ ok: false, error: r.error });
+    const { points, series } = aggregateHistorySeries(r?.series);
+    res.json({
+      ok: true, instanceId, range, start, end,
+      count: points.length,
+      truncated: Boolean(r?.truncated),
+      points,
+      series,
+    });
+  });
+
+  /**
+   * 「每日使用趋势」：近 N 天的日聚合（两条集群级曲线：空转卡数 / 平均利用率）。
+   *
+   * 口径见 `pai/usage-daily.js`：**天按北京时间切**；空转 = utilization <= 0；
+   * 只用节点卡序列，避免与 DSW 序列重复计数。
+   */
+  router.get('/api/cloud/aliyun/usage-daily', async (req, res) => {
+    const store = typeof getTsdbStore === 'function' ? getTsdbStore() : null;
+    if (!store) return res.status(503).json({ ok: false, error: 'TSDB 未启用', code: 'TSDB_DISABLED' });
+    const days = Math.max(1, Math.min(30, Number(req.query.days) || 7));
+    const data = await collectDailyUsage({ store, days });
+    res.json(data);
+  });
+
 
   // ══════════════════════════════════════════════════════════════
   // 智能调度方案

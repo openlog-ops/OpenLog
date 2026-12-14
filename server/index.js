@@ -3264,7 +3264,7 @@ app.use(createDockerRouter({
 app.use(createK8sRouter({ ensureSettings, saveSettings }));
 
 // 云服务（阿里云 PAI）：只读观测。写账号受 OPENLOG_CLOUD_WRITE 控制（默认关）。
-app.use(createCloudRouter({ ensureSettings, saveSettings }));
+app.use(createCloudRouter({ ensureSettings, saveSettings, getTsdbStore: () => tsdb.store }));
 
 // ============================================================
 // Kubernetes 增量能力路由 —— usage（HAMi 使用率实际值）/ alerts（Warning 聚合）

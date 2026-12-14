@@ -80,6 +80,8 @@ export default function InstanceDrawer({ instanceId, onClose, onActionDone }: Pr
   const [busy, setBusy] = useState(false);
   const [culler, setCuller] = useState({ cpu: 20, gpu: 10, minutes: 120 });
   const [metric, setMetric] = useState('CARD_GPU_DUTY_CYCLE');
+  /** 资源曲线的时间范围：1h 走实时 60 点接口；24h/7d/30d 走 TSDB 历史 */
+  const [metricRange, setMetricRange] = useState<'1h' | '24h' | '7d' | '30d'>('1h');
   const [metricData, setMetricData] = useState<MetricData | null>(null);
   const [metricLoading, setMetricLoading] = useState(false);
 
@@ -102,14 +104,28 @@ export default function InstanceDrawer({ instanceId, onClose, onActionDone }: Pr
     setMetricLoading(true);
     setMetricData(null);
     try {
-      const d = await apiFetch<MetricData>(`/api/cloud/aliyun/instances/${encodeURIComponent(instanceId)}/metrics?metric=${encodeURIComponent(m)}&length=60`);
-      setMetricData(d);
+      if (metricRange === '1h') {
+        // 短范围：实时 60 点接口（GetMetrics / 云监控）
+        const d = await apiFetch<MetricData>(`/api/cloud/aliyun/instances/${encodeURIComponent(instanceId)}/metrics?metric=${encodeURIComponent(m)}&length=60`);
+        setMetricData(d);
+      } else {
+        // 长范围：TSDB 历史（采集器每 5 分钟写入的 pai_dsw_gpu_utilization）
+        const d = await apiFetch<{ ok: boolean; count?: number; points?: MetricPoint[]; error?: string }>(
+          `/api/cloud/aliyun/instances/${encodeURIComponent(instanceId)}/metrics/history?range=${metricRange}&metric=${encodeURIComponent(m)}`);
+        const pts = Array.isArray(d.points) ? d.points : [];
+        setMetricData({
+          ok: d.ok !== false, count: pts.length,
+          latest: pts.length ? pts[pts.length - 1] : null,
+          points: pts,
+          error: d.error,
+        });
+      }
     } catch (err) {
       setMetricData({ ok: false, error: err instanceof Error ? err.message : String(err) });
     } finally {
       setMetricLoading(false);
     }
-  }, [instanceId]);
+  }, [instanceId, metricRange]);
 
   useEffect(() => { void loadMetric(metric); }, [loadMetric, metric]);
 
@@ -285,6 +301,18 @@ export default function InstanceDrawer({ instanceId, onClose, onActionDone }: Pr
                   <option value="CARD_GPU_DUTY_CYCLE">GPU 利用率（单卡）</option>
                   <option value="QUOTA_GPU_ACCELERATOR_DUTTY_UTIL">配额 GPU 利用率</option>
                   <option value="NODE_GPU_ACCELERATOR_DUTTY_UTIL">节点 GPU 利用率</option>
+                </select>
+                <select
+                  aria-label="时间范围"
+                  data-testid="metric-range"
+                  value={metricRange}
+                  onChange={(e) => setMetricRange(e.target.value as '1h' | '24h' | '7d' | '30d')}
+                  className="text-[10px] bg-dark-800 border border-dark-700 rounded px-1.5 py-0.5 text-dark-300 outline-none focus:border-sky-500/60"
+                >
+                  <option value="1h">最近 1 小时</option>
+                  <option value="24h">24 小时</option>
+                  <option value="7d">7 天</option>
+                  <option value="30d">30 天</option>
                 </select>
               </div>
 
