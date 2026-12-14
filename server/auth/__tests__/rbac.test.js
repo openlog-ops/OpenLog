@@ -130,3 +130,36 @@ describe('deny', () => {
     expect(res.body).toMatchObject({ code: 'FORBIDDEN', requiredPermission: 'cloud.stop_job', currentRole: 'viewer' });
   });
 });
+
+/**
+ * ★挂载清单的权限（缺陷修复，2026-12-14）
+ *
+ * 缺陷：`applicant` 角色的权限只有 `apply.request`，而 `/api/mounts`
+ * 没被登记 → 落到默认规则「读要 cloud.view」→ 申请页拿不到挂载清单 →
+ * 而 v3/v0.4 都要求「必须选至少一个授权挂载」→ **申请根本提交不了**。
+ *
+ * 三处各自都"对"，合起来就是：唯一被设计为「提交申请」的角色，进不去提交前置。
+ */
+describe('★/api/mounts：申请者与平台侧都能读（anyOf）', () => {
+  it('GET /api/mounts 返回 anyOf，含 cloud.view 与 apply.request', () => {
+    const r = requiredPermission('GET', '/api/mounts');
+    expect(r.anyOf).toEqual(['cloud.view', 'apply.request']);
+  });
+
+  it('子路径同样适用', () => {
+    expect(requiredPermission('GET', '/api/mounts/abc').anyOf)
+      .toEqual(['cloud.view', 'apply.request']);
+  });
+
+  it('★写操作不走 anyOf —— POST 仍要 cloud.operate', () => {
+    const r = requiredPermission('POST', '/api/mounts');
+    expect(r.anyOf).toBeUndefined();
+    expect(r.permission).toBe('cloud.operate');
+  });
+
+  it('云服务路由不受影响（仍要 cloud.view，没被 anyOf 放宽）', () => {
+    const r = requiredPermission('GET', '/api/cloud/aliyun/jobs');
+    expect(r.anyOf).toBeUndefined();
+    expect(r.permission).toBe('cloud.view');
+  });
+});

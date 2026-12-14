@@ -40,6 +40,24 @@ const OVERRIDES = [
   { pattern: /^\/api\/cloud\/aliyun\/digest\/send$/, permission: 'cloud.digest' },
   { pattern: /^\/api\/cloud\//, permission: 'cloud.view' },
 
+  // ── 算力申请的挂载清单 ────────────────────────────────────
+  /**
+   * 申请页必须先拿到挂载清单才能提交（v3/v0.4 都要求「必须选至少一个授权挂载」），
+   * 所以 `/api/mounts` 属于**申请链路的前置**，不是云服务观测面。
+   *
+   * 但也不能简单降到 `apply.request`：平台侧的人（只有 cloud.view）同样要看挂载。
+   * 因此这条规则用「任一权限即可」（anyOf），两个角色都能过。
+   *
+   * 安全性由接口自身保证：`listVisibleMounts` 按可见性过滤，
+   * `publicMount` 只返回白名单字段（id/name/kind/containerPath/writable/configVersion），
+   * **不返回后端存储地址**。
+   */
+  {
+    pattern: /^\/api\/mounts(\/|$)/,
+    methods: ['GET'],
+    anyOf: ['cloud.view', 'apply.request'],
+  },
+
   // ── 其它模块 ──────────────────────────────────────────────
   { pattern: /^\/api\/remote\/servers(\/|$)/, methods: ['GET'], permission: 'cloud.view' },
   { pattern: /^\/api\/remote\/servers(\/|$)/, permission: 'remote.manage' },
@@ -85,6 +103,15 @@ export function requiredPermission(method, pathname) {
   for (const rule of OVERRIDES) {
     if (rule.methods && !rule.methods.includes(verb)) continue;
     if (rule.pattern.test(path)) {
+      // anyOf：拥有其中**任一**权限即可（用于「两类角色都需要、但理由不同」的接口）
+      if (Array.isArray(rule.anyOf) && rule.anyOf.length) {
+        return {
+          permission: rule.anyOf[0],
+          anyOf: [...rule.anyOf],
+          rootOnly: Boolean(rule.rootOnly),
+          note: rule.note || '',
+        };
+      }
       return { permission: rule.permission, rootOnly: Boolean(rule.rootOnly), note: '' };
     }
   }
@@ -120,7 +147,7 @@ export function rbacMiddleware({ getCustomRoles, getBuiltinOverrides } = {}) {
     if (!auth || !auth.role) {
       return res.status(401).json({ error: '未认证', code: 'UNAUTHENTICATED' });
     }
-    const { permission, rootOnly } = requiredPermission(req.method, req.path);
+    const { permission, anyOf, rootOnly } = requiredPermission(req.method, req.path);
 
     // 本人操作（看自己/改自己密码）：登录即可
     if (permission === null) return next();
@@ -148,9 +175,18 @@ export function rbacMiddleware({ getCustomRoles, getBuiltinOverrides } = {}) {
     if (rootOnly) {
       return isRoot ? next() : deny(res, { permission: 'root', role: auth.role, hint: '该能力仅 root 可执行' });
     }
-    if (!permissions.has(permission)) {
-      return deny(res, { permission, role: auth.role });
-    }
+      /**
+       * `anyOf` 语义：拥有任一即可。
+       * 用于「两类角色都需要看、但所需能力不同的接口」
+       * （如 /api/mounts：申请者靠 apply.request、平台侧靠 cloud.view）。
+       */
+      if (Array.isArray(anyOf) && anyOf.length) {
+        if (!anyOf.some((p) => permissions.has(p))) {
+          return deny(res, { permission: anyOf.join(' 或 '), role: auth.role });
+        }
+      } else if (!permissions.has(permission)) {
+        return deny(res, { permission, role: auth.role });
+      }
     // 把解析结果挂到 req 上，路由内可复用（避免重复查角色表）
     req.authz = { isRoot, permissions };
     return next();
