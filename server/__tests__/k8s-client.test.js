@@ -1,3 +1,7 @@
+// secret-scan: allow -- 本文件含自签 TLS 证书与测试私钥，仅用于 mTLS 握手测试；
+// 不是任何系统的凭据，且被 .dockerignore 排除（server/__tests__ 不进镜像）。
+// 未改成运行时生成的原因：需要匹配的 cert+key 对，node:crypto 不能签发 X.509，
+// 要引入 selfsigned 或依赖 openssl CLI（macOS LibreSSL 与 CI alpine 行为不一致）。
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import https from 'node:https';
 import { createK8sClient } from '../k8s/client.js';
