@@ -133,3 +133,61 @@ describe('拦截文案：必须带数字与 workload 数', () => {
     expect(text).toMatch(/规则 R3/);
   });
 });
+
+describe('★显示名回查：覆盖「云端已建但本地没拿到 JobId」', () => {
+  it('unconfirmed 且无 workload_id 的任务，按显示名计入占用', async () => {
+    await clear();
+    // 造一条 unconfirmed 的提交记录（无 workload_id）
+    await dbm.getDb().run(
+      `INSERT INTO app_requests (id, user_id, title, status, priority_level, workload_id, gpu, replicas)
+       VALUES (?,?,?,?,?,?,?,?)`,
+      'req-unconf-1', 'u1', '27B 微调', 'approved', 'P0', null, 16, 1,
+    );
+    await dbm.getDb().run(
+      `INSERT INTO app_submissions (id, request_id, spec_version, state, client_token, attempt, started_at)
+       VALUES (?,?,?,?,?,?,?)`,
+      'sub-unconf-1', 'req-unconf-1', 1, 'unconfirmed', 't', 1, Math.floor(Date.now() / 1000),
+    );
+
+    // 云端确实有一个任务，名字符合 openlog-<title>-<id前8>
+    const liveName = 'openlog-27B 微调-req-unco';   // requestId 前 8 位 = 'req-unco'
+    const u = await resolveZoneUsage({
+      listWorkloads: async () => [{ id: 'job-x', name: liveName }],
+    });
+    expect(u.ok).toBe(true);
+    expect(u.p0InUseCards).toBe(16);      // 被算进去了
+    expect(u.p0ActiveCount).toBe(1);
+  });
+
+  it('★对照：云端没有对应名字时，不计占用（不虚增）', async () => {
+    await clear();
+    await dbm.getDb().run(
+      `INSERT INTO app_requests (id, user_id, title, status, priority_level, workload_id, gpu, replicas)
+       VALUES (?,?,?,?,?,?,?,?)`,
+      'req-unconf-2', 'u1', '别的任务', 'approved', 'P0', null, 16, 1,
+    );
+    await dbm.getDb().run(
+      `INSERT INTO app_submissions (id, request_id, spec_version, state, client_token, attempt, started_at)
+       VALUES (?,?,?,?,?,?,?)`,
+      'sub-unconf-2', 'req-unconf-2', 1, 'unconfirmed', 't', 1, Math.floor(Date.now() / 1000),
+    );
+
+    const u = await resolveZoneUsage({
+      listWorkloads: async () => [{ id: 'job-y', name: 'openlog-完全不相干-zzzzzzzz' }],
+    });
+    expect(u.p0InUseCards).toBe(0);
+  });
+
+  it('有 workload_id 时仍优先按 id 匹配（不因名字不同而漏算）', async () => {
+    await clear();
+    await dbm.getDb().run(
+      `INSERT INTO app_requests (id, user_id, title, status, priority_level, workload_id, gpu, replicas)
+       VALUES (?,?,?,?,?,?,?,?)`,
+      'req-idmatch', 'u1', 't', 'approved', 'P0', 'job-exact', 8, 1,
+    );
+    const u = await resolveZoneUsage({
+      listWorkloads: async () => [{ id: 'job-exact', name: '完全不同的名字' }],
+    });
+    expect(u.p0InUseCards).toBe(8);
+  });
+});

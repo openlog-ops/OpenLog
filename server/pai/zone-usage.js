@@ -25,12 +25,23 @@
 import { getDb } from '../db/index.js';
 import { P0_ADMITTED_LEVEL, P0_CARDS, NORMAL_POOL_CARDS } from './admission.js';
 
-/** 本库中「已提交且未确认结束」的申请（有 workload_id 就说明提交过）。 */
+/**
+ * 本库中「可能已经占用算力」的申请。
+ *
+ * **不只看 `workload_id` 非空的**：`settleSubmitted` 在「云端成功但没拿到 JobId」时
+ * 会把提交转成 `unconfirmed` 而**不写 workload_id** —— 那种任务可能真的在跑，
+ * 只按 workload_id 求交的话它完全不可见，P0 区就可能被超卖。
+ *
+ * 所以候选集 = 有 workload_id 的 ∪ 有活跃提交记录（submitting/unconfirmed）的。
+ */
 export async function listSubmittedRequests(db = null) {
   const conn = db || getDb();
   return conn.all(
-    "SELECT id, priority_level, workload_id, gpu, replicas FROM app_requests "
-    + "WHERE status IN ('approved','expired') AND workload_id IS NOT NULL AND TRIM(workload_id) <> ''",
+    "SELECT r.id, r.title, r.priority_level, r.workload_id, r.gpu, r.replicas FROM app_requests r "
+    + "WHERE r.status IN ('approved','expired') "
+    + "  AND ( (r.workload_id IS NOT NULL AND TRIM(r.workload_id) <> '') "
+    + "        OR EXISTS (SELECT 1 FROM app_submissions s WHERE s.request_id = r.id "
+    + "                   AND s.state IN ('submitting','unconfirmed')) )",
   );
 }
 
@@ -59,15 +70,29 @@ export async function resolveZoneUsage({ listWorkloads, db = null } = {}) {
   }
 
   const liveIds = new Set(live.map((w) => String(w?.id || '')).filter(Boolean));
+  /**
+   * 同时按**显示名**建立索引。
+   *
+   * 显示名形如 `openlog-<title前40>-<requestId前8>`（见 reconcile.js 的 expectedWorkloadName），
+   * 里面带 requestId 前缀 —— 所以「云端有任务、但本地没写回 JobId」的情况
+   * （典型：`unconfirmed`）也能反查回本库行，从而得到 priority_level。
+   * 不建这个索引的话，这类任务的占用完全不可见。
+   */
+  const liveNames = new Set(live.map((w) => String(w?.name || '')).filter(Boolean));
   const rows = await listSubmittedRequests(db).catch(() => null);
   if (!rows) return { ok: false, error: '读取本库已提交申请失败' };
 
   let p0InUseCards = 0; let p0ActiveCount = 0;
   let normalInUseCards = 0; let normalActiveCount = 0;
 
+  const { expectedWorkloadName } = await import('../auth/reconcile.js');
+
   for (const r of rows) {
     const wid = String(r.workload_id || '').trim();
-    if (!liveIds.has(wid)) continue;   // 已结束/已消失 → 不计占用
+    const byId = wid && liveIds.has(wid);
+    // 没有可用 JobId 时，用显示名回查（覆盖 unconfirmed：云端可能已建但本地没拿到 id）
+    const byName = !byId && liveNames.has(expectedWorkloadName({ title: r.title }, r.id));
+    if (!byId && !byName) continue;    // 已结束/已消失 → 不计占用
     const cards = (Number(r.replicas) || 1) * (Number(r.gpu) || 0);
     if (String(r.priority_level) === P0_ADMITTED_LEVEL) {
       p0InUseCards += cards; p0ActiveCount += 1;
