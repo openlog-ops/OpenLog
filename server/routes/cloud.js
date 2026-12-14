@@ -1,3 +1,4 @@
+import { computeFreshness } from '../pai/cms.js';
 import { registerSizing } from '../pai/sizing.js';
 /**
  * 云服务路由 —— 公有云账号与算力观测（目前只有阿里云 PAI）。
@@ -41,6 +42,7 @@ import {
   createInstanceShutdownTimer, deleteInstanceShutdownTimer, getInstanceShutdownTimer,
   getMetrics,
   buildMetricsDimensions,
+  metricsTimeWindow,
 } from '../pai/dsw.js';
 
 // 只读约束：本路由只用 listInstances / getIdleInstanceCuller 两个封装，
@@ -851,8 +853,24 @@ export default function createCloudRouter({ ensureSettings, saveSettings }) {
       });
     }
 
+    /**
+     * **必须显式给时间窗**：不传 StartTime/EndTime 时接口返回的是一段**很旧**的数据。
+     * 2026-12-14 实测（同一实例、同一时刻）：
+     * ```
+     * 不传时间 length=60   → 10:49–11:03Z（最新点距今 46 分钟）
+     * 不传时间 length=200  → 08:29–09:18Z（距今 151 分钟）
+     * 显式 now-1h..now     → 10:49–11:48Z（距今 1 分钟）   ← 正确
+     * ```
+     * 所以「最新点落后 46 分钟」不是平台延迟，是**没传时间窗**造成的；
+     * 而且不传时间时 Length 还会改变返回哪一段（60 与 200 起点不同），不可依赖。
+     */
+    const wantPoints = Math.max(1, Number(length) || 30);
+    const { startTime, endTime, periodSec } = metricsTimeWindow({ wantPoints, periodSec: Number(req.query.period) || 60 });
+    const endMs = Date.parse(endTime);
     const r = await getMetrics({
-      credentials, regionId, workspaceId, instanceId, metricName, length, dimensions,
+      credentials, regionId, workspaceId, instanceId, metricName, dimensions,
+      startTime, endTime, period: periodSec,
+      length: 1440,                // 单页上限，覆盖整个窗口，避免分页截断
     });
 
     if (!r.ok) {
@@ -879,13 +897,23 @@ export default function createCloudRouter({ ensureSettings, saveSettings }) {
       .filter((x) => x.ts > 0)
       .sort((a, b) => a.ts - b.ts);
 
+    /** 只要最近的 wantPoints 个点（UI 的 length 语义） */
+    const recent = points.slice(-wantPoints);
+    const latestTs = points.length ? points[points.length - 1].ts : 0;
+    const freshness = computeFreshness({
+      latestSampleTs: latestTs, endTimeMs: endMs, periodMs: periodSec * 1000,
+    });
+
     res.json({
       ok: true,
       metric: metricName,
       label: (METRIC_OPTIONS.find((m) => m.key === metricName) || {}).label || metricName,
-      count: points.length,
-      latest: points.length ? points[points.length - 1] : null,
-      points,
+      count: recent.length,
+      latest: recent.length ? recent[recent.length - 1] : null,
+      points: recent,
+      // 与 live / attribution 同一套新鲜度口径（阈值 2 period）
+      ...freshness,
+      window: { startTime, endTime, period: periodSec },
     });
   });
 

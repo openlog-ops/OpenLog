@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 /**
  * PAI-DSW 客户端契约测试。
  *
@@ -15,6 +16,7 @@ import {
   getInstanceMetrics,
   getMetrics,
   buildMetricsDimensions,
+  metricsTimeWindow,
   getIdleInstanceCuller,
   getInstanceShutdownTimer,
   listInstanceStatistics,
@@ -367,5 +369,44 @@ describe('★GetMetrics 的 Dimensions', () => {
   it('不传 dimensions 时不带该参数（保持旧行为，不伪造一个假维度）', async () => {
     await getMetrics({ credentials: CRED, regionId: R, instanceId: 'dsw-abc1', metricName: 'm' });
     expect(new URL(lastCall().url).searchParams.has('Dimensions')).toBe(false);
+  });
+});
+
+/**
+ * ★单实例指标的时间窗（2026-12-14 实测）
+ *
+ * 不传 StartTime/EndTime 时接口返回的是一段**很旧**的数据（实测：最新点距今 46 分钟；
+ * length=200 时甚至 151 分钟，且起点还随 Length 变）。显式传窗口后最新点只差 1 分钟。
+ * 所以「46 分钟延迟」是参数问题，不是平台延迟。
+ */
+describe('★单实例指标的时间窗', () => {
+  it('至少 1 小时，且 end 约等于现在', () => {
+    const now = Date.parse('2026-12-14T11:48:00.000Z');
+    const w = metricsTimeWindow({ wantPoints: 5, periodSec: 60, nowMs: now });
+    expect(w.endTime).toBe('2026-12-14T11:48:00.000Z');
+    expect(Date.parse(w.endTime) - Date.parse(w.startTime)).toBe(3_600_000);
+    expect(w.periodSec).toBe(60);
+  });
+
+  it('点数多时窗口跟着变大（每张卡一条序列）', () => {
+    const now = Date.parse('2026-12-14T11:48:00.000Z');
+    const w = metricsTimeWindow({ wantPoints: 120, periodSec: 60, nowMs: now });
+    expect(w.windowMs).toBe(120 * 60 * 1000);
+    expect(Date.parse(w.endTime) - Date.parse(w.startTime)).toBe(120 * 60 * 1000);
+  });
+
+  it('period 小于 30 秒按 30 秒算（避免窗口过窄拿到 0 个点）', () => {
+    const w = metricsTimeWindow({ wantPoints: 5, periodSec: 5, nowMs: Date.now() });
+    expect(w.periodSec).toBe(30);
+  });
+
+  it('★源码守卫：路由调用 getMetrics 时必须传 startTime/endTime（不传会拿到旧数据）', () => {
+    const src = fs.readFileSync(new URL('../../routes/cloud.js', import.meta.url), 'utf8');
+    // 找到 /instances/:id/metrics 里的 getMetrics 调用块
+    const idx = src.indexOf("'/api/cloud/aliyun/instances/:id/metrics'");
+    expect(idx).toBeGreaterThan(0);
+    const block = src.slice(idx, idx + 4000);
+    expect(block, '路由必须传 startTime').toMatch(/startTime/);
+    expect(block, '路由必须传 endTime').toMatch(/endTime/);
   });
 });

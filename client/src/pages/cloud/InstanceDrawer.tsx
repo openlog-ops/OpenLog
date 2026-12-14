@@ -58,6 +58,9 @@ interface MetricData {
   metric?: string;
   label?: string;
   count?: number;
+  stale?: boolean;
+  dataAgeMinutes?: number | null;
+  thresholdMinutes?: number | null;
   latest?: MetricPoint | null;
   points?: MetricPoint[];
   permission?: { action: string; hint: string } | null;
@@ -319,6 +322,12 @@ export default function InstanceDrawer({ instanceId, onClose, onActionDone }: Pr
                       该实例暂无指标 —— 实例可能刚创建/未运行，或云监控尚未产生该指标
                     </p>
                   )}
+                    {metricData.stale && (
+                      <p className="text-[10px] text-amber-300/90 mt-1" data-testid="metrics-stale">
+                        ⚠ 数据陈旧：最新采样点距今 <span className="font-mono">{metricData.dataAgeMinutes ?? '—'}</span> 分钟
+                        {metricData.thresholdMinutes != null && (<> （超过阈值 <span className="font-mono">{metricData.thresholdMinutes}</span> 分钟）</>)}
+                      </p>
+                    )}
                 </div>
               )}
             </section>

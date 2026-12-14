@@ -399,6 +399,31 @@ export function getInstanceMetrics({
  * 没有 PodName（实例未运行/刚创建）时返回 null —— 调用方据此报「暂无指标」，
  * 而不是拿缺字段的 Dimensions 去打接口（那样只会得到参数错误，看不出是「没数据」）。
  */
+/**
+ * 单实例指标的时间窗。
+ *
+ * **必须显式给 StartTime/EndTime** —— 不传时接口返回的是一段很旧的数据：
+ * ```
+ * 不传时间 length=60   → 最新点距今 46 分钟
+ * 不传时间 length=200  → 距今 151 分钟（起点还随 Length 变）
+ * 显式 now-1h..now     → 距今 1 分钟
+ * ```
+ * 所以「最新点落后 46 分钟」是**没传时间窗**，不是平台延迟。
+ *
+ * 窗口按「每张卡一条序列」估：wantPoints 个点 × period 秒，至少 1 小时。
+ */
+export function metricsTimeWindow({ wantPoints = 30, periodSec = 60, nowMs = Date.now() } = {}) {
+  const period = Math.max(30, Number(periodSec) || 60);
+  const want = Math.max(1, Number(wantPoints) || 30);
+  const windowMs = Math.max(3_600_000, want * period * 1000);
+  return {
+    startTime: new Date(nowMs - windowMs).toISOString(),
+    endTime: new Date(nowMs).toISOString(),
+    periodSec: period,
+    windowMs,
+  };
+}
+
 export function buildMetricsDimensions({ instance, regionId, instanceId } = {}) {
   const tenantId = instance?.TenantId;
   const pod = instance?.PodName;
