@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest';
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import {
-  hasSample, latestSampledDay, missingSampleDays, type DailyUsageItem,
+  hasSample, latestSampledDay, missingSampleDays, buildTrendSegments, niceMax, type DailyUsageItem,
 } from '../../../utils/dailyUsage';
 
 // ── 纯函数 ────────────────────────────────────────────────
@@ -76,10 +76,10 @@ describe('★DOM：无采样日不画成 0 卡空转', () => {
   it('6 个无采样日渲染为「无采样」标记，而不是红柱', async () => {
     const el = await renderComponent();
     expect(el.querySelectorAll('[data-testid="daily-usage-nosample"]')).toHaveLength(6);
-    expect(el.querySelectorAll('[data-testid="daily-usage-bar-idle-sampled"]')).toHaveLength(1);
+    expect(el.querySelectorAll('[data-testid="daily-usage-idle-point"]')).toHaveLength(1);
     // hover 文案说明原因
     const first = el.querySelector('[data-testid="daily-usage-nosample"]')!;
-    expect(first.getAttribute('title')).toContain('无采样');
+    expect(first.querySelector('title')!.textContent).toContain('无采样');
   });
 
   it('★「最近一天」指向有采样的那天（12-14），不是无采样的最后一条', async () => {
@@ -102,6 +102,81 @@ describe('★DOM：无采样日不画成 0 卡空转', () => {
     apiFetch.mockResolvedValue({ ok: true, items: [row('2026-12-13', 0), row('2026-12-14', 0)], days: 2 });
     const el = await renderComponent();
     expect(el.textContent).toContain('尚无采集数据');
-    expect(el.querySelectorAll('[data-testid="daily-usage-bar-idle-sampled"]')).toHaveLength(0);
+    expect(el.querySelectorAll('[data-testid="daily-usage-idle-point"]')).toHaveLength(0);
+  });
+});
+
+// ── 折线：分段（无采样日断线）────────────────────────────
+describe('buildTrendSegments：无采样日断线', () => {
+  it('中间断一天 → 分成两段（不是一条斜线连过去）', () => {
+    const items = [row('d1', 5, 1, 10), row('d2', 0), row('d3', 5, 2, 20)];
+    const segs = buildTrendSegments(items, (d) => d.avgUtilization);
+    expect(segs).toHaveLength(2);
+    expect(segs[0].map((p) => p.day)).toEqual(['d1']);
+    expect(segs[1].map((p) => p.day)).toEqual(['d3']);
+    expect(segs[0][0].index).toBe(0);
+    expect(segs[1][0].index).toBe(2);   // 仍占原下标 → x 位置不压缩
+  });
+
+  it('连续有采样 → 一段；全部无采样 → 0 段', () => {
+    const items = [row('d1', 5, 1, 10), row('d2', 5, 2, 20)];
+    expect(buildTrendSegments(items, (d) => d.avgUtilization)).toHaveLength(1);
+    expect(buildTrendSegments([row('d1', 0), row('d2', 0)], (d) => d.avgUtilization)).toHaveLength(0);
+  });
+
+  it('值为 null（有采样但 avgUtilization=null）也断开', () => {
+    const items = [row('d1', 5, 1, null), row('d2', 5, 1, 10)];
+    const segs = buildTrendSegments(items, (d) => d.avgUtilization);
+    expect(segs).toHaveLength(1);
+    expect(segs[0][0].day).toBe('d2');
+  });
+});
+
+describe('niceMax', () => {
+  it('向上取到 5 的倍数；0 → 1', () => {
+    expect(niceMax([3.2])).toBe(5);
+    expect(niceMax([0])).toBe(1);
+    expect(niceMax([55])).toBe(60);
+  });
+});
+
+describe('★DOM：折线图（y 轴 / hover / 断线）', () => {
+  const GAP_DAYS = [
+    row('2026-12-10', 5, 1, 10),
+    row('2026-12-11', 5, 2, 20),
+    row('2026-12-12', 0),                 // 断点
+    row('2026-12-13', 5, 3, 30),
+    row('2026-12-14', 5, 4, 40),
+  ];
+
+  it('★ 无采样日断线：两段 polyline（不是一条连过去）', async () => {
+    apiFetch.mockResolvedValue({ ok: true, items: GAP_DAYS, days: 3 });
+    const el = await renderComponent();
+    const segs = el.querySelectorAll('[data-testid="daily-usage-idle-segment"]');
+    expect(segs).toHaveLength(2);
+    // 两段各 2 个点 → 2 条 polyline；断点那天不连
+  });
+
+  it('★ y 轴有 3 条刻度线（0 / 中值 / 最大值）', async () => {
+    apiFetch.mockResolvedValue({ ok: true, items: SEVEN_DAYS, days: 7 });
+    const el = await renderComponent();
+    const texts = [...el.querySelectorAll('svg text')].map((t) => t.textContent);
+    expect(texts).toContain('0');
+    expect(texts.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('★ hover 值：采样点的命中区带 title（日期 · 值）', async () => {
+    apiFetch.mockResolvedValue({ ok: true, items: SEVEN_DAYS, days: 7 });
+    const el = await renderComponent();
+    const hit = el.querySelector('[data-testid="daily-usage-idle-point"]');
+    expect(hit).toBeTruthy();
+    expect(hit!.querySelector('title')!.textContent).toContain('2026-12-14');
+  });
+
+  it('无采样日的 title 写「该日无采样」', async () => {
+    apiFetch.mockResolvedValue({ ok: true, items: SEVEN_DAYS, days: 7 });
+    const el = await renderComponent();
+    const g = el.querySelector('[data-testid="daily-usage-nosample"]')!;
+    expect(g.querySelector('title')!.textContent).toContain('无采样');
   });
 });

@@ -16,7 +16,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { apiFetch } from '../../api/client';
 import {
-  hasSample, latestSampledDay, missingSampleDays, type DailyUsageItem,
+  hasSample, latestSampledDay, missingSampleDays, buildTrendSegments, niceMax, type DailyUsageItem,
 } from '../../utils/dailyUsage';
 
 interface DailyResp {
@@ -26,6 +26,77 @@ interface DailyResp {
   timezone?: string;
   error?: string;
   code?: string;
+}
+
+
+/** 折线图几何（viewBox 坐标，宽度 560 在 100% 宽的容器里缩放） */
+const CW = 560; const CH = 120; const PAD_X = 10; const PAD_TOP = 14; const PAD_BOTTOM = 20;
+
+/**
+ * 折线图：**无采样日断开不连线**（按 `buildTrendSegments` 的分段分别画 polyline）。
+ * y 轴有 0 / 中值 / 最大值三条刻度线；每天有透明命中区，hover 显示数值或「无采样」。
+ */
+function TrendChart({
+  items, pick, unit, color, testId, nosampleTestId,
+}: {
+  items: DailyUsageItem[];
+  pick: (d: DailyUsageItem) => number | null;
+  unit: string;
+  color: string;
+  testId: string;
+  nosampleTestId?: string;
+}) {
+  const n = items.length;
+  const values = items.filter((d) => hasSample(d)).map(pick).filter((v): v is number => v != null && Number.isFinite(v));
+  const yMax = niceMax(values);
+  const x = (idx: number) => (n <= 1 ? CW / 2 : PAD_X + (idx * (CW - 2 * PAD_X)) / (n - 1));
+  const y = (v: number) => CH - PAD_BOTTOM - (Math.max(0, Math.min(v, yMax)) / yMax) * (CH - PAD_TOP - PAD_BOTTOM);
+  const segs = buildTrendSegments(items, pick);
+  return (
+    <div data-testid={testId}>
+      <svg viewBox={`0 0 ${CW} ${CH}`} style={{ width: '100%', height: 'auto' }} role="img">
+        {[0, yMax / 2, yMax].map((v) => (
+          <g key={v}>
+            <line x1={0} x2={CW} y1={y(v)} y2={y(v)} stroke="#374151" strokeDasharray="2 3" strokeWidth="1" />
+            <text x={2} y={y(v) - 3} fontSize="10" fill="#6b7280">{v}</text>
+          </g>
+        ))}
+        {/* 无采样日：灰色竖带 + hover 说明（先画，避免盖住折线） */}
+        {items.map((d, idx) => (!hasSample(d) ? (
+          <g key={d.day} data-testid={nosampleTestId}>
+            <rect x={x(idx) - 4} y={PAD_TOP} width={8} height={CH - PAD_TOP - PAD_BOTTOM} fill="#1f2937" />
+            <title>{`${d.day} · 该日无采样（采集器尚未运行）`}</title>
+          </g>
+        ) : null))}
+        {/* 折线：按段画，段之间不连 */}
+        {segs.map((seg, i) => (seg.length > 1 ? (
+          <polyline
+            key={i}
+            data-testid={`${testId}-segment`}
+            points={seg.map((p) => `${x(p.index)},${y(p.value)}`).join(' ')}
+            fill="none" stroke={color} strokeWidth="2"
+          />
+        ) : null))}
+        {/* 采样点 + hover 命中区 */}
+        {segs.flat().map((p) => (
+          <g key={p.day}>
+            <circle cx={x(p.index)} cy={y(p.value)} r={2.5} fill={color} />
+            <rect
+              data-testid={`${testId}-point`}
+              x={x(p.index) - 6} y={PAD_TOP} width={12} height={CH - PAD_TOP - PAD_BOTTOM}
+              fill="transparent"
+            >
+              <title>{`${p.day} · ${p.value}${unit}`}</title>
+            </rect>
+          </g>
+        ))}
+      </svg>
+      <div className="flex justify-between text-[9px] text-dark-600 mt-0.5">
+        <span>{items[0]?.day}</span>
+        <span>{items[n - 1]?.day}</span>
+      </div>
+    </div>
+  );
 }
 
 const RANGES = [7, 14, 30] as const;
@@ -52,8 +123,6 @@ export default function DailyUsageTrend() {
 
   const items: DailyUsageItem[] = Array.isArray(data?.items) ? (data!.items as DailyUsageItem[]) : [];
   const withData = items.filter((d) => hasSample(d));
-  const maxIdle = Math.max(1, ...withData.map((d) => d.idleCards || 0));
-  const maxUtil = Math.max(1, ...withData.map((d) => d.avgUtilization ?? 0));
   const latest = latestSampledDay(items);
   const missing = missingSampleDays(items);
 
@@ -102,76 +171,37 @@ export default function DailyUsageTrend() {
             </p>
           )}
 
-          {/* 空转卡数 */}
-          {withData.length > 0 && (
-          <div>
-            <p className="text-[11px] text-dark-500 mb-1">空转卡数（当天各采样时刻的平均）</p>
-            <div className="flex items-end gap-1 h-16" data-testid="daily-usage-idle">
-              {items.map((d) => (
-                hasSample(d) ? (
-                  <div
-                    key={d.day}
-                    className="flex-1 flex flex-col justify-end"
-                    data-testid="daily-usage-bar-idle-sampled"
-                    title={`${d.day} · 空转 ${d.idleCards} 卡 · 样本 ${d.samples}`}
-                  >
-                    <div
-                      className="bg-red-500/70 rounded-t-sm min-h-[1px]"
-                      style={{ height: `${Math.max(2, (d.idleCards / maxIdle) * 100)}%` }}
-                    />
-                  </div>
-                ) : (
-                  /* 无采样：不画红柱（0 卡空转是假的）；画一根灰细线 + hover 说明 */
-                  <div
-                    key={d.day}
-                    className="flex-1 flex flex-col justify-end"
-                    data-testid="daily-usage-nosample"
-                    title={`${d.day} · 该日无采样（采集器尚未运行）`}
-                  >
-                    <div className="bg-dark-700 rounded-t-sm h-[2px]" />
-                  </div>
-                )
-              ))}
+          {/* 空转卡数（折线，无采样日断线） */}
+            {withData.length > 0 && (
+            <div>
+              <p className="text-[11px] text-dark-500 mb-1">空转卡数（当天各采样时刻的平均）</p>
+              <TrendChart
+                items={items}
+                pick={(d) => d.idleCards}
+                unit=" 卡"
+                color="#ef4444"
+                testId="daily-usage-idle"
+                nosampleTestId="daily-usage-nosample"
+              />
             </div>
-            <div className="flex justify-between text-[9px] text-dark-600 mt-1">
-              <span>{items[0].day}</span>
-              <span>{items[items.length - 1].day}</span>
-            </div>
-          </div>
-          )}
+            )}
 
-          {/* 平均利用率 */}
-          {withData.length > 0 && (
-          <div>
-            <p className="text-[11px] text-dark-500 mb-1">平均利用率（%）</p>
-            <div className="flex items-end gap-1 h-16" data-testid="daily-usage-util">
-              {items.map((d) => (
-                hasSample(d) && d.avgUtilization != null ? (
-                  <div
-                    key={d.day}
-                    className="flex-1 flex flex-col justify-end"
-                    title={`${d.day} · 平均利用率 ${d.avgUtilization}% · 样本 ${d.samples}`}
-                  >
-                    <div
-                      className="bg-sky-500/70 rounded-t-sm min-h-[1px]"
-                      style={{ height: `${Math.max(2, (d.avgUtilization / maxUtil) * 100)}%` }}
-                    />
-                  </div>
-                ) : (
-                  <div
-                    key={d.day}
-                    className="flex-1 flex flex-col justify-end"
-                    title={`${d.day} · 该日无采样（采集器尚未运行）`}
-                  >
-                    <div className="bg-dark-700 rounded-t-sm h-[2px]" />
-                  </div>
-                )
-              ))}
+            {/* 平均利用率（折线，无采样日断线） */}
+            {withData.length > 0 && (
+            <div>
+              <p className="text-[11px] text-dark-500 mb-1">平均利用率（%）</p>
+              <TrendChart
+                items={items}
+                pick={(d) => d.avgUtilization}
+                unit="%"
+                color="#38bdf8"
+                testId="daily-usage-util"
+                nosampleTestId="daily-usage-nosample-util"
+              />
             </div>
-          </div>
-          )}
+            )}
 
-          {/* 汇总说明：无采样的天数必须说出来，否则读者会以为趋势是平线 */}
+            {/* 汇总说明：无采样的天数必须说出来，否则读者会以为趋势是平线 */}
           {missing > 0 && (
             <p className="text-[10px] text-dark-500" data-testid="daily-usage-missing">
               近 {items.length} 天中有 <span className="font-mono">{missing}</span> 天无采样
