@@ -235,15 +235,29 @@ console.log('=== ① 重复标题 ===');
 // ── ② 过期标记 ──────────────────────────────────────────
 console.log('=== ② 过期标记 ===');
 {
+  /**
+   * 只把「标记式」出现算作残留：
+   *   · 行首（允许列表符号/序号），即它本身就是一条待办
+   *   · 或关键词后紧跟冒号，即 `TODO: xxx`
+   *
+   * 不这么收口会误报：`deploy/images/MANIFEST.md` 里有一句
+   * 「（原为 TODO 桩）」—— 那是在描述历史，不是未完成项。
+   * 误报会训练人忽略整份报告（与 prepush-scan 那条同一道理）。
+   */
   const STALE = ['需要你决定', '待定', 'TODO', '待补', 'FIXME'];
+  const esc = (w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const markerRe = new RegExp(
+    `^\\s*(?:[-*+]\\s+|\\d+\\.\\s+)?(?:${STALE.map(esc).join('|')})(?![^\\s])|(?:${STALE.map(esc).join('|')})\\s*[:：]`,
+  );
   let hit = false;
   for (const kw of STALE) {
-    const n = count(kw);
-    if (!n) continue;
+    const lines2 = lines.map((l, i) => [String(l), i + 1]).filter(([l]) => l.includes(kw));
+    const hits = lines2.filter(([l]) => markerRe.test(l));
+    if (!hits.length) continue;
     hit = true;
     hardErrors += 1;
-    console.log(`  ✗ 残留「${kw}」${n} 处`);
-    where(kw).forEach((l) => console.log(l));
+    console.log(`  ✗ 残留「${kw}」${hits.length} 处`);
+    hits.forEach(([l, no]) => console.log(`      L${no}: ${l.trim().slice(0, 80)}`));
   }
   if (!hit) console.log('  ✓ 无过期标记');
 }
@@ -322,6 +336,7 @@ console.log('=== ⑤.5 ignore 区 ===');
 // ── ⑥ 结构指纹 ──────────────────────────────────────────
 console.log('=== ⑥ 结构指纹 ===');
 /** 标题数在退出判定里要用，所以提到块外 */
+const h1 = lines.filter((l) => /^#\s/.test(l)).length;
 const h2 = lines.filter((l) => /^##\s/.test(l)).length;
 const h3 = lines.filter((l) => /^###\s/.test(l)).length;
 console.log(`  二级标题 ${h2} / 三级标题 ${h3}`);
@@ -347,8 +362,16 @@ const NOT_COVERED = [];
 if (totalLines === 0) {
   NOT_COVERED.push('文件是空的（0 行）—— 未检查任何内容');
 }
-if (totalLines > 0 && h2 + h3 === 0) {
-  NOT_COVERED.push('有内容但没有任何二/三级标题 —— 分节规则一条都用不上，未检查任何结构');
+/**
+ * 只有「一个标题都没有」才属于未覆盖。
+ *
+ * 曾按「二级+三级标题为 0」判定，结果把 `deploy/images/MANIFEST.md` 这类
+ * 「一个 H1 + 一张表」的平铺文档也判成未覆盖（退出码 2）——
+ * 那是误报：该文件的重复标题、数量词等检查都能正常跑，只是没有分节结构。
+ * 与 CHANGELOG 那处属同类：**规则作用域选错，把合法结构判成问题**。
+ */
+if (totalLines > 0 && h1 + h2 + h3 === 0) {
+  NOT_COVERED.push('有内容但没有任何标题 —— 结构类规则一条都用不上，未检查任何结构');
 }
 
 if (NOT_COVERED.length > 0) {
