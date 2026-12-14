@@ -87,13 +87,25 @@ describe('请求体结构', () => {
 
   it('不传时长时强制写 7 天上限（没有上限的任务会一直占卡）', () => {
     const r = buildCreateJobBody({ ...base, maxRunningMinutes: undefined });
-    expect(r.body.MaxRunningTimeMinutes).toBe(10080);
+    expect(r.body.JobMaxRunningTimeMinutes).toBe(10080);
+    expect(r.body).not.toHaveProperty('MaxRunningTimeMinutes');
   });
 
   it('时长 0 表示不限，按原值传（不是当成未填）', () => {
     const r = buildCreateJobBody({ ...base, maxRunningMinutes: 0 });
-    expect(r.body.MaxRunningTimeMinutes).toBe(0);
+    expect(r.body.JobMaxRunningTimeMinutes).toBe(0);
+    expect(r.body).not.toHaveProperty('MaxRunningTimeMinutes');
   });
+
+    it('★显式时长落到 JobMaxRunningTimeMinutes（10 分钟 → 10）', () => {
+      const r = buildCreateJobBody({ ...base, maxRunningMinutes: 10 });
+      expect(r.body.JobMaxRunningTimeMinutes).toBe(10);
+    });
+
+    it('★小数分钟向上取整（10.2 → 11），不静默截断', () => {
+      const r = buildCreateJobBody({ ...base, maxRunningMinutes: 10.2 });
+      expect(r.body.JobMaxRunningTimeMinutes).toBe(11);
+    });
 
   it('CPU / 内存按卡数给合理默认，且可被显式覆盖', () => {
     const auto = buildCreateJobBody(base).body.JobSpecs[0].ResourceConfig;

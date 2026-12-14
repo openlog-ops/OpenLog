@@ -48,7 +48,7 @@ const timeoutMin = 12;
 const regionId = process.env.OPENLOG_PAI_REGION || 'cn-wulanchabu';
 const quotaId = process.env.OPENLOG_PAI_QUOTA || '';
 // 任务用的 workspace（与 DSW 的 workspace 不是同一个）
-const workspaceId = process.env.OPENLOG_PAI_JOB_WORKSPACE || process.env.OPENLOG_PAI_WORKSPACE || '206821';
+const workspaceId = process.env.OPENLOG_PAI_JOB_WORKSPACE || process.env.OPENLOG_PAI_WORKSPACE || '';
 
 function log(msg) { console.log(msg); }
 function fail(msg) { console.error(`\n✗ ${msg}`); process.exitCode = 1; }
@@ -70,8 +70,8 @@ const spec = {
   cpuPerWorker: 8,
   memoryPerWorker: '64Gi',
   maxRunningMinutes: 10,
-  // 灵骏的 WorkspaceId 是 206821（DSW 用的是 200001，别混）
-  workspaceId: process.env.OPENLOG_PAI_JOB_WORKSPACE || process.env.OPENLOG_PAI_WORKSPACE || '206821',
+  // 灵骏任务的 WorkspaceId 与 DSW 的不同（DSW 用 200001），必须由环境变量给出，不写死在代码里
+  workspaceId,
   // 指定落点（留空则走 Auto，届时落点不可回显）
   nodeNames: smokeNode || null,
 };

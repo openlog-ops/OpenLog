@@ -39,6 +39,21 @@ interface Row {
   orgName?: string;
 }
 
+/**
+ * 受控挂载的展示形态。
+ *
+ * 只有 id（受控 ID）/ 名 / 类型 / 容器内挂载点 / 是否可写 / 配置版本。
+ * 刻意不含 uri、连接参数、凭据引用 —— 这些留在服务端。
+ */
+interface Mount {
+  id: string;
+  name: string;
+  kind: 'nas' | 'oss' | string;
+  containerPath: string;
+  writable: boolean;
+  configVersion: number;
+}
+
 interface Check { level: 'block' | 'warn' | 'info'; title: string; detail: string }
 interface Preset { id: string; label: string; replicas: number; gpu: number; cpu: number; memory: number }
 interface Admission {
@@ -90,7 +105,18 @@ export default function ApplyPage() {
     title: '', purpose: '', replicas: '1', gpu: '8', cpu: '64', memory: '512', hours: '',
     // P1-2：DLC 训练必须声明输出路径，否则产物随容器销毁
     outputPath: '',
+    /* v3：决定「跑什么」的四项 —— 镜像或模板（二选一）、启动命令、挂载、输入子路径 */
+    image: '',
+    templateId: '',
+    command: '',
+    inputPath: '',
+    mountIds: [] as string[],
   });
+  /**
+   * 受控挂载清单（服务端只下发业务展示字段）。
+   * 选的是「受控 ID」，连接参数与凭据永远不出服务端。
+   */
+  const [mounts, setMounts] = useState<Mount[]>([]);
   const [advice, setAdvice] = useState<Advice | null>(null);
   const [advising, setAdvising] = useState(false);
   const [explaining, setExplaining] = useState(false);
@@ -100,12 +126,18 @@ export default function ApplyPage() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [e, r] = await Promise.all([
+      const [e, r, m] = await Promise.all([
         apiFetch<Eligibility>('/api/requests/eligibility'),
         apiFetch<{ requests: Row[] }>('/api/requests'),
+        /**
+         * 挂载清单单独一个请求：属于「可选资源目录」，与申请列表无关。
+         * 拉失败不让整页报错 —— 还没配任何挂载时返回空列表是正常状态。
+         */
+        apiFetch<{ mounts: Mount[] }>('/api/mounts').catch(() => ({ mounts: [] as Mount[] })),
       ]);
       setElig(e);
       setRows(r.requests || []);
+      setMounts(m.mounts || []);
     } catch (err) {
       setMsg({ ok: false, text: err instanceof Error ? err.message : String(err) });
     } finally {
@@ -125,6 +157,12 @@ export default function ApplyPage() {
       cpu: Number(form.cpu), memory: Number(form.memory),
       hours: form.hours ? Number(form.hours) : null,
       outputPath: form.outputPath,
+        // v3：镜像或训练模板、启动命令、授权挂载、输入子路径一并提交
+        image: form.image.trim() || undefined,
+        templateId: form.templateId.trim() || undefined,
+        command: form.command.trim() || undefined,
+        inputPath: form.inputPath.trim() || undefined,
+        mountIds: form.mountIds,
       explain,
     };
     setLastPayload(JSON.stringify(payload));
@@ -149,6 +187,12 @@ export default function ApplyPage() {
         cpu: Number(form.cpu), memory: Number(form.memory),
         hours: form.hours ? Number(form.hours) : null,
         outputPath: form.outputPath,
+        // v3：镜像或训练模板、启动命令、授权挂载、输入子路径一并提交
+        image: form.image.trim() || undefined,
+        templateId: form.templateId.trim() || undefined,
+        command: form.command.trim() || undefined,
+        inputPath: form.inputPath.trim() || undefined,
+        mountIds: form.mountIds,
       });
       setForm({ ...form, title: '', purpose: '', hours: '' });
       setMsg({ ok: true, text: '申请已提交，等待平台审批。批准后会通知你。' });
@@ -309,6 +353,80 @@ export default function ApplyPage() {
               容器本地盘 <code className="text-dark-300">/root</code>、<code className="text-dark-300">/tmp</code> 任务结束即销毁，产物会全部丢失。
             </span>
           </label>
+          {/*
+            v3：镜像/模板、启动命令、授权挂载、输入子路径。
+            这几项决定「到底跑什么」，所以是必填 —— 缺了后端会在调 PAI 之前拒绝，
+            不再用默认镜像和 sleep 命令兜底。
+          */}
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className={label}>镜像
+              <input className={input} value={form.image} placeholder="registry/xxx:tag"
+                onChange={(e) => setForm({ ...form, image: e.target.value })} />
+              <span className="mt-1 block text-[11px] text-dark-500">
+                与「训练模板」二选一。填了镜像就不必填模板。
+              </span>
+            </label>
+            <label className={label}>训练模板 ID
+              <input className={input} value={form.templateId} placeholder="受控清单里的模板 ID"
+                onChange={(e) => setForm({ ...form, templateId: e.target.value })} />
+              <span className="mt-1 block text-[11px] text-dark-500">
+                模板由服务端解析成镜像+命令，适合固定流程。
+              </span>
+            </label>
+          </div>
+
+          <label className={label}>启动命令
+            <input className={input} value={form.command} placeholder="python train.py --epochs 3"
+              onChange={(e) => setForm({ ...form, command: e.target.value })} />
+            <span className="mt-1 block text-[11px] text-dark-500">
+              最终执行的命令。审批人可以看到并修改它，批准后按批准的那份执行。
+            </span>
+          </label>
+
+          <div>
+            <span className={label}>授权挂载（可多选）</span>
+            {mounts.length === 0 ? (
+              <p className="rounded-lg border border-dark-700/60 px-3 py-2 text-[11px] text-dark-500">
+                当前没有可用的挂载。需要管理员先配置 NAS 或 OSS 挂载，之后这里才会出现可选项。
+              </p>
+            ) : (
+              <div className="space-y-1.5 rounded-lg border border-dark-700/60 p-2">
+                {mounts.map((mo) => {
+                  const picked = form.mountIds.includes(mo.id);
+                  return (
+                    <label key={mo.id} className="flex items-start gap-2 rounded px-1 py-1 text-sm hover:bg-dark-800/40">
+                      <input type="checkbox" checked={picked} className="mt-1"
+                        onChange={(e) => setForm({
+                          ...form,
+                          mountIds: e.target.checked
+                            ? [...form.mountIds, mo.id]
+                            : form.mountIds.filter((x) => x !== mo.id),
+                        })} />
+                      <span>
+                        <span className="text-dark-200">{mo.name}</span>
+                        <span className="ml-2 text-[11px] text-dark-500">
+                          {mo.kind} · 挂载点 {mo.containerPath}
+                          {mo.writable ? ' · 可写' : ' · 只读'}
+                        </span>
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+            <span className="mt-1 block text-[11px] text-dark-500">
+              输出路径必须落在所选挂载的挂载点之下，且该挂载可写 —— 否则提交会被拒。
+            </span>
+          </div>
+
+          <label className={label}>输入子路径（可选）
+            <input className={input} value={form.inputPath} placeholder="datasets/coco"
+              onChange={(e) => setForm({ ...form, inputPath: e.target.value })} />
+            <span className="mt-1 block text-[11px] text-dark-500">
+              挂载内的相对路径，会作为数据子路径传给 PAI。
+            </span>
+          </label>
+
 
           <p className="text-xs text-dark-500">
             合计 <span className="text-dark-200">{totalCards}</span> 卡

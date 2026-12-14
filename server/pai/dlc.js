@@ -461,7 +461,7 @@ export function buildCreateJobBody(spec = {}) {
 
   // 灵骏路径必须有 ResourceId（= 配额 ID），否则 PAI 不知道往哪个资源池调度
   if (String(resourceType) === 'Lingjun' && !String(resourceId).trim()) {
-    problems.push('灵骏资源缺少 ResourceId（应为配额 ID，如 quotahzg07e59er4）');
+    problems.push('灵骏资源缺少 ResourceId（应为配额 ID，形如 quota-xxxxxxxx）');
   }
 
   if (problems.length) return { ok: false, problems };
@@ -518,7 +518,17 @@ export function buildCreateJobBody(spec = {}) {
       ...(Object.keys(envs).length ? { Envs: envs } : {}),
     }],
     UserCommand: cmd,
-    MaxRunningTimeMinutes: effectiveMinutes,
+    /**
+     * **字段名必须是 `JobMaxRunningTimeMinutes`** —— 官方 CreateJob 请求体就这么写。
+     *
+     * 这里原来写的是 `MaxRunningTimeMinutes`（少了 `Job` 前缀）。阿里云对
+     * **未知字段静默忽略**，所以这个上限从未生效过：回查 6 个由本代码创建的任务，
+     * 读回的 `JobMaxRunningTimeMinutes` 全是 0，其中应发 10 / 20 / 60 分钟的也是 0。
+     *
+     * 后果不是报错，而是「安静地没有兜底」—— 任务忘记停就一直占卡，只能靠人工发现。
+     * 所以修完必须用真实 GetJob 回读确认，不能只改单测。
+     */
+    JobMaxRunningTimeMinutes: effectiveMinutes,
     ...(dataSources.length ? { DataSources: dataSources } : {}),
   };
   return { ok: true, body, problems: [] };

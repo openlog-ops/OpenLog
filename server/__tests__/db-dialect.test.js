@@ -88,12 +88,36 @@ describe('schemaDialect —— 三种方言的类型/默认值', () => {
 });
 
 describe('buildSchemaSql —— 方言化 DDL', () => {
-  it('生成全部 11 张表（含用户、组织、角色与申请）', () => {
+  it('生成全部 13 张表 + 2 个索引（共 15 条语句）', () => {
     const sqls = buildSchemaSql('sqlite');
-    expect(sqls).toHaveLength(11);
+    /**
+     * 11 → 13 张表：新增 app_mounts（受控挂载）与 app_submissions（提交记录）
+     * +2 条索引语句：idx_app_submissions_active（部分唯一）、idx_app_submissions_request
+     * 所以 statements 总数是 15，不是 13 —— 表数量与语句数量要分开看。
+     */
+    expect(sqls).toHaveLength(15);
+    expect(sqls.filter((x) => /CREATE TABLE IF NOT EXISTS/i.test(x))).toHaveLength(13);
+    expect(sqls.filter((x) => /CREATE (UNIQUE )?INDEX/i.test(x))).toHaveLength(2);
     const joined = sqls.join('\n');
-    for (const table of ['machines', 'log_records', 'analysis_records', 'alert_configs', 'kv_store', 'skills', 'app_users', 'app_requests', 'app_role_permissions', 'app_orgs', 'app_roles']) {
+    for (const table of ['machines', 'log_records', 'analysis_records', 'alert_configs', 'kv_store', 'skills', 'app_users', 'app_requests', 'app_role_permissions', 'app_orgs', 'app_roles', 'app_mounts', 'app_submissions']) {
       expect(joined).toContain(`CREATE TABLE IF NOT EXISTS ${table}`);
+    }
+  });
+
+  it('提交记录表带「同一申请至多一条活跃记录」的部分唯一索引', () => {
+    const joined = buildSchemaSql('sqlite').join('\n');
+    expect(joined).toContain('idx_app_submissions_active');
+    // 必须限定活跃态，否则 failed 也没法重试
+    expect(joined).toMatch(/WHERE\s+state\s+IN\s*\(\s*'submitting'/);
+    for (const st of ['submitting', 'submitted', 'unconfirmed']) {
+      expect(joined).toContain(`'${st}'`);
+    }
+  });
+
+  it('受控挂载表含容器内挂载点与配置版本（路径归属校验与重审判定依赖它们）', () => {
+    const joined = buildSchemaSql('sqlite').join('\n');
+    for (const col of ['container_path', 'config_version', 'credential_ref', 'scope_type', 'writable', 'enabled']) {
+      expect(joined, col).toContain(col);
     }
   });
 

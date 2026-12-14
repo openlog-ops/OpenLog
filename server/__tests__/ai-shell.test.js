@@ -369,9 +369,20 @@ describe('runAgent —— 多步 agent 循环', () => {
   it('长命令心跳：跑满 heartbeatMs 推 command_progress，命令结束后不再推', async () => {
     const { events, send } = collector();
     const exec = vi.fn(async () => {
-      // 挂 150ms：全量测试并行时 setTimeout 会漂移，45ms 只能勉强触发 2 次，
-      // 偶发跑成 1 次（flaky）。这里留 15 倍的余量，断言仍然只要求 >=2。
-      await new Promise((resolve) => setTimeout(resolve, 150));
+      /**
+       * 等「真的收到 2 次心跳」再结束，而不是等一个固定时长。
+       *
+       * 历史：这里原本是 `setTimeout(45ms)`，后为压偶发加到 150ms。
+       * 但**本条用例真正的偶发源不是心跳次数，而是下面 `elapsedMs` 的断言**
+       * （10ms 的 setInterval 在 Date.now() 粒度下会读到 9）。
+       * 那个已单独修掉；这里的等待改成按事件推进，只是顺手把
+       * 「心跳次数依赖机器负载」这一类也一并消掉 —— 不是原来那次的根因。
+       */
+      const deadline = Date.now() + 2000;
+      while (events.filter((e) => e.type === 'command_progress').length < 2
+             && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
       return { success: true, stdout: 'slow', stderr: '', exitCode: 0 };
     });
     const result = await runAgent({
@@ -388,7 +399,21 @@ describe('runAgent —— 多步 agent 循环', () => {
     const beats = events.filter((e) => e.type === 'command_progress');
     expect(beats.length).toBeGreaterThanOrEqual(2);
     expect(beats[0].step).toBe(1);
-    expect(beats[0].elapsedMs).toBeGreaterThanOrEqual(10);
+    /**
+     * **不要断言 `elapsedMs >= heartbeatMs`。**
+     *
+     * `elapsedMs = Date.now() - cmdStartedAt`，而 10ms 的 `setInterval` 在
+     * `Date.now()` 的毫秒粒度下**可能读到 9**（定时器下界不是精确值）。
+     * 原来断言 `>= 10` 等于把下界当精确值 —— 实测 5 次里 2 次失败，
+     * 而失败信息是 `expected 9 to be greater than or equal to 10`，
+     * 看起来像「心跳没发」，实际是断言写错，极易误导排查方向。
+     *
+     * 这里断言真正要保证的不变量：
+     *   ① 它是**正数**（证明在记真实耗时，不是恒 0 的占位）
+     *   ② 后面的心跳**不比前面早**（证明在累加，不是每次重算）
+     */
+    expect(beats[0].elapsedMs).toBeGreaterThan(0);
+    expect(beats[beats.length - 1].elapsedMs).toBeGreaterThanOrEqual(beats[0].elapsedMs);
     // 心跳必须带命令原文，前端才能显示「执行中（已运行 Ns）: <cmd>」
     expect(String(beats[0].command)).toContain('du -sh');
     // 命令结束后不应再有心跳（定时器已清）

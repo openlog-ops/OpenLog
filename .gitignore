@@ -73,3 +73,7 @@ site/tmp-*
 /_*.mjs
 /_*.sh
 /_*.ps1
+# .env 备份不进入仓库（.env 里是明文 AK/SK）
+# 只匹配 env 备份，不用 *.bak.* —— 那个会静默忽略 migration.bak.sql 这类需要跟踪的文件
+.env.bak*
+deploy.env.bak*

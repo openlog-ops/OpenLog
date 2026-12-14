@@ -41,6 +41,14 @@ interface Row {
   totalCards: number;
   workloadId: string | null;
   createError: string;
+  /* ── v3 最终规格（审批人要能对照原申请与拟批准规格） ── */
+  image?: string;
+  templateId?: string;
+  command?: string;
+  inputPath?: string;
+  mountIds?: string[];
+  specVersion?: number;
+  approvedSpec?: Record<string, unknown> | null;
   /** 服务端给出的「这条现在还能不能用」（status=expired 或时间超期都会是 true） */
   expired?: boolean;
   /** 审批到期时刻（秒级时间戳），仅 approved / expired 有值 */
@@ -89,11 +97,18 @@ const input = 'w-full rounded border border-dark-700 bg-dark-950 px-2 py-1.5 tex
 const btn = 'rounded border border-dark-700 px-2.5 py-1 text-xs text-dark-300 hover:bg-dark-800 disabled:opacity-40';
 const fmt = (sec: number | null) => (sec ? new Date(sec * 1000).toLocaleString() : '—');
 
-type Draft = { replicas: string; gpu: string; cpu: string; memory: string; hours: string; outputPath: string };
+type Draft = {
+  replicas: string; gpu: string; cpu: string; memory: string; hours: string; outputPath: string;
+  /* v3：审批人可直接修「跑什么」 */
+  image: string; command: string; inputPath: string;
+};
 const draftOf = (r: Row): Draft => ({
   replicas: String(r.replicas), gpu: String(r.gpu), cpu: String(r.cpu),
   memory: String(r.memory), hours: r.hours == null ? '' : String(r.hours),
   outputPath: r.outputPath || '',
+  image: r.image || '',
+  command: r.command || '',
+  inputPath: r.inputPath || '',
 });
 
 export default function Review() {
@@ -195,6 +210,11 @@ export default function Review() {
         `/api/requests/${selected.id}/review`, 'POST',
         {
           status: 'approved',
+          /**
+           * 带上当前规格版本：服务端会与库里比对，
+           * 不一致说明「打开页面之后有人改过规格」，返回 SPEC_VERSION_CONFLICT 让人刷新。
+           */
+          specVersion: selected.specVersion ?? null,
           note,
           create: true,
           // 改过规格就把新规格带上（服务端按这个创建，不是按原申请）
@@ -204,6 +224,7 @@ export default function Review() {
               cpu: Number(draft?.cpu), memory: Number(draft?.memory),
               hours: draft?.hours ? Number(draft.hours) : null,
             },
+              image: draft?.image, command: draft?.command, inputPath: draft?.inputPath,
           } : {}),
         },
       );
@@ -344,6 +365,62 @@ export default function Review() {
                   <label className="text-[10px] text-dark-500">输出路径
                     <input className={input} value={draft?.outputPath ?? ''} placeholder="/mnt/data/…" onChange={(e) => patchDraft({ outputPath: e.target.value })} />
                   </label>
+                  <label className="text-[10px] text-dark-500 sm:col-span-2">镜像
+                    <input className={input} value={draft?.image ?? ''} placeholder="registry/xxx:tag"
+                      onChange={(e) => patchDraft({ image: e.target.value })} />
+                  </label>
+                  <label className="text-[10px] text-dark-500 sm:col-span-2">启动命令
+                    <input className={input} value={draft?.command ?? ''} placeholder="python train.py"
+                      onChange={(e) => patchDraft({ command: e.target.value })} />
+                  </label>
+                  <label className="text-[10px] text-dark-500">输入子路径
+                    <input className={input} value={draft?.inputPath ?? ''} placeholder="datasets/coco"
+                      onChange={(e) => patchDraft({ inputPath: e.target.value })} />
+                  </label>
+                {/*
+                  v3：最终规格里的「跑什么」—— 镜像/模板、启动命令、挂载、输入路径。
+                  这些不在这里改（改它们等于换一个任务），但审批人必须看到，
+                  否则批的是「8 卡跑某个东西」，而具体跑什么完全不知道。
+                */}
+                <dl className="mt-2 space-y-1 rounded-lg border border-dark-700/60 px-3 py-2 text-[11px]">
+                  <div className="flex gap-2">
+                    <dt className="w-20 shrink-0 text-dark-500">镜像</dt>
+                    <dd className="text-dark-200 break-all">{selected.image || '—'}{selected.templateId ? `（模板 ${selected.templateId}）` : ''}</dd>
+                  </div>
+                  <div className="flex gap-2">
+                    <dt className="w-20 shrink-0 text-dark-500">启动命令</dt>
+                    <dd className="text-dark-200 break-all"><code>{selected.command || '—'}</code></dd>
+                  </div>
+                  <div className="flex gap-2">
+                    <dt className="w-20 shrink-0 text-dark-500">挂载</dt>
+                    <dd className="text-dark-200 break-all">
+                      {(selected.mountIds && selected.mountIds.length)
+                        ? selected.mountIds.join('、')
+                        : '—'}
+                      {selected.inputPath ? ` · 输入 ${selected.inputPath}` : ''}
+                    </dd>
+                  </div>
+                  <div className="flex gap-2">
+                    <dt className="w-20 shrink-0 text-dark-500">规格版本</dt>
+                    <dd className="text-dark-200">v{selected.specVersion ?? 0}</dd>
+                  </div>
+                </dl>
+
+                {/*
+                  提交态与 PAI 状态**分开显示**。
+                  合在一起会让人以为「已批准」等于「已创建」，
+                  而实际上批准之后还可能提交失败/待对账。
+                */}
+                {selected.status === 'approved' && (
+                  <p className="mt-1 text-[11px] text-dark-400">
+                    本地提交态：
+                    {selected.workloadId
+                      ? <span className="text-emerald-300">已提交（{selected.workloadId}）</span>
+                      : selected.createError
+                        ? <span className="text-red-300">失败 · {selected.createError}</span>
+                        : <span className="text-amber-300">未提交</span>}
+                  </p>
+                )}
                 </div>
                 <div className="mt-2 flex items-center gap-2">
                   <button type="button" className={btn} disabled={busy !== ''} onClick={() => void runPrecheck()}>

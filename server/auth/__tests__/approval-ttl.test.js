@@ -8,6 +8,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import fs from 'node:fs';
+import { ensureTestMount, trainingSpec, TEST_MOUNT_ID, TEST_CONTAINER_PATH } from './helpers/request-fixture.mjs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -20,6 +21,7 @@ beforeAll(async () => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'openlog-ttl-'));
   db = await import('../../db/index.js');
   await db.initDb({ type: 'sqlite', path: path.join(dir, 'db.sqlite') });
+  await ensureTestMount();
   users = await import('../users.js');
   await users.ensureUserSchema();
   R = await import('../requests.js');
@@ -90,7 +92,7 @@ describe('数据库：审批写入有效期', () => {
 
   const mkRequest = () => R.createRequest(
     { id: applicantId, username: 'app', enabled: true, orgId, role: 'applicant' },
-    { title: uniq('工单'), replicas: 1, gpu: 1, cpu: 8, memory: 64, hours: 1, outputPath: '/mnt/data/ttl' },
+    { title: uniq('工单'), replicas: 1, gpu: 1, cpu: 8, memory: 64, hours: 1, outputPath: `${TEST_CONTAINER_PATH}/run`, mountIds: [TEST_MOUNT_ID], image: 'test:latest', command: 'sleep 1' },
   );
 
   it('批准后写 expires_at = reviewed_at + 24h', async () => {
@@ -135,7 +137,7 @@ describe('清理：把过期 approved 置为 expired', () => {
     const app = await users.createUser({ username: uniq('a'), password: 'applicant-pass-1', role: 'applicant', orgId: org.id });
     const mk = () => R.createRequest(
       { id: app.id, username: 'a', enabled: true, orgId: org.id, role: 'applicant' },
-      { title: uniq('t'), replicas: 1, gpu: 1, cpu: 8, memory: 64, hours: 1, outputPath: '/mnt/data/x' },
+      { title: uniq('t'), replicas: 1, gpu: 1, cpu: 8, memory: 64, hours: 1, outputPath: `${TEST_CONTAINER_PATH}/run`, mountIds: [TEST_MOUNT_ID], image: 'test:latest', command: 'sleep 1' },
     );
     // 同一用户同时只能有一条 pending，所以必须建一条→批准→再建下一条
     const fresh = await mk();
@@ -170,7 +172,7 @@ describe('清理：把过期 approved 置为 expired', () => {
     const app = await users.createUser({ username: uniq('b'), password: 'applicant-pass-1', role: 'applicant', orgId: org.id });
     const pend = await R.createRequest(
       { id: app.id, username: 'b', enabled: true, orgId: org.id, role: 'applicant' },
-      { title: uniq('p'), replicas: 1, gpu: 1, cpu: 8, memory: 64, hours: 1, outputPath: '/mnt/data/y' },
+      { title: uniq('p'), replicas: 1, gpu: 1, cpu: 8, memory: 64, hours: 1, outputPath: `${TEST_CONTAINER_PATH}/run`, mountIds: [TEST_MOUNT_ID], image: 'test:latest', command: 'sleep 1' },
     );
     // 手动把 pending 的时间改老（模拟长期未处理）
     const old = NOW() - 100 * 3600;
@@ -190,7 +192,7 @@ describe('expired 字段语义（验收后修正）', () => {
     const app = await users.createUser({ username: uniq('e'), password: 'applicant-pass-1', role: 'applicant', orgId: org.id });
     const req = await R.createRequest(
       { id: app.id, username: 'e', enabled: true, orgId: org.id, role: 'applicant' },
-      { title: uniq('t'), replicas: 1, gpu: 1, cpu: 8, memory: 64, hours: 1, outputPath: '/mnt/data/e' },
+      { title: uniq('t'), replicas: 1, gpu: 1, cpu: 8, memory: 64, hours: 1, outputPath: `${TEST_CONTAINER_PATH}/run`, mountIds: [TEST_MOUNT_ID], image: 'test:latest', command: 'sleep 1' },
     );
     await R.reviewRequest({ id: rootId, role: 'root' }, req.id, { status: 'approved' });
     // 手工改成 expired（模拟已被清理）
@@ -209,5 +211,127 @@ describe('expired 字段语义（验收后修正）', () => {
     const all = list.requests || list;
     const hit = all.find((x) => x.id === rows[0].id);
     if (hit) expect(hit.expiresAt).toBeTruthy();
+  });
+});
+
+describe('已提交的任务免于过期清理（派单要求）', () => {
+  it('有 workload_id 的 approved 即使超 24h 也不算过期', () => {
+    const now = NOW();
+    const old = now - 100 * 3600;
+    expect(R.isApprovalExpired({ status: 'approved', reviewed_at: old, workload_id: 'dlc-abc' }, now)).toBe(false);
+  });
+
+  it('workload_id 为空串/空白仍算未提交（应能过期）', () => {
+    const now = NOW();
+    const old = now - 100 * 3600;
+    for (const w of [null, '', '   ']) {
+      expect(R.isApprovalExpired({ status: 'approved', reviewed_at: old, workload_id: w }, now), String(w)).toBe(true);
+    }
+  });
+
+  it('expireApprovals 不碰已提交的记录', async () => {
+    const orgs = await import('../orgs.js');
+    const rows = await db.getDb().all("SELECT id FROM app_users WHERE role='root' LIMIT 1");
+    const rootId = rows[0].id;
+    const org = await orgs.createOrg({ name: uniq('组'), canApply: true });
+    const app = await users.createUser({ username: uniq('s'), password: 'applicant-pass-1', role: 'applicant', orgId: org.id });
+
+    const mk = () => R.createRequest(
+      { id: app.id, username: 's', enabled: true, orgId: org.id, role: 'applicant' },
+      { title: uniq('t'), replicas: 1, gpu: 1, cpu: 8, memory: 64, hours: 1, outputPath: `${TEST_CONTAINER_PATH}/run`, mountIds: [TEST_MOUNT_ID], image: 'test:latest', command: 'sleep 1' },
+    );
+
+    // 已提交 + 超期
+    const submitted = await mk();
+    await R.reviewRequest({ id: rootId, role: 'root' }, submitted.id, { status: 'approved' });
+    const old = NOW() - 100 * 3600;
+    await db.getDb().run(
+      'UPDATE app_requests SET reviewed_at = ?, expires_at = ?, workload_id = ? WHERE id = ?',
+      old, old + 86400, 'dlc-real-running', submitted.id,
+    );
+
+    // 未提交 + 超期
+    const pendingSubmit = await mk();
+    await R.reviewRequest({ id: rootId, role: 'root' }, pendingSubmit.id, { status: 'approved' });
+    await db.getDb().run(
+      'UPDATE app_requests SET reviewed_at = ?, expires_at = ? WHERE id = ?',
+      old, old + 86400, pendingSubmit.id,
+    );
+
+    const r = await R.expireApprovals();
+    expect(r.ids).toContain(pendingSubmit.id);
+    expect(r.ids).not.toContain(submitted.id);
+
+    const got = await db.getDb().all('SELECT id, status, workload_id FROM app_requests WHERE id IN (?, ?)', submitted.id, pendingSubmit.id);
+    const byId = Object.fromEntries(got.map((x) => [x.id, x]));
+    expect(byId[submitted.id].status).toBe('approved');        // ← 关键：没被标过期
+    expect(byId[submitted.id].workload_id).toBe('dlc-real-running');
+    expect(byId[pendingSubmit.id].status).toBe('expired');
+  });
+});
+
+describe('★门槛 1：未结清记录不被过期清理（复审要求）', () => {
+  let rootId;
+  const mk = async () => {
+    const orgs = await import('../orgs.js');
+    const org = await orgs.createOrg({ name: uniq('g'), canApply: true });
+    const app = await users.createUser({ username: uniq('a'), password: 'applicant-pass-1', role: 'applicant', orgId: org.id });
+    return R.createRequest(
+      { id: app.id, username: app.username, enabled: true, orgId: org.id, role: 'applicant' },
+      { title: uniq('t'), replicas: 1, gpu: 1, cpu: 8, memory: 64, hours: 1,
+        outputPath: `${TEST_CONTAINER_PATH}/x`, mountIds: [TEST_MOUNT_ID], image: 'i:1', command: 'c' },
+    );
+  };
+  beforeAll(async () => {
+    const rows = await db.getDb().all("SELECT id FROM app_users WHERE role='root' LIMIT 1");
+    rootId = rows[0].id;
+  });
+
+  it('★有活跃 submitting 的 approved 即使超 24h 也不被标 expired', async () => {
+    const S = await import('../submissions.js');
+    const { getDb } = await import('../../db/index.js');
+    const req = await mk();
+    await R.reviewRequest({ id: rootId, role: 'root' }, req.id, { status: 'approved' });
+    // 造一条活跃提交
+    await S.claimSubmission({ requestId: req.id, specVersion: 1, clientToken: 't' });
+    // 把审批时间推老
+    const old = Math.floor(Date.now() / 1000) - 30 * 3600;
+    await getDb().run('UPDATE app_requests SET reviewed_at = ?, expires_at = ? WHERE id = ?', old, old + 86400, req.id);
+
+    const r = await R.expireApprovals();
+    expect(r.ids).not.toContain(req.id);
+    const row = (await getDb().all('SELECT status FROM app_requests WHERE id = ?', req.id))[0];
+    expect(row.status).toBe('approved');
+  });
+
+  it('★unconfirmed 同样受保护', async () => {
+    const S = await import('../submissions.js');
+    const { getDb } = await import('../../db/index.js');
+    const req = await mk();
+    await R.reviewRequest({ id: rootId, role: 'root' }, req.id, { status: 'approved' });
+    const s = await S.claimSubmission({ requestId: req.id, specVersion: 1, clientToken: 't' });
+    await S.settleUnconfirmed(s.id, { code: 'TIMEOUT' });
+    const old = Math.floor(Date.now() / 1000) - 30 * 3600;
+    await getDb().run('UPDATE app_requests SET reviewed_at = ?, expires_at = ? WHERE id = ?', old, old + 86400, req.id);
+
+    await R.expireApprovals();
+    const row = (await getDb().all('SELECT status FROM app_requests WHERE id = ?', req.id))[0];
+    expect(row.status).toBe('approved');
+  });
+
+  it('★明确未受理的 failed 仍按 24h 过期', async () => {
+    const S = await import('../submissions.js');
+    const { getDb } = await import('../../db/index.js');
+    const req = await mk();
+    await R.reviewRequest({ id: rootId, role: 'root' }, req.id, { status: 'approved' });
+    const s = await S.claimSubmission({ requestId: req.id, specVersion: 1, clientToken: 't' });
+    await S.settleFailed(s.id, { code: 'SPEC_INCOMPLETE' });
+    const old = Math.floor(Date.now() / 1000) - 30 * 3600;
+    await getDb().run('UPDATE app_requests SET reviewed_at = ?, expires_at = ? WHERE id = ?', old, old + 86400, req.id);
+
+    const r = await R.expireApprovals();
+    expect(r.ids).toContain(req.id);
+    const row = (await getDb().all('SELECT status FROM app_requests WHERE id = ?', req.id))[0];
+    expect(row.status).toBe('expired');
   });
 });

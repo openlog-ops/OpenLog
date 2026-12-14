@@ -76,7 +76,7 @@ export function requiredPermission(method, pathname) {
   if (/^\/api\/requests(\/|$)/.test(path)) {
     // 审批与全量列表是 root 的动作；其余（提交、看自己的、撤回）要 apply.request
     // 审批：按权限点判定，不再绑 root 身份（任务 C）
-    if (/^\/api\/requests\/(expire|review-advice|[^/]+\/review)$/.test(path)) {
+    if (/^\/api\/requests\/(expire|review-advice|[^/]+\/(review|reconcile))$/.test(path)) {
       return { permission: 'apply.review', rootOnly: false, note: '审批算力申请' };
     }
     return { permission: 'apply.request', rootOnly: false, note: '算力申请（仍需组织放开）' };

@@ -30,6 +30,29 @@ const SQLITE_PATH = join(DATA_DIR, 'openlog.db');
 let db = null;
 let dbType = null; // 'sqlite' | 'mysql' | 'postgres'
 let rawDb = null;  // 原生连接 / 连接池
+/** SQLite 事务串行队列：单连接只能排队，否则并发会撞 BEGIN IMMEDIATE */
+let sqliteTxQueue = Promise.resolve();
+/**
+ * 迁移失败注入器（**仅供测试**）。
+ *
+ * 迁移链路上的失败点大多被刻意吞掉了（`CREATE INDEX` 兜「已存在」、
+ * `ensureColumns` 补列失败只打 warn 让服务继续起），这是为了升级平滑，
+ * 但也导致「迁移失败」这条路径在真实环境里几乎无法稳定复现 ——
+ * 而这恰恰是最需要验证的路径（失败后必须报告未就绪、且再次初始化要重跑）。
+ *
+ * 所以留一个显式注入点：设了它就抛出，用来确定性地测失败与恢复。
+ * 生产代码不会设置它，`null` 时零开销。
+ */
+let migrationFailureInjector = null;
+
+/** 测试专用：设置/清除迁移失败注入。传 null 清除。 */
+export function __setMigrationFailureInjector(fn) {
+  migrationFailureInjector = typeof fn === 'function' ? fn : null;
+}
+/** 专用事务连接（与主连接隔离，避免事务吞掉普通写入） */
+let sqliteTxConn = null;
+/** 是否已发生过事务（用于跳过空闲路径的等待开销） */
+let sqliteTxUsed = false;
 
 // ─── 参数与占位符归一 ─────────────────────────────────────────────────────
 
@@ -81,6 +104,40 @@ export function toPgPlaceholders(sql) {
   }
   return out;
 }
+
+/**
+ * 等待当前未结束的 SQLite 事务。
+ *
+ * 为什么主连接的写入要等：
+ *   事务跑在独立连接上并持有文件写锁。主连接此时写入会被 SQLite 直接拒
+ *   （`database is locked` —— busy_timeout 对显式 BEGIN 的冲突不生效）。
+ *   那会让「与审批无关的写入」在审批期间莫名其妙失败。
+ *
+ *   所以让主连接的写入**排队等事务结束**再执行：对外表现为「稍慢一点」，
+ *   而不是「报错」或更糟的「报告成功但被回滚」。
+ *
+ * 超时保护：万一某笔事务忘了 COMMIT/ROLLBACK，10 秒后放弃并放行，
+ * 放行后写入会撞锁并报错 —— 比无限等待容易诊断。
+ */
+async function waitTxIdleForWrite() {
+  if (!sqliteTxUsed) return;          // 从未开过事务：零开销直接放行
+  const tail = sqliteTxQueue;
+  let timer = null;
+  try {
+    await Promise.race([
+      tail,
+      new Promise((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error('等待事务结束超时（10s），可能是某笔事务未提交')),
+          10_000,
+        );
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 
 // ─── SQLite 适配层 ─────────────────────────────────────────────────────────
 
@@ -372,10 +429,61 @@ export async function initDb(config = {}) {
     console.warn('[DB] ⚠️ 未检测到数据库配置，使用本地 SQLite');
   }
 
-  await runMigrations();
-  // kv 全量进内存：让 getKv 保持同步语义（异步适配器下也成立）
-  await loadKvCache();
+  /**
+   * 迁移失败必须让整个模块回到「未初始化」状态。
+   *
+   * 复审发现的缺陷：`db` 在上面就赋值了，所以迁移抛错后 `isDbReady()` 仍是 true；
+   * 更糟的是失败的连接被缓存着，同进程再次 `initDb()` 命中 `if (db) return db`，
+   * **直接跳过那次没跑完的迁移** —— 于是应用带着半迁移的库继续跑。
+   *
+   * 这里的处理：
+   *   · 关掉失败的连接（不留在池里）
+   *   · 清空 db / rawDb / dbType（让 isDbReady() 说真话）
+   *   · 原样抛出原错误（不包装成「未知错误」，否则排查时丢失信息）
+   * 修好之后再次 initDb() 会重新建连、重新跑迁移。
+   */
+  try {
+    await runMigrations();
+    // kv 全量进内存：让 getKv 保持同步语义（异步适配器下也成立）
+    await loadKvCache();
+  } catch (err) {
+    await discardFailedConnection();
+    /**
+     * 保留原始错误信息。`[DB] 迁移失败` 前缀只用于日志识别，
+     * 原 error 挂到 `cause` 与 message 尾部，调用方与日志都能看到真因。
+     */
+    const wrapped = new Error(`[DB] 迁移失败，已回滚初始化状态: ${errorMessage(err)}`);
+    wrapped.cause = err;
+    wrapped.code = err?.code || 'DB_MIGRATION_FAILED';
+    throw wrapped;
+  }
   return db;
+}
+
+/**
+ * 丢弃失败的连接并清空模块状态。
+ *
+ * 单独抽出来是因为它有两个调用场景：迁移失败、以及将来任何「初始化后段出错」。
+ * 关闭动作要吞掉自身异常 —— 关不上也要把「清空状态」做完，
+ * 否则会出现「连接关不掉、状态也没清」的更坏局面。
+ */
+async function discardFailedConnection() {
+  const conn = rawDb;
+  const type = dbType;
+  rawDb = null;
+  db = null;
+  dbType = null;
+  sqliteTxUsed = false;
+  if (conn) {
+    try {
+      if (type === 'mysql' || type === 'postgres') await conn.end();
+      else conn.close();
+    } catch { /* 关闭失败不影响状态清理 */ }
+  }
+  try {
+    if (sqliteTxConn) { sqliteTxConn.close(); }
+  } catch { /* ignore */ }
+  sqliteTxConn = null;
 }
 
 export function getDb() {
@@ -408,6 +516,140 @@ export function getDbType() {
  * `SET LOCAL statement_timeout`（会话级 SET 会污染池里其它请求），
  * 而适配层 `getDb()` 把这一层藏起来了。拿不到时返回 null，调用方要降级。
  */
+/**
+ * 在一个数据库事务里执行 `fn`。
+ *
+ * ## 两种方言的差别（复审发现的两个真实缺陷）
+ *
+ * **SQLite**：better-sqlite3 是**单连接**。并发时第二个 `BEGIN IMMEDIATE` 会报
+ * `cannot start a transaction within a transaction` —— 之前就是这样，
+ * 并发请求拿到的不是「业务冲突」而是一个驱动层错误。
+ * 修法：**串行化**。SQLite 本来就只有一把写锁，排队是它的自然形态。
+ * 排队在 `fn` 之外完成，所以两个请求是「先后各拿到一次冲突判定」，
+ * 而不是「一起撞在 BEGIN 上」。
+ *
+ * **PG / MySQL**：`pool.query` 每次可能拿不同连接，`BEGIN` 与后续语句
+ * 不在同一会话 → 事务根本不成立。
+ * 修法：从池里 `connect()` 拿**同一个 client**，全程用它，最后 `release()`。
+ *
+ * ## 契约
+ *
+ * `fn(db)` 收到的 `db` 只有 `run/get/all`，且**都绑定在本事务的连接上**。
+ * 事务内要读写的模块（如 `claimSubmission`）必须用这个传入的 `db`，
+ * 不能自己去 `getDb()` —— 那会拿到池里的另一条连接，事务就散了。
+ */
+/**
+ * 专用的 SQLite 事务连接（单例）。
+ *
+ * 与主连接**分开**是刻意的 —— 见 `withTransaction` 里的说明：
+ * 同一连接上的事务会吞掉事务外的普通写入。
+ *
+ * pragma 与主连接保持一致（WAL / busy_timeout / foreign_keys），
+ * 否则两边对锁与约束的预期不同，会出难查的差异。
+ */
+function getTxConnection() {
+  if (!sqliteTxConn) {
+    sqliteTxConn = new Database(SQLITE_PATH);
+    sqliteTxConn.pragma('journal_mode = WAL');
+    sqliteTxConn.pragma('foreign_keys = ON');
+    sqliteTxConn.pragma('synchronous = NORMAL');
+    sqliteTxConn.pragma('busy_timeout = 5000');
+  }
+  return sqliteTxConn;
+}
+
+/** 把同步的 better-sqlite3 连接包装成与 getDb() 相同的 async 形状 */
+function wrapSqliteTx(conn) {
+  return {
+    async run(sql, ...params) {
+      const r = conn.prepare(sql).run(...normalizeParams(params));
+      return { changes: r.changes ?? 0, insertId: r.lastInsertRowid ?? null };
+    },
+    async get(sql, ...params) {
+      return conn.prepare(sql).get(...normalizeParams(params)) || null;
+    },
+    async all(sql, ...params) {
+      return conn.prepare(sql).all(...normalizeParams(params)) || [];
+    },
+  };
+}
+
+export async function withTransaction(fn) {
+  const type = getDbType();
+
+  if (type === 'sqlite') {
+    /**
+     * 串行队列：上一笔事务彻底结束（提交或回滚）之后才放行下一笔。
+     * 用 Promise 链而不是信号量 —— 队列本身就是 1。
+     */
+    const prev = sqliteTxQueue;
+    let release;
+    sqliteTxQueue = new Promise((resolve) => { release = resolve; });
+    await prev.catch(() => {});
+
+    /**
+     * **事务跑在自己的连接上，不用主连接。**
+     *
+     * 复审发现的问题：SQLite 主连接只有一个。事务里 `BEGIN` 之后，
+     * 事务外的普通写入（走同一个 `getDb()`）会被卷进这笔事务 ——
+     * 调用方拿到「写入成功」，随后事务 ROLLBACK，那条写入就无声消失了。
+     *
+     * 独立连接把两者彻底隔开：
+     *   · 事务在 txConn 上 BEGIN/COMMIT/ROLLBACK
+     *   · 普通写入走主连接，不受事务边界影响
+     *   · 两者之间由 SQLite 的**文件写锁**保证互斥；busy_timeout 让主连接
+     *     在事务持锁期间等待而不是立刻 SQLITE_BUSY
+     */
+    const conn = getTxConnection();
+    sqliteTxUsed = true;
+    const txDb = wrapSqliteTx(conn);
+    try {
+      conn.prepare('BEGIN IMMEDIATE').run();
+      const out = await fn(txDb);
+      conn.prepare('COMMIT').run();
+      return out;
+    } catch (err) {
+      try { conn.prepare('ROLLBACK').run(); } catch { /* 回滚失败也要把原错误抛出去 */ }
+      throw err;
+    } finally {
+      release();
+    }
+  }
+
+  // PG / MySQL：必须绑定同一个 client
+  const pool = getRawDb();
+  if (!pool || typeof pool.connect !== 'function') {
+    throw new Error(`withTransaction: ${type} 需要连接池的 connect()，当前不可用`);
+  }
+  const client = await pool.connect();
+  /** 把 client 包装成与 getDb() 相同的 run/get/all 形状，且**全部走这条连接** */
+  const wrap = {
+    async run(sql, ...params) {
+      const r = await client.query(toPgPlaceholders(sql), normalizeParams(params));
+      return { changes: r.rowCount ?? 0, insertId: null };
+    },
+    async get(sql, ...params) {
+      const r = await client.query(toPgPlaceholders(sql), normalizeParams(params));
+      return r.rows?.[0] || null;
+    },
+    async all(sql, ...params) {
+      const r = await client.query(toPgPlaceholders(sql), normalizeParams(params));
+      return r.rows || [];
+    },
+  };
+  try {
+    await client.query('BEGIN');
+    const out = await fn(wrap);
+    await client.query('COMMIT');
+    return out;
+  } catch (err) {
+    try { await client.query('ROLLBACK'); } catch { /* 保留原错误 */ }
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
 export function getRawDb() {
   return rawDb;
 }
@@ -415,6 +657,23 @@ export function getRawDb() {
 /** SQLite 数据文件路径（WAL 大小要读 `-wal` 兄弟文件）。非 SQLite 返回 null。 */
 export function getSqlitePath() {
   return dbType === 'sqlite' ? SQLITE_PATH : null;
+}
+
+/**
+ * **初始化之前**就能拿到的 SQLite 路径（模块加载时按当时的 env 固定）。
+ *
+ * 为什么需要它：`getSqlitePath()` 在 `initDb()` 之前返回 null（dbType 还没设），
+ * 调用方无法在「建库 + 跑迁移」之前核实目标是否是自己核准的那条路径 ——
+ * 结果是路径不符也先把旧路径的库建出来、迁移跑完，再报错，**已经写进去了**。
+ *
+ * 有了这个函数，调用方可以在 initDb 之前比对：
+ *   核准路径 !== getConfiguredSqlitePath() → 直接退出，一个字节都不写。
+ *
+ * 它返回的是**模块加载时**的值。若模块已被提前加载，这里就是那个旧值 ——
+ * 这正是要暴露给调用方的事实。
+ */
+export function getConfiguredSqlitePath() {
+  return SQLITE_PATH;
 }
 
 /**
@@ -660,7 +919,14 @@ export function buildSchemaSql(type) {
       workload_id ${d.text},
       create_error ${d.text},
       output_path ${d.text},
-      expires_at INTEGER
+      expires_at INTEGER,
+      image ${d.text} DEFAULT '',
+      template_id ${d.text} DEFAULT '',
+      command ${d.text} DEFAULT '',
+      input_path ${d.text} DEFAULT '',
+      mount_ids ${d.text} DEFAULT '',
+      spec_version INTEGER NOT NULL DEFAULT 0,
+      approved_spec ${d.text} DEFAULT ''
     )
   `);
 
@@ -690,6 +956,79 @@ export function buildSchemaSql(type) {
       permissions ${d.text} NOT NULL DEFAULT '[]',
       created_at ${d.epoch} DEFAULT (${d.now})
     )
+  `);
+
+  /**
+   * 受控挂载（NAS/OSS）。**独立表，不进 app_requests**。
+   *
+   * 为什么要独立：挂载可被多条申请复用，且含连接配置与凭据引用。
+   * 与业务表分离后，才能保证「申请 / 日志 / 模型输入永远查不到连接参数」。
+   *
+   * `credential_ref` 只存引用键（指向环境变量或密钥库），不存明文。
+   * `container_path` 是容器内挂载点 —— 校验输出路径归属靠它，不是靠 URI。
+   * `config_version` 用于「配置变更须重新复核」的判定。
+   */
+  statements.push(`
+    CREATE TABLE IF NOT EXISTS app_mounts (
+      id ${d.id} PRIMARY KEY,
+      name ${d.text} NOT NULL,
+      kind ${d.text} NOT NULL DEFAULT 'nas',
+      uri ${d.text} DEFAULT '',
+      container_path ${d.text} NOT NULL DEFAULT '',
+      config_json ${d.text} DEFAULT '',
+      credential_ref ${d.text} DEFAULT '',
+      scope_type ${d.text} NOT NULL DEFAULT 'global',
+      scope_id ${d.text} DEFAULT '',
+      writable INTEGER NOT NULL DEFAULT 0,
+      enabled INTEGER NOT NULL DEFAULT 0,
+      config_version INTEGER NOT NULL DEFAULT 1,
+      created_at ${d.epoch} DEFAULT (${d.now}),
+      updated_at ${d.epoch} DEFAULT (${d.now})
+    )
+  `);
+
+  /**
+   * 提交记录（原子防重与对账）。
+   *
+   * 状态：submitting → submitted / failed / unconfirmed
+   *
+   * **跨版本防重靠数据库约束，不靠「先查询再插入」**（v3 派单明确要求）：
+   * 下面的部分唯一索引保证「同一 request_id 至多一条活跃记录」，
+   * 活跃 = submitting / submitted / unconfirmed（failed 不算活跃，可重试）。
+   * 「改 spec_version 想绕过」在数据库层就被拦住。
+   */
+  statements.push(`
+    CREATE TABLE IF NOT EXISTS app_submissions (
+      id ${d.id} PRIMARY KEY,
+      request_id ${d.id} NOT NULL,
+      spec_version INTEGER NOT NULL DEFAULT 0,
+      state ${d.text} NOT NULL DEFAULT 'submitting',
+      workload_id ${d.text} DEFAULT '',
+      client_token ${d.text} NOT NULL DEFAULT '',
+      attempt INTEGER NOT NULL DEFAULT 1,
+      started_at ${d.epoch} DEFAULT (${d.now}),
+      settled_at ${d.epoch},
+      reconciled_at ${d.epoch},
+      error_code ${d.text} DEFAULT '',
+      error_text ${d.text} DEFAULT ''
+    )
+  `);
+
+  /**
+   * 部分唯一索引：同一申请至多一条「活跃」提交记录。
+   *
+   * failed 被排除 —— 它表示云端明确未受理，允许按原批准版本重试。
+   * 其余三态都算活跃：有 JobId 的不能再发，待确认的必须先对账。
+   */
+  statements.push(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_app_submissions_active
+      ON app_submissions (request_id)
+      WHERE state IN ('submitting', 'submitted', 'unconfirmed')
+  `);
+
+  statements.push(`
+    CREATE INDEX IF NOT EXISTS idx_app_submissions_request
+      ON app_submissions (request_id, spec_version)
   `);
 
   return statements;
@@ -940,6 +1279,11 @@ export function defaultMachineSeedSql(type, { id = DEFAULT_LOCAL_MACHINE_ID, nam
 async function runMigrations() {
   if (!db) return;
 
+  // 测试注入点：抛错即模拟「迁移中途失败」（生产上不会设置）
+  if (typeof migrationFailureInjector === "function") {
+    await migrationFailureInjector({ db, dbType });
+  }
+
   // 建表（逐条 exec：PostgreSQL 的多语句只在不带参数时可用，但单条更好定位错误）
   for (const sql of buildSchemaSql(dbType)) {
     await db.exec(sql);
@@ -984,6 +1328,13 @@ async function runMigrations() {
       { name: 'create_error', definition: d.text },
       { name: 'output_path', definition: d.text },
       { name: 'expires_at', definition: 'INTEGER' },
+      { name: 'image', definition: d.text },
+      { name: 'template_id', definition: d.text },
+      { name: 'command', definition: d.text },
+      { name: 'input_path', definition: d.text },
+      { name: 'mount_ids', definition: d.text },
+      { name: 'spec_version', definition: 'INTEGER DEFAULT 0' },
+      { name: 'approved_spec', definition: d.text },
     ],
   });
 

@@ -35,6 +35,7 @@ import {
 } from '../auth/requests.js';
 import { checkSpec, nearestPreset, modelFacts, adviseWithModel, PRESETS } from '../auth/advise.js';
 import { checkAdmission } from '../pai/admission.js';
+import { listVisibleMounts } from './mounts.js';
 import { estimateWait, describeWait } from '../pai/wait-estimate.js';
 
 import { isDemoMode } from '../demo/mode.js';
@@ -313,6 +314,22 @@ export default function createAuthRouter({ ensureSettings }) {
    * 审批仍走 /api/requests/:id/review 由人点。
    */
   /**
+   * 列出当前用户可用的受控挂载（v3 派单 A 侧）。
+   *
+   * **只返回业务展示字段**：id / name / kind / containerPath / writable / configVersion。
+   * 连接参数、URI、凭据引用一律不出这一层 —— 申请表和前端都不该看到它们。
+   */
+  router.get('/api/mounts', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const auth = req.auth;
+    if (!auth) return res.status(401).json({ error: '未认证', code: 'UNAUTHENTICATED' });
+    const row = await findById(auth.user.id);
+    const currentUser = row ? publicUser(row) : auth.user;
+    const mounts = await listVisibleMounts(currentUser);
+    res.json({ mounts });
+  });
+
+  /**
    * 手动清理过期审批（P4）。
    *
    * 把超过 24 小时有效期的 approved 置为 `expired`。
@@ -320,6 +337,52 @@ export default function createAuthRouter({ ensureSettings }) {
    *
    * 权限：`apply.review`（能批的人才能判废，与审批同一权限点）。
    */
+/**
+   * 对账：把「结果待确认」的提交与 PAI 真实状态对齐（v3 冻结契约）。
+   *
+   * 为什么不自动重发：PAI 没有幂等键，只能用「显示名 + 参数」近似匹配。
+   * 查不到 / 多条匹配 / 查询失败一律**保持待确认**，由人判断 ——
+   * 把「查不到」当「没创建」然后重发，就会造出重复任务。
+   *
+   * 权限走 `apply.review`：能批的人才能决定「这条到底成没成」。
+   */
+  router.post('/api/requests/:id/reconcile', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const auth = req.auth;
+    if (!auth) return res.status(401).json({ error: '未认证', code: 'UNAUTHENTICATED' });
+    try {
+      const row = await findById(String(req.params.id || ''));
+      if (!row) return res.status(404).json({ error: '申请不存在', code: 'REQUEST_NOT_FOUND' });
+      const { reconcileRequest } = await import('./reconcile.js');
+      const { listQuotaWorkloads } = await import('../pai/quota.js');
+      const { credentialsFromEnv } = await import('../pai/live.js');
+
+      /**
+       * 列举函数在这里构造而不是传进 reconcile.js：
+       * 那个模块不该知道凭据从哪来（它只负责匹配逻辑），
+       * 这样测试可以直接注入假的 listFn，不用碰环境变量。
+       */
+      const listFn = async () => {
+        const cred = credentialsFromEnv();
+        if (!cred) throw new Error('没有 PAI 凭据，无法对账');
+        const r = await listQuotaWorkloads({
+          credentials: cred,
+          regionId: process.env.OPENLOG_PAI_REGION || 'cn-wulanchabu',
+          quotaId: process.env.OPENLOG_PAI_QUOTA || '',
+          workspaceId: process.env.OPENLOG_PAI_JOB_WORKSPACE || process.env.OPENLOG_PAI_WORKSPACE || '',
+          pageSize: 100,
+          timeoutMs: 20000,
+        });
+        if (r && r.ok === false) throw new Error(r.error || '列举任务失败');
+        return r?.workloads || [];
+      };
+
+      const out = await reconcileRequest(row, { listFn });
+      res.json(out);
+    } catch (err) { sendOrgError(res, err); }
+  });
+
+
   router.post('/api/requests/expire', async (req, res) => {
     res.set('Cache-Control', 'no-store');
     const result = await expireApprovals();
@@ -410,14 +473,36 @@ export default function createAuthRouter({ ensureSettings }) {
       const createScope = req.body?.create === true ? {
         credentials: (await import('../pai/live.js')).credentialsFromEnv(),
         regionId: process.env.OPENLOG_PAI_REGION || 'cn-wulanchabu',
-        workspaceId: process.env.OPENLOG_PAI_JOB_WORKSPACE || process.env.OPENLOG_PAI_WORKSPACE || '206821',
+        workspaceId: process.env.OPENLOG_PAI_JOB_WORKSPACE || process.env.OPENLOG_PAI_WORKSPACE || '',
       } : null;
       if (createScope && !createScope.credentials) {
         return res.status(409).json({ error: '没有 PAI 凭据，无法创建任务', code: 'NO_CREDENTIALS' });
       }
+      /**
+       * 灵骏任务的 WorkspaceId 与 DSW 的不是同一个，必须由环境变量显式给出。
+       * 这里不再写死默认值（曾是真实 workspace ID），缺失时明确报错，
+       * 而不是带着空串去调 PAI、拿回一个难懂的参数错误。
+       */
+      if (createScope && !String(createScope.workspaceId || '').trim()) {
+        return res.status(409).json({
+          error: '未配置任务 workspace（需要 OPENLOG_PAI_JOB_WORKSPACE）',
+          code: 'NO_JOB_WORKSPACE',
+        });
+      }
+      /**
+       * 审批入口对齐 v3（复审门槛 2）：
+       *   · `specVersion` 必须转发下去 —— 服务层要靠它做「预检后有人改过规格」的判定
+       *   · 创建开关在服务层由 `createJob` 按环境变量检查，这里不传 allowCreate
+       *
+       * 开关关闭时：`createJob` 返回 CREATE_DISABLED → 服务层结算为 failed 并回滚审批，
+       * **全程不发任何云端写请求**。
+       */
       res.json({ request: await reviewRequest(user, req.params.id, {
-        status: req.body?.status, note: req.body?.note, createScope,
+        status: req.body?.status,
+        note: req.body?.note,
+        createScope,
         override: req.body?.override || null,
+        specVersion: req.body?.specVersion ?? null,
       }) });
     } catch (err) { sendOrgError(res, err); }
   });
