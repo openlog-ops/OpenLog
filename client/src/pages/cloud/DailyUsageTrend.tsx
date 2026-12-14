@@ -131,7 +131,7 @@ export default function DailyUsageTrend() {
       <div className="flex items-center justify-between mb-3">
         <div className="flex items-center gap-2">
           <h2 className="text-sm font-semibold text-dark-200">每日使用趋势</h2>
-          <span className="text-[10px] text-dark-500">按北京时间切日 · 来自 TSDB</span>
+          <span className="text-[10px] text-dark-500">按北京时间切日 · 来自 TSDB；30 天内数据可能含回填（覆盖率与实时不同）</span>
         </div>
         <div className="flex items-center gap-1.5">
           {RANGES.map((n) => (

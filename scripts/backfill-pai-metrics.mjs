@@ -71,6 +71,10 @@ const persistState = (st) => {
   fs.writeFileSync(stateFile, JSON.stringify(st, null, 2));
 };
 
+if (args.dryRun) {
+  console.log('[回填] 注意：回填会把历史天的覆盖率变全（原本只有采集器上线后的时段），'
+    + '那天的数字会随之变化 —— 是覆盖率变全，不是数据被改写');
+}
 const summary = await runBackfill({
   days: args.days, kind: args.kind, dryRun: args.dryRun, resume: args.resume,
   concurrency: args.concurrency, periodSec: args.periodSec,
