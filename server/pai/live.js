@@ -15,6 +15,7 @@
  * 两者都没有时直接抛错，让上层给出「未配置凭证」而不是空数据。
  */
 
+import { computeFreshness } from './cms.js';
 import { collectQuotaSnapshot } from './cms.js';
 
 const CACHE_TTL_MS = 60_000;
@@ -109,6 +110,17 @@ export async function getLiveSnapshot({
       };
     }),
     cards: snap.cards,
+    /**
+     * 新鲜度自检（与归因页同一套口径）。
+     *
+     * live 也展示利用率 —— 没有这个字段的话，同样的时区问题/采集停摆
+     * 会让页面静默展示旧数，而数字本身自洽，看不出异常。
+     */
+    ...computeFreshness({
+      latestSampleTs: snap.sampledAt ? Date.parse(snap.sampledAt) : 0,
+      endTimeMs: Date.parse(snap.window?.endTime || '') || Date.now(),
+      periodMs: (Number(snap.window?.period) || 300) * 1000,
+    }),
     waste: {
       // 「分配了但一次都没算」的卡数，这是最硬的一个浪费指标
       zeroUtilCards: snap.summary?.zeroUtilCards ?? 0,

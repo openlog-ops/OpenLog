@@ -21,8 +21,7 @@ import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { formatCmsTime } from '../cms.js';
-import { computeFreshness } from '../attribution-live.js';
+import { formatCmsTime, computeFreshness } from '../cms.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PAI_DIR = path.resolve(HERE, '..');
@@ -73,17 +72,28 @@ describe('★新鲜度自检：数据旧了要能看出来', () => {
     expect(f.latestSampleAt).toBe('2026-12-14T10:29:00.000Z');
   });
 
-  it('★差 8 小时（线上那种情形）→ stale=true 且 dataAgeMinutes=480', () => {
+  it('★差 8 小时（原缺陷现场）→ stale=true 且 dataAgeMinutes=480', () => {
     const end = Date.parse('2026-12-14T10:30:00.000Z');
     const f = computeFreshness({ latestSampleTs: end - 8 * 3600_000, endTimeMs: end });
     expect(f.stale).toBe(true);
     expect(f.dataAgeMinutes).toBe(480);
   });
 
-  it('恰好等于一个 period 不算 stale；超过才算', () => {
+  it('★阈值是两个 period（10 分钟）：6 分钟不算陈旧，11 分钟才算', () => {
     const end = Date.parse('2026-12-14T10:30:00.000Z');
-    expect(computeFreshness({ latestSampleTs: end - 300_000, endTimeMs: end }).stale).toBe(false);
-    expect(computeFreshness({ latestSampleTs: end - 300_001, endTimeMs: end }).stale).toBe(true);
+    // 线上常态：采样点落在上一档，距"现在"天然 5~6 分钟 → 不能报陈旧
+    expect(computeFreshness({ latestSampleTs: end - 6 * 60_000, endTimeMs: end }).stale).toBe(false);
+    // 超过 10 分钟才算
+    expect(computeFreshness({ latestSampleTs: end - 11 * 60_000, endTimeMs: end }).stale).toBe(true);
+    // 边界：恰好 10 分钟不算，多 1 毫秒才算
+    expect(computeFreshness({ latestSampleTs: end - 600_000, endTimeMs: end }).stale).toBe(false);
+    expect(computeFreshness({ latestSampleTs: end - 600_001, endTimeMs: end }).stale).toBe(true);
+  });
+
+  it('回传 thresholdMinutes，页面文案能显示阈值', () => {
+    const end = Date.parse('2026-12-14T10:30:00.000Z');
+    const f = computeFreshness({ latestSampleTs: end - 6 * 60_000, endTimeMs: end });
+    expect(f.thresholdMinutes).toBe(10);
   });
 
   it('采样点晚于窗口末尾（时钟偏差）不产生负 age', () => {
@@ -95,6 +105,6 @@ describe('★新鲜度自检：数据旧了要能看出来', () => {
 
   it('没有采样点（ts=0）时不崩，返回空值', () => {
     expect(computeFreshness({ latestSampleTs: 0, endTimeMs: Date.now() }))
-      .toEqual({ stale: false, dataAgeMinutes: null, latestSampleAt: null });
+      .toEqual({ stale: false, dataAgeMinutes: null, thresholdMinutes: 10, latestSampleAt: null });
   });
 });

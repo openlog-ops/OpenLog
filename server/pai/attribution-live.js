@@ -11,7 +11,8 @@
  * 所以必须缓存，且与 live 一样取 60 秒（云监控最细粒度就是 60 秒）。
  */
 
-import { queryMetric, latestByDim, formatCmsTime } from './cms.js';
+import { queryMetric, latestByDim, formatCmsTime, computeFreshness } from './cms.js';
+export { computeFreshness } from './cms.js';
 import { listNodes, listNodePods, listQuotaWorkloads, getQuota } from './quota.js';
 import { attributeCards } from './attribution.js';
 import { credentialsFromEnv, describeCredentials } from './live.js';
@@ -23,33 +24,6 @@ const cache = new Map();
 // 带时区 ISO（无时区会被云监控当成北京时间 → 数据旧 8 小时，实测见 cms.js 的 formatCmsTime）
 const fmtTime = formatCmsTime;
 
-/**
- * 数据新鲜度自检。
- *
- * ## 为什么需要它
- *
- * 2026-12-14 线上出现过「窗口在走、采样点不动」：请求 endTime 是 10:30Z，
- * 返回采样点却是 02:30Z（差 8 小时）——根因是时间串没带时区、云监控按北京时间解析。
- *
- * **修好格式不等于以后不会再错**：只要有人把格式改回去、或换了个接口，症状又会是
- * 「页面显示旧数」。而旧数本身是**自洽的**（所有指标都来自同一份快照），从数字上看不出异常 ——
- * 这正是它危险的地方（等式自洽 ≠ 数据新鲜）。
- *
- * 所以显式算「最新采样点离窗口末尾多远」：超过一个 period 就标 stale，
- * 让页面能说「数据是 8 小时前的」，而不是默默展示。
- */
-export function computeFreshness({ latestSampleTs, endTimeMs, periodMs = 300_000 }) {
-  if (!Number.isFinite(latestSampleTs) || latestSampleTs <= 0 || !Number.isFinite(endTimeMs)) {
-    return { stale: false, dataAgeMinutes: null, latestSampleAt: null };
-  }
-  // 采样点比窗口末尾还晚（时钟偏差）时按 0 算，不产生负的 age
-  const ageMs = Math.max(0, endTimeMs - latestSampleTs);
-  return {
-    stale: ageMs > periodMs,
-    dataAgeMinutes: Math.round(ageMs / 60_000),
-    latestSampleAt: new Date(latestSampleTs).toISOString(),
-  };
-}
 
 
 /**

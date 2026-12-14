@@ -534,3 +534,43 @@ export async function collectQuotaSnapshot({
     errors,
   };
 }
+
+/**
+ * 数据新鲜度自检。
+ *
+ * ## 为什么需要它
+ *
+ * 2026-12-14 线上出现过「窗口在走、采样点不动」：请求 endTime 是 10:30Z，
+ * 返回采样点却是 02:30Z（差 8 小时）——根因是时间串没带时区、云监控按北京时间解析。
+ *
+ * **修好格式不等于以后不会再错**：只要有人把格式改回去、或换了个接口，症状又会是
+ * 「页面显示旧数」。而旧数本身是**自洽的**（所有指标都来自同一份快照），从数字上看不出异常 ——
+ * 这正是它危险的地方（等式自洽 ≠ 数据新鲜）。
+ *
+ * 所以显式算「最新采样点离窗口末尾多远」：超过一个 period 就标 stale，
+ * 让页面能说「数据是 8 小时前的」，而不是默默展示。
+ */
+export function computeFreshness({ latestSampleTs, endTimeMs, periodMs = 300_000 }) {
+  if (!Number.isFinite(latestSampleTs) || latestSampleTs <= 0 || !Number.isFinite(endTimeMs)) {
+    return { stale: false, dataAgeMinutes: null, thresholdMinutes: Math.round((periodMs * 2) / 60_000), latestSampleAt: null };
+  }
+  // 采样点比窗口末尾还晚（时钟偏差）时按 0 算，不产生负的 age
+  const ageMs = Math.max(0, endTimeMs - latestSampleTs);
+  /**
+   * 阈值 = **两个 period**，不是 1 个。
+   *
+   * 云监控 5 分钟一个点，采样点必然落在上一档（如 10:35），
+   * 离"当前时刻"天然就是「5 分钟 + 采集延迟」—— 用 `ageMs > periodMs` 判的话，
+   * **每一个正常时刻都会报「数据陈旧」**。而一旦人习惯了"它总在报"，真出现 8 小时偏差
+   * （2026-12-14 那次）时就没人看了。
+   *
+   * 一个 period 是采样间隔，再给一个 period 是等上一个点到达的合理窗口。
+   */
+  const thresholdMs = periodMs * 2;
+  return {
+    stale: ageMs > thresholdMs,
+    dataAgeMinutes: Math.round(ageMs / 60_000),
+    thresholdMinutes: Math.round(thresholdMs / 60_000),
+    latestSampleAt: new Date(latestSampleTs).toISOString(),
+  };
+}

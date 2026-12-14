@@ -14,21 +14,15 @@ vi.mock('../quota.js', () => ({
   listQuotaWorkloads: vi.fn(),
   getQuota: vi.fn(),
 }));
-vi.mock('../cms.js', () => ({
-  queryMetric: vi.fn(),
-  // attribution-live 现在从 cms.js 取这个格式化函数（必须带时区，见它的注释）
-  formatCmsTime: (v) => (v instanceof Date ? v.toISOString() : String(v)),
-  latestByDim: (points, key) => {
-    const m = new Map();
-    for (const p of points) {
-      const k = String(p.dims?.[key] ?? '');
-      if (!k) continue;
-      const prev = m.get(k);
-      if (!prev || p.ts >= prev.ts) m.set(k, p);
-    }
-    return m;
-  },
-}));
+vi.mock('../cms.js', async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    // 只替换真正的 IO 入口；纯函数（格式化、新鲜度、latestByDim）用**真实实现**，
+    // 避免 mock 里抄一份逻辑、日后与实现漂移。
+    ...actual,
+    queryMetric: vi.fn(),
+  };
+});
 
 const N1 = 'node-1';
 const N2 = 'node-2';

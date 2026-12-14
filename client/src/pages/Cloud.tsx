@@ -68,6 +68,9 @@ interface LiveSnapshot {
   allocatedCards: number | null;
   totalCards: number | null;
   utilizationPercent: number | null;
+  stale?: boolean;
+  dataAgeMinutes?: number | null;
+  thresholdMinutes?: number | null;
   window?: { startTime: string; endTime: string; period: number };
   summary?: { nodeCount: number; allocatedCardsSum: number; sampledCards: number; zeroUtilCards: number; zeroUtilRatio: number | null };
   waste?: { zeroUtilCards: number; effectiveIdleCards: number | null };
@@ -107,6 +110,7 @@ interface Attribution {
   /** 新鲜度自检（服务端算的）：最新采样点比窗口末尾旧超过一个 period 时为 true */
   stale?: boolean;
   dataAgeMinutes?: number | null;
+  thresholdMinutes?: number | null;
   latestSampleAt?: string | null;
   nodeCount?: number; workloadCount?: number; podCount?: number;
   cached?: boolean;
@@ -748,6 +752,13 @@ export default function CloudPage() {
             </button>
           </div>
 
+          {live.stale && (
+            <p className="text-[11px] text-amber-300/90 mb-1.5" data-testid="live-stale">
+              ⚠ 数据陈旧：最新采样点距今 <span className="font-mono">{live.dataAgeMinutes ?? '—'}</span> 分钟
+              {live.thresholdMinutes != null && (<> （超过阈值 <span className="font-mono">{live.thresholdMinutes}</span> 分钟）</>)}
+              —— 可能时区或采集异常，请确认后再据此决策
+            </p>
+          )}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             <div className="rounded-lg border border-dark-700/60 bg-dark-800/40 px-3 py-2.5">
               <p className="text-[11px] text-dark-500">配额利用率</p>
@@ -1265,6 +1276,7 @@ export default function CloudPage() {
             {attr.stale && (
               <p className="text-[11px] text-amber-300/90 mb-1.5" data-testid="attribution-stale">
                 ⚠ 数据陈旧：最新采样点距今 <span className="font-mono">{attr.dataAgeMinutes ?? "—"}</span> 分钟
+                {attr.thresholdMinutes != null && (<> （超过阈值 <span className="font-mono">{attr.thresholdMinutes}</span> 分钟）</>)}
                 {attr.latestSampleAt && (<> （<span className="font-mono">{attr.latestSampleAt}</span>）</>)}                —— 可能时区或采集异常，请确认后再据此决策
               </p>
             )}
