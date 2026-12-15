@@ -1047,6 +1047,7 @@ export function buildSchemaSql(type) {
       id ${d.id} PRIMARY KEY,
       kind ${d.key} NOT NULL,
       day ${d.key} NOT NULL,
+      quota ${d.key} NOT NULL DEFAULT '',
       title ${d.text} DEFAULT '',
       markdown ${d.text} NOT NULL DEFAULT '',
       created_at ${d.epoch} DEFAULT (${d.now}),
@@ -1054,8 +1055,8 @@ export function buildSchemaSql(type) {
     )
   `);
   statements.push(`
-    CREATE UNIQUE INDEX IF NOT EXISTS uq_pai_daily_reports_kind_day
-      ON pai_daily_reports (kind, day)
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_pai_daily_reports_kind_day_quota
+      ON pai_daily_reports (kind, day, quota)
   `);
   statements.push(`
     CREATE INDEX IF NOT EXISTS idx_pai_daily_reports_day
@@ -1338,10 +1339,25 @@ async function runMigrations() {
     await migrationFailureInjector({ db, dbType });
   }
 
+  // 多配额（第 3 步）：老库 pai_daily_reports 可能缺 quota 列 —— 在 buildSchemaSql 创建
+  // 新唯一索引 (kind, day, quota) 之前先补列；新库探测不到表会跳过，随后建表即可。
+  const dq = schemaDialect(dbType);
+  await ensureColumns({
+    db, dbType, table: 'pai_daily_reports',
+    specs: [{ name: 'quota', definition: `${dq.key} NOT NULL DEFAULT ''` }],
+  });
+
   // 建表（逐条 exec：PostgreSQL 的多语句只在不带参数时可用，但单条更好定位错误）
   for (const sql of buildSchemaSql(dbType)) {
     await db.exec(sql);
   }
+
+  // 多配额：老唯一索引 (kind, day) 会挡住「同一时刻两配额两份日报」→ 删掉，换 (kind, day, quota)
+  try {
+    await db.exec(dbType === 'mysql'
+      ? 'DROP INDEX uq_pai_daily_reports_kind_day ON pai_daily_reports'
+      : 'DROP INDEX IF EXISTS uq_pai_daily_reports_kind_day');
+  } catch { /* 索引不存在 / 已删 */ }
 
   // 索引：MySQL 不支持 CREATE INDEX IF NOT EXISTS，统一用 try/catch 兜住「已存在」
   for (const sql of CREATE_INDEXES) {

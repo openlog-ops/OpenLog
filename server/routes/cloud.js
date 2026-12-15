@@ -525,7 +525,9 @@ export default function createCloudRouter({ ensureSettings, saveSettings, getTsd
   /** 生成日报（只生成不发送，页面用来预览） */
   router.get('/api/cloud/aliyun/digest', async (req, res) => {
     // 配额 ID 属于服务端配置：环境变量优先，其次 query（前端只应传空，不该硬编码）
-    const quotaId = String(process.env.OPENLOG_PAI_QUOTA || req.query.quotaId || '');
+    const quotaResolved = resolveQuota({ query: req.query });
+    if (!quotaResolved.ok) return res.status(400).json({ ok: false, code: quotaResolved.code, error: quotaResolved.error });
+    const quotaId = quotaResolved.quotaId;
     const regionId = String(process.env.OPENLOG_PAI_REGION || req.query.regionId || 'cn-wulanchabu');
     const policy = readPolicy();
 
@@ -543,7 +545,7 @@ export default function createCloudRouter({ ensureSettings, saveSettings, getTsd
     // 手动生成日报也落库（同日同 kind 覆盖）—— 与 9:00 定时共用一条历史
     let saved = null;
     try {
-      saved = await saveDailyReport({ kind: 'pai', day: todayBeijing(), title: digest.title, markdown: digest.markdown });
+      saved = await saveDailyReport({ kind: 'pai', day: todayBeijing(), title: digest.title, markdown: digest.markdown, quota: quotaId, defaultQuota: quotaResolved.defaultQuota });
     } catch { /* 落库失败不影响返回日报 */ }
     res.json({
       ok: true,
@@ -593,10 +595,13 @@ export default function createCloudRouter({ ensureSettings, saveSettings, getTsd
    * kind = pai | dsw；不传 = 全部。分页 limit 默认 20（最多 100）。
    */
   router.get('/api/cloud/aliyun/reports', async (req, res) => {
+    const rq = resolveQuota({ query: req.query });
+    if (!rq.ok) return res.status(400).json({ ok: false, code: rq.code, error: rq.error });
     const r = await listDailyReports({
       kind: req.query.kind ? String(req.query.kind) : undefined,
       limit: Number(req.query.limit) || 20,
       offset: Number(req.query.offset) || 0,
+      quota: rq.quotaId, defaultQuota: rq.defaultQuota,
     });
     if (!r.ok) return res.status(400).json(r);
     res.json(r);
@@ -611,7 +616,9 @@ export default function createCloudRouter({ ensureSettings, saveSettings, getTsd
 
   /** 日报单篇按 (kind, day) 取：/reports/by-day?kind=pai&day=2026-12-14 */
   router.get('/api/cloud/aliyun/reports-by-day', async (req, res) => {
-    const r = await getDailyReport({ kind: String(req.query.kind || ''), day: String(req.query.day || '') });
+    const rq = resolveQuota({ query: req.query });
+    if (!rq.ok) return res.status(400).json({ ok: false, code: rq.code, error: rq.error });
+    const r = await getDailyReport({ kind: String(req.query.kind || ''), day: String(req.query.day || ''), quota: rq.quotaId, defaultQuota: rq.defaultQuota });
     if (!r.ok) return res.status(r.code === 'NOT_FOUND' ? 404 : 400).json(r);
     res.json(r);
   });
@@ -1116,6 +1123,7 @@ export default function createCloudRouter({ ensureSettings, saveSettings, getTsd
     }
 
     const scope = scheduleScope(req);
+    if (scope.quotaError) return res.status(400).json({ ok: false, code: scope.quotaError.code, error: scope.quotaError.error });
     if (!scope.credentials || !scope.quotaId) return res.status(409).json({ error: '请配置云凭证和配额', code: 'SCOPE_REQUIRED' });
     const [attr, listing, queuedListing, nodeRes, quotaRes] = await Promise.allSettled([
       getAttribution({ quotaId: scope.quotaId, regionId: scope.regionId, windowMinutes: 60 }),
@@ -1167,7 +1175,9 @@ export default function createCloudRouter({ ensureSettings, saveSettings, getTsd
   });
 
   function scheduleScope(req) {
-    return { credentials: credentialsFromEnv(), quotaId: String(process.env.OPENLOG_PAI_QUOTA || req.query.quotaId || ''),
+    const rq = resolveQuota({ query: req?.query });
+    if (!rq.ok) return { quotaError: rq };
+    return { credentials: credentialsFromEnv(), quotaId: rq.quotaId,
       regionId: String(process.env.OPENLOG_PAI_REGION || req.query.regionId || 'cn-wulanchabu'),
       workspaceId: String(process.env.OPENLOG_PAI_WORKSPACE || '') };
   }
@@ -1325,6 +1335,7 @@ export default function createCloudRouter({ ensureSettings, saveSettings, getTsd
   router.post('/api/cloud/aliyun/schedule/execute', async (req, res) => {
     if (isDemoMode()) return res.status(409).json(DEMO_DISABLED);
     const scope = scheduleScope(req);
+    if (scope.quotaError) return res.status(400).json({ ok: false, code: scope.quotaError.code, error: scope.quotaError.error });
     if (!scope.credentials || !scope.quotaId || !scope.workspaceId) return res.status(409).json({ error: '请配置云凭证、配额和工作空间', code: 'SCOPE_REQUIRED' });
     const planId = req.body?.planId;
     const match = typeof planId === 'string' && /^release:(dsw-[a-z0-9]+)$/i.exec(planId);
@@ -1380,7 +1391,9 @@ export default function createCloudRouter({ ensureSettings, saveSettings, getTsd
     if (error) return res.status(409).json({ error, code });
 
     const regionId = String(process.env.OPENLOG_PAI_REGION || req.query.regionId || 'cn-wulanchabu');
-    const quotaId = String(process.env.OPENLOG_PAI_QUOTA || req.query.quotaId || '');
+    const quotaResolved = resolveQuota({ query: req.query });
+    if (!quotaResolved.ok) return res.status(400).json({ ok: false, code: quotaResolved.code, error: quotaResolved.error });
+    const quotaId = quotaResolved.quotaId;
     const workspaceId = resolveWorkspace(req);
 
     const wl = await import('../pai/quota.js').then((m) => m.listQuotaWorkloads({
@@ -1428,6 +1441,9 @@ export default function createCloudRouter({ ensureSettings, saveSettings, getTsd
 
     const { credentials, error, code } = dswCredentials(String(req.query.account || ''));
     if (error) return res.status(409).json({ error, code });
+    const quotaResolved = resolveQuota({ query: req.query });
+    if (!quotaResolved.ok) return res.status(400).json({ ok: false, code: quotaResolved.code, error: quotaResolved.error });
+    const quotaId = quotaResolved.quotaId;
 
     const regionId = String(process.env.OPENLOG_PAI_REGION || req.query.regionId || 'cn-wulanchabu');
     const workspaceId = resolveWorkspace(req);
@@ -1446,7 +1462,6 @@ export default function createCloudRouter({ ensureSettings, saveSettings, getTsd
     // 确定目标：显式指定优先，否则盘查所有未配置的 DSW
     let targets = explicit;
     if (!targets) {
-      const quotaId = String(process.env.OPENLOG_PAI_QUOTA || req.query.quotaId || '');
       const wl = await import('../pai/quota.js').then((m) => m.listQuotaWorkloads({ credentials, regionId, quotaId, pageSize: 100 }));
       const dsws = (wl.workloads || []).filter((w) => String(w.type || '').toLowerCase() === 'dsw');
       targets = [];
@@ -1642,7 +1657,9 @@ export default function createCloudRouter({ ensureSettings, saveSettings, getTsd
       }));
     }
 
-    const quotaId = String(process.env.OPENLOG_PAI_QUOTA || req.query.quotaId || '');
+    const quotaResolved = resolveQuota({ query: req.query });
+    if (!quotaResolved.ok) return res.status(400).json({ ok: false, code: quotaResolved.code, error: quotaResolved.error });
+    const quotaId = quotaResolved.quotaId;
     const regionId = String(process.env.OPENLOG_PAI_REGION || req.query.regionId || 'cn-wulanchabu');
     const cred = credentialsFromEnv();
     if (!cred) return res.status(409).json({ error: '没有可用的云凭证', code: 'NO_CREDENTIALS' });

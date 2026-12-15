@@ -9,7 +9,7 @@ import http from 'node:http';
 
 vi.mock('../pai/quota.js', async (importOriginal) => {
   const actual = await importOriginal();
-  return { ...actual, listQuotas: vi.fn() };
+  return { ...actual, listQuotas: vi.fn(), listQuotaWorkloads: vi.fn() };
 });
 vi.mock('../pai/live.js', async (importOriginal) => {
   const actual = await importOriginal();
@@ -60,6 +60,7 @@ beforeEach(() => {
   live.getLiveSnapshot.mockResolvedValue({ ok: true, nodes: [], cards: [], summary: {} });
   attrMod.getAttribution.mockResolvedValue({ ok: true, summary: {}, byWorkload: [], byUser: [] });
   live.credentialsFromEnv.mockReturnValue({ accessKeyId: 'ak', accessKeySecret: 'sk' });
+  quota.listQuotaWorkloads.mockResolvedValue({ ok: true, workloads: [], total: 0 });
 });
 afterEach(() => {
   for (const k of Object.keys(savedEnv)) { if (savedEnv[k] === undefined) delete process.env[k]; else process.env[k] = savedEnv[k]; }
@@ -211,5 +212,67 @@ describe('usage-daily 的 quotaId（第 2 步）', () => {
     await h.close();
     expect(res.status).toBe(400);
     expect(body).toMatchObject({ ok: false, code: 'QUOTA_NOT_ALLOWED' });
+  });
+});
+
+describe('第 3 步：其余 5 个路由吃 ?quotaId=（resolveQuota）', () => {
+  const routes = [
+    ['GET', '/api/cloud/aliyun/digest'],
+    ['POST', '/api/cloud/aliyun/schedule/plan'],
+    ['GET', '/api/cloud/aliyun/culler-status'],
+    ['POST', '/api/cloud/aliyun/batch-culler'],
+    ['GET', '/api/cloud/aliyun/forecast'],
+  ];
+  for (const [method, path] of routes) {
+    it(`${path} 白名单外 quotaId → 400 QUOTA_NOT_ALLOWED`, async () => {
+      const h = await start();
+      const res = await fetch(`${h.base}${path}?quotaId=q-c`, { method, ...(method === 'POST' ? { headers: { 'content-type': 'application/json' }, body: '{}' } : {}) });
+      const body = await res.json();
+      await h.close();
+      expect(res.status).toBe(400);
+      expect(body).toMatchObject({ ok: false, code: 'QUOTA_NOT_ALLOWED' });
+    });
+  }
+
+  it('digest：?quotaId=q-b → getAttribution 收到 q-b', async () => {
+    const h = await start();
+    const res = await fetch(`${h.base}/api/cloud/aliyun/digest?quotaId=q-b`);
+    await res.json();
+    await h.close();
+    expect(attrMod.getAttribution).toHaveBeenCalledWith(expect.objectContaining({ quotaId: 'q-b' }));
+  });
+
+  it('culler-status：?quotaId=q-b → listQuotaWorkloads 收到 q-b', async () => {
+    const h = await start();
+    const res = await fetch(`${h.base}/api/cloud/aliyun/culler-status?quotaId=q-b`);
+    await res.json();
+    await h.close();
+    expect(res.status).toBe(200);
+    expect(quota.listQuotaWorkloads).toHaveBeenCalledWith(expect.objectContaining({ quotaId: 'q-b' }));
+  });
+
+  it('forecast：?quotaId=q-b → getAttribution 收到 q-b', async () => {
+    live.getLiveSnapshot.mockResolvedValue({ ok: true, totalCards: 8, allocatedCards: 8, nodes: [], cards: [], summary: {} });
+    const h = await start();
+    await fetch(`${h.base}/api/cloud/aliyun/forecast?quotaId=q-b`);
+    await h.close();
+    expect(attrMod.getAttribution).toHaveBeenCalledWith(expect.objectContaining({ quotaId: 'q-b' }));
+  });
+
+  it('源码守卫：cloud.js 不再有 env-first 的 quotaId 写法（7 处全改完）', async () => {
+    const fs = await import('node:fs');
+    const src = fs.readFileSync(new URL('../routes/cloud.js', import.meta.url), 'utf8');
+    expect(src).not.toMatch(/process\.env\.OPENLOG_PAI_QUOTA\s*\|\|\s*req\.query\.quotaId/);
+  });
+});
+
+describe('第 3 步：日报按配额（/reports 按 quotaId 过滤）', () => {
+  it('/reports 白名单外 → 400', async () => {
+    const h = await start();
+    const res = await fetch(`${h.base}/api/cloud/aliyun/reports?quotaId=q-c`);
+    const body = await res.json();
+    await h.close();
+    expect(res.status).toBe(400);
+    expect(body.code).toBe('QUOTA_NOT_ALLOWED');
   });
 });

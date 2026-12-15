@@ -28,7 +28,7 @@ interface ListResp {
 
 const KIND_LABEL: Record<string, string> = { pai: 'PAI 日报', dsw: '开发机日报' };
 
-export default function ReportHistory({ notCollected = false, pending = false }: { notCollected?: boolean; pending?: boolean } = {}) {
+export default function ReportHistory({ pending = false, quotaId }: { pending?: boolean; quotaId?: string } = {}) {
   const [kind, setKind] = useState<'' | 'pai' | 'dsw'>('');
   const [items, setItems] = useState<ReportItem[]>([]);
   const [total, setTotal] = useState(0);
@@ -41,6 +41,7 @@ export default function ReportHistory({ notCollected = false, pending = false }:
     try {
       const q = new URLSearchParams();
       if (kind) q.set('kind', kind);
+      if (quotaId) q.set('quotaId', quotaId);
       q.set('limit', '20');
       const r = await apiFetch<ListResp>(`/api/cloud/aliyun/reports?${q.toString()}`);
       if (r?.ok === false) { setError(r.error || '读取失败'); setItems([]); setTotal(0); return; }
@@ -51,24 +52,9 @@ export default function ReportHistory({ notCollected = false, pending = false }:
     } finally {
       setLoading(false);
     }
-  }, [kind]);
+  }, [kind, quotaId]);
 
-  useEffect(() => { if (!notCollected && !pending) void load(); }, [load, notCollected, pending]);
-
-  if (notCollected) {
-    return (
-      <section className="glass rounded-xl p-5" data-testid="report-history">
-        <div className="flex items-center justify-between mb-3">
-          <div className="flex items-center gap-2">
-            <h2 className="text-sm font-semibold text-dark-200">日报历史</h2>
-          </div>
-        </div>
-        <p className="text-[11px] text-dark-500" data-testid="report-history-uncollected">
-          该配额尚未接入日报
-        </p>
-      </section>
-    );
-  }
+  useEffect(() => { if (!pending) void load(); }, [load, pending]);
 
   return (
     <section className="glass rounded-xl p-5" data-testid="report-history">

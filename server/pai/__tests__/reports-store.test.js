@@ -108,3 +108,34 @@ describe('★定时 + 手动都入库（模拟两条路径）', () => {
     expect(l.items[0].markdown).toBe('手动内容');
   });
 });
+
+describe('★多配额（第 3 步）', () => {
+  it('同一时刻两个配额各一份（默认配额存 ""，非默认存 quotaId）', async () => {
+    const a = await mod.saveDailyReport({ kind: 'pai', day: '2026-12-15', markdown: 'gp7v', quota: 'q-default', defaultQuota: 'q-default' });
+    const b = await mod.saveDailyReport({ kind: 'pai', day: '2026-12-15', markdown: 'a100', quota: 'q-a100', defaultQuota: 'q-default' });
+    expect(a.ok).toBe(true); expect(a.id).toBe('rpt-pai-2026-12-15'); expect(a.quota).toBe('');
+    expect(b.ok).toBe(true); expect(b.id).toBe('rpt-pai-2026-12-15-q-a100'); expect(b.quota).toBe('q-a100');
+
+    const all = await mod.listDailyReports({});
+    expect(all.total).toBe(2);
+    const def = await mod.listDailyReports({ quota: 'q-default', defaultQuota: 'q-default' });
+    expect(def.items.map((x) => x.markdown)).toEqual(['gp7v']);
+    const a100 = await mod.listDailyReports({ quota: 'q-a100', defaultQuota: 'q-default' });
+    expect(a100.items.map((x) => x.markdown)).toEqual(['a100']);
+  });
+
+  it('同一配额同日同 kind 再写 → 覆盖（不新增）', async () => {
+    await mod.saveDailyReport({ kind: 'pai', day: '2026-12-15', markdown: 'v1', quota: 'q-a100', defaultQuota: 'q-default' });
+    await mod.saveDailyReport({ kind: 'pai', day: '2026-12-15', markdown: 'v2', quota: 'q-a100', defaultQuota: 'q-default' });
+    const rows = await dbm.getDb().all("SELECT * FROM pai_daily_reports WHERE quota='q-a100'");
+    expect(rows).toHaveLength(1);
+    expect(rows[0].markdown).toBe('v2');
+  });
+
+  it('默认配额列表包含旧数据（quota="" 的老行）', async () => {
+    await mod.saveDailyReport({ kind: 'pai', day: '2026-12-14', markdown: 'legacy' });
+    await mod.saveDailyReport({ kind: 'pai', day: '2026-12-15', markdown: 'new-default', quota: 'q-default', defaultQuota: 'q-default' });
+    const def = await mod.listDailyReports({ quota: 'q-default', defaultQuota: 'q-default' });
+    expect(def.items.map((x) => x.markdown)).toEqual(['new-default', 'legacy']);
+  });
+});

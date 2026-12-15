@@ -241,6 +241,14 @@ export default function CloudPage() {
   const defaultQuotaId = quotaOptions.find((q) => q.isDefault)?.id || quotaOptions[0]?.id || '';
   /** 非默认配额：第 1 步只接了 live/归因，趋势/日报显示「尚未接入」空态（不显示 0） */
   const quotaUncollected = Boolean(quota && defaultQuotaId && quota !== defaultQuotaId);
+  /** 非默认配额的查询参数（治理/调度/预测/日报请求都用它） */
+  const quotaQS = quota ? `quotaId=${encodeURIComponent(quota)}` : '';
+  const selectedQuotaOption = quotaOptions.find((q) => q.id === quota) || null;
+  /** v0.4 规则只适用于 GP7V（管理员已批准）；旧单配额环境（无选项）按 GP7V 处理 */
+  const quotaIsGp7v = !selectedQuotaOption || selectedQuotaOption.gpuType === 'GP7V';
+  const selectedQuotaLabel = selectedQuotaOption
+    ? `${selectedQuotaOption.name}${selectedQuotaOption.gpuSpec ? ` · ${selectedQuotaOption.gpuSpec}` : ''}`
+    : (quota || '默认配额');
   const [attr, setAttr] = useState<Attribution | null>(null);
   const [attrLoading, setAttrLoading] = useState(false);
   const [preview, setPreview] = useState<ActionPreview | null>(null);
@@ -356,18 +364,18 @@ export default function CloudPage() {
     } catch { /* 保存失败不回滚 UI，下次刷新会拿到服务端的值 */ }
   };
 
-  const genDigest = async () => {
+  const genDigest = useCallback(async () => {
     setDigestLoading(true);
     setDigest(null);
     try {
-      const d = await apiFetch<DigestResult>('/api/cloud/aliyun/digest');
+      const d = await apiFetch<DigestResult>(`/api/cloud/aliyun/digest${quota ? `?${quotaQS}` : ''}`);
       setDigest(d);
     } catch (err) {
       setDigest({ ok: false, error: err instanceof Error ? err.message : String(err) });
     } finally {
       setDigestLoading(false);
     }
-  };
+  }, [quota, quotaQS]);
 
   const pushDigest = async () => {
     setPushMsg(null);
@@ -453,19 +461,19 @@ export default function CloudPage() {
   };
 
   /** 智能调度：生成方案（不执行任何动作） */
-  const genSchedule = async () => {
+  const genSchedule = useCallback(async () => {
     setScheduleLoading(true);
     setSchedule(null);
     setExecMsg(null);
     try {
-      const r = await apiFetch<ScheduleResult>('/api/cloud/aliyun/schedule/plan', { method: 'POST', body: JSON.stringify({}) });
+      const r = await apiFetch<ScheduleResult>(`/api/cloud/aliyun/schedule/plan${quota ? `?${quotaQS}` : ''}`, { method: 'POST', body: JSON.stringify({}) });
       setSchedule(r);
     } catch (err) {
       setSchedule({ ok: false, error: err instanceof Error ? err.message : String(err) });
     } finally {
       setScheduleLoading(false);
     }
-  };
+  }, [quota, quotaQS]);
 
   /** 执行方案：先干跑确认，再执行；任一步失败就停 */
   const execPlan = async (plan: SchedulePlan, dryRun: boolean) => {
@@ -477,7 +485,7 @@ export default function CloudPage() {
         ok: boolean; dryRun?: boolean; steps?: PlanStep[];
         succeeded?: number; total?: number; stoppedAt?: { action: string; target: string; error?: string; permission?: { hint: string } | null } | null;
         error?: string;
-      }>(`/api/cloud/aliyun/schedule/execute${dryRun ? '?dryRun=1' : ''}`, {
+      }>(`/api/cloud/aliyun/schedule/execute?${[dryRun ? 'dryRun=1' : '', quota ? quotaQS : ''].filter(Boolean).join('&')}`, {
         method: 'POST',
         body: JSON.stringify({ planId: plan.id, confirmInstanceId: dryRun ? undefined : instanceId }),
       });
@@ -498,17 +506,17 @@ export default function CloudPage() {
   };
 
   /** 盘查闲置自动停止的覆盖情况 */
-  const loadCullerStatus = async () => {
+  const loadCullerStatus = useCallback(async () => {
     setCullerBusy(true);
     try {
-      const r = await apiFetch<CullerStatus>('/api/cloud/aliyun/culler-status');
+      const r = await apiFetch<CullerStatus>(`/api/cloud/aliyun/culler-status${quota ? `?${quotaQS}` : ''}`);
       setCullerStatus(r);
     } catch (err) {
       setCullerMsg({ ok: false, text: err instanceof Error ? err.message : String(err) });
     } finally {
       setCullerBusy(false);
     }
-  };
+  }, [quota, quotaQS]);
 
   /** 批量配置：干跑只列清单，执行才真下发 */
   const runBatchCuller = async (dryRun: boolean) => {
@@ -519,7 +527,7 @@ export default function CloudPage() {
         ok: boolean; dryRun?: boolean; total: number; succeeded: number; failed: number;
         message?: string;
         results: Array<{ instanceId: string; ok: boolean; permission?: { hint: string } | null; error?: string }>;
-      }>(`/api/cloud/aliyun/batch-culler${dryRun ? '?dryRun=1' : ''}`, {
+      }>(`/api/cloud/aliyun/batch-culler?${[dryRun ? 'dryRun=1' : '', quota ? quotaQS : ''].filter(Boolean).join('&')}`, {
         method: 'POST',
         body: JSON.stringify({
           cpuPercentThreshold: cullerPolicy.cpu,
@@ -546,17 +554,17 @@ export default function CloudPage() {
   };
 
   /** 资源需求预估：用历史稳态利用率反推合理卡数 */
-  const loadForecast = async () => {
+  const loadForecast = useCallback(async () => {
     setForecastBusy(true);
     try {
-      const r = await apiFetch<ForecastData>('/api/cloud/aliyun/forecast');
+      const r = await apiFetch<ForecastData>(`/api/cloud/aliyun/forecast${quota ? `?${quotaQS}` : ''}`);
       setForecast(r);
     } catch (err) {
       setForecast({ ok: false, error: err instanceof Error ? err.message : String(err) });
     } finally {
       setForecastBusy(false);
     }
-  };
+  }, [quota, quotaQS]);
 
   const openPreview = async (instanceId: string) => {
     setPreviewFor(instanceId);
@@ -662,6 +670,15 @@ export default function CloudPage() {
    * 切配额时：清空上一配额的 live/attr（避免「选了 A100 还显示 GP7V 的数」）；
    * 若当前在归因 tab 就重新归因（live 由 loadLive 的依赖 quota 自动重取）。
    */
+  /** 治理/调度/预测是否已加载（切换配额时：加载过的用新配额重取，其余保持空） */
+  const govLoadedRef = useRef({ digest: false, culler: false, forecast: false, schedule: false });
+  govLoadedRef.current = {
+    digest: digest != null,
+    culler: cullerStatus != null,
+    forecast: forecast != null,
+    schedule: schedule != null,
+  };
+
   const prevQuotaRef = useRef(quota);
   useEffect(() => {
     if (prevQuotaRef.current === quota) return;
@@ -669,8 +686,20 @@ export default function CloudPage() {
     setQuotaError('');
     setLive(null);
     setAttr(null);
+    // 治理 / 调度 / 预测：不能残留上一配额的数据；加载过的用新配额重取
+    const was = govLoadedRef.current;
+    setDigest(null);
+    setCullerStatus(null);
+    setForecast(null);
+    setSchedule(null);
+    setExecMsg(null);
+    setCullerMsg(null);
     if (activeTab === 'attrib') void loadAttribution();
-  }, [quota, activeTab, loadAttribution]);
+    if (was.digest) void genDigest();
+    if (was.culler) void loadCullerStatus();
+    if (was.forecast) void loadForecast();
+    if (was.schedule) void genSchedule();
+  }, [quota, activeTab, loadAttribution, genDigest, loadCullerStatus, loadForecast, genSchedule]);
 
   const changeQuota = useCallback((id: string) => {
     if (id === quota) return;
@@ -782,7 +811,7 @@ export default function CloudPage() {
       )}
       {quotaUncollected && !quotaError && (
         <div data-testid="quota-partial-notice" className="rounded-lg border border-dark-700/60 bg-dark-800/40 px-3 py-2 text-[11px] text-dark-400">
-          当前查看「{quotaOptions.find((q) => q.id === quota)?.name || quota}」—— 实时利用率、归因与每日趋势已跟随所选配额；日报尚未接入（第 3 步），治理/调度/预测等仍按默认配额
+          当前查看「{quotaOptions.find((q) => q.id === quota)?.name || quota}」—— 实时利用率、归因、每日趋势与日报均跟随所选配额；v0.4 规则仅适用于 GP7V（治理/调度/预测对非 GP7V 只读）
         </div>
       )}
 
@@ -981,8 +1010,15 @@ export default function CloudPage() {
 
       <div hidden={activeTab !== 'govern'}><AllocationPlan /></div>
 
+      {!quotaIsGp7v && (
+        <section hidden={activeTab !== 'govern'} data-testid="v04-notice-govern" className="glass rounded-xl p-5">
+          <p className="text-xs text-dark-300">
+            v0.4 规则仅适用于 GP7V —— 当前配额（{selectedQuotaLabel}）不适用；自动治理 / 智能调度只读，不展示 GP7V 的结论
+          </p>
+        </section>
+      )}
       {/* 自动治理：闲置自动停止 */}
-      <section hidden={activeTab !== 'govern'} className="glass rounded-xl p-5">
+      <section data-testid="gov-auto-culler" hidden={activeTab !== 'govern' || !quotaIsGp7v} className="glass rounded-xl p-5">
         <div className="flex items-start justify-between mb-3">
           <div className="min-w-0">
             <h2 className="text-sm font-semibold text-dark-200">自动治理</h2>
@@ -1063,8 +1099,13 @@ export default function CloudPage() {
         )}
       </section>
 
+      {!quotaIsGp7v && (
+        <section hidden={activeTab !== 'attrib'} data-testid="v04-notice-forecast" className="glass rounded-xl p-5">
+          <p className="text-xs text-dark-300">v0.4 规则仅适用于 GP7V —— 当前配额（{selectedQuotaLabel}）不适用；资源需求预估只读</p>
+        </section>
+      )}
       {/* 资源需求预估 */}
-      <section hidden={activeTab !== 'attrib'} className="glass rounded-xl p-5">
+      <section data-testid="gov-forecast" hidden={activeTab !== 'attrib' || !quotaIsGp7v} className="glass rounded-xl p-5">
         <div className="flex items-start justify-between mb-3">
           <div className="min-w-0">
             <h2 className="text-sm font-semibold text-dark-200">资源需求预估</h2>
@@ -1158,7 +1199,7 @@ export default function CloudPage() {
       </section>
 
       {/* 智能调度 */}
-      <section hidden={activeTab !== 'govern'} className="glass rounded-xl p-5">
+      <section data-testid="gov-schedule" hidden={activeTab !== 'govern' || !quotaIsGp7v} className="glass rounded-xl p-5">
         <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-2">
             <h2 className="text-sm font-semibold text-dark-200">智能调度</h2>
@@ -1379,7 +1420,7 @@ export default function CloudPage() {
       </section>
 
       {/* 日报历史（落库后的列表，点开看 markdown） */}
-      <ReportHistory notCollected={quotaUncollected} pending={quotaLoading} />
+      <ReportHistory quotaId={quota} pending={quotaLoading} />
 
       {/* 浪费归因 */}
       <section hidden={activeTab !== 'attrib'} className="glass rounded-xl p-5">

@@ -68,6 +68,9 @@ beforeEach(() => {
     if (u.startsWith('/api/cloud/aliyun/policy')) return { policy: null };
     if (u.startsWith('/api/cloud/aliyun/usage-daily')) return { ok: true, days: 7, items: [] };
     if (u.startsWith('/api/cloud/aliyun/reports')) return { ok: true, items: [], total: 0 };
+    if (u.startsWith('/api/cloud/aliyun/schedule/plan')) return { ok: true, plans: [], recommended: [], summary: {}, warnings: [] };
+    if (u.startsWith('/api/cloud/aliyun/culler-status')) return { ok: true, total: 0, configured: 0, unconfigured: 0, unconfiguredCards: 0, items: [] };
+    if (u.startsWith('/api/cloud/aliyun/forecast')) return { ok: true, headroom: {}, users: [], tasks: [], explanation: {} };
     return {};
   });
 });
@@ -164,19 +167,43 @@ describe('400 QUOTA_NOT_ALLOWED', () => {
   });
 });
 
-describe('非默认配额（A100/L20）', () => {
-  it('★ 趋势按 quotaId 拉取（不再显示尚未接入采集）；日报仍是第 3 步空态', async () => {
+describe('非默认配额（A100/L20）· 第 3 步', () => {
+  it('★ 趋势与日报都按 quotaId 拉取；没有「尚未接入」占位', async () => {
     window.history.replaceState({}, '', '/cloud?quota=q-b');
     const el = await renderPage();
     expect(hasUrl(/usage-daily\?.*quotaId=q-b/)).toBe(true);
+    expect(hasUrl(/\/api\/cloud\/aliyun\/reports\?.*quotaId=q-b/)).toBe(true);
     expect(el.querySelector('[data-testid="daily-usage-uncollected"]')).toBeNull();
-    expect(el.querySelector('[data-testid="report-history-uncollected"]')!.textContent).toContain('该配额尚未接入日报');
-    expect(hasUrl(/\/api\/cloud\/aliyun\/reports/)).toBe(false);
+    expect(el.querySelector('[data-testid="report-history-uncollected"]')).toBeNull();
   });
 
-  it('默认配额（q-a）也带 quotaId 调 usage-daily（对照）', async () => {
+  it('★ 非 GP7V：显示「v0.4 规则仅适用于 GP7V」空态，治理/调度区块隐藏', async () => {
+    window.history.replaceState({}, '', '/cloud?quota=q-b');
     const el = await renderPage();
-    expect(hasUrl(/usage-daily\?.*quotaId=q-a/)).toBe(true);
-    expect(el.querySelector('[data-testid="daily-usage-uncollected"]')).toBeNull();
+    const notice = el.querySelector('[data-testid="v04-notice-govern"]') as HTMLElement | null;
+    expect(notice).toBeTruthy();
+    expect(notice!.hidden).toBe(false);
+    expect(notice!.textContent).toContain('v0.4 规则仅适用于 GP7V');
+    expect((el.querySelector('[data-testid="gov-auto-culler"]') as HTMLElement).hidden).toBe(true);
+    expect((el.querySelector('[data-testid="gov-schedule"]') as HTMLElement).hidden).toBe(true);
+    expect((el.querySelector('[data-testid="gov-forecast"]') as HTMLElement).hidden).toBe(true);
+  });
+
+  it('GP7V 默认配额：无 v0.4 空态，治理/调度区块可见', async () => {
+    const el = await renderPage();
+    expect(el.querySelector('[data-testid="v04-notice-govern"]')).toBeNull();
+    expect((el.querySelector('[data-testid="gov-auto-culler"]') as HTMLElement).hidden).toBe(false);
+    expect((el.querySelector('[data-testid="gov-schedule"]') as HTMLElement).hidden).toBe(false);
+  });
+
+  it('★ 切换配额：已加载过的调度方案用新配额重取（schedule/plan 带 quotaId=q-b）', async () => {
+    const el = await renderPage();
+    const btn = [...el.querySelectorAll('button')].find((b) => (b.textContent || '').includes('生成调度方案'))!;
+    await act(async () => { btn.click(); });
+    await act(async () => { await Promise.resolve(); });
+    expect(hasUrl(/schedule\/plan\?quotaId=q-a/)).toBe(true);
+    await act(async () => { setSelect(el, 'q-b'); });
+    await act(async () => { await Promise.resolve(); });
+    expect(hasUrl(/schedule\/plan\?quotaId=q-b/)).toBe(true);
   });
 });
