@@ -44,8 +44,8 @@ async function start() {
 }
 
 const QUOTAS = [
-  { quotaId: 'q-a', name: 'ai_pai_quota', gpuType: 'GP7V', gpuSpec: 'GP7V', gpuMemory: 96, allocatableGpu: 96 },
-  { quotaId: 'q-b', name: 'Experiment', gpuType: 'GU7E', gpuSpec: 'A100-80G', gpuMemory: 80, allocatableGpu: 8 },
+  { quotaId: 'q-a', name: 'ai_pai_quota', gpuType: 'GP7V', gpuSpec: 'GP7V', gpuMemory: 96, allocatableGpu: 96, resourceGroupIds: ['lingj1yz91qieqpm'], resourceType: 'Lingjun' },
+  { quotaId: 'q-b', name: 'Experiment', gpuType: 'GU7E', gpuSpec: 'A100-80G', gpuMemory: 80, allocatableGpu: 8, resourceGroupIds: ['lingjnh2q6hk87aj'], resourceType: 'Lingjun' },
   { quotaId: 'q-c', name: 'not-in-list', gpuType: 'X', gpuMemory: null, allocatableGpu: 8 },
   { quotaId: 'q-cpu', name: 'CPU', gpuType: '', gpuMemory: null, allocatableGpu: 0 },
 ];
@@ -77,7 +77,8 @@ describe('GET /api/cloud/aliyun/quotas', () => {
     expect(body.ok).toBe(true);
     expect(body.quotas.map((q) => q.id)).toEqual(['q-a', 'q-b']);
     expect(body.quotas[0]).toMatchObject({ id: 'q-a', name: 'ai_pai_quota', gpuType: 'GP7V', gpuMemory: 96, cards: 96, isDefault: true });
-    expect(body.quotas[1]).toMatchObject({ id: 'q-b', name: 'Experiment', gpuType: 'GU7E', gpuSpec: 'A100-80G', gpuMemory: 80, cards: 8, isDefault: false });
+    expect(body.quotas[1]).toMatchObject({ id: 'q-b', name: 'Experiment', gpuType: 'GU7E', gpuSpec: 'A100-80G', gpuMemory: 80, cards: 8, isDefault: false, resourceGroupIds: ['lingjnh2q6hk87aj'], resourceType: 'Lingjun' });
+    expect(body.quotas[0].resourceGroupIds).toEqual(['lingj1yz91qieqpm']);
     expect(body.quotas.filter((q) => q.isDefault)).toHaveLength(1);
   });
 

@@ -24,9 +24,9 @@ vi.mock('../InstanceDrawer', () => ({ default: () => null }));
 vi.mock('../JobDrawer', () => ({ default: () => null }));
 
 const QUOTAS = [
-  { id: 'q-a', name: 'ai_pai_quota', gpuType: 'GP7V', gpuMemory: 96, cards: 96, isDefault: true },
-  { id: 'q-b', name: 'Experiment', gpuType: 'GU7E', gpuSpec: 'A100-80G', gpuMemory: 80, cards: 8, isDefault: false },
-  { id: 'q-c', name: 'Inference-L20', gpuType: 'GU8IS', gpuMemory: 48, cards: 8, isDefault: false },
+  { id: 'q-a', name: 'ai_pai_quota', gpuType: 'GP7V', gpuMemory: 96, cards: 96, isDefault: true, resourceGroupIds: ['lingj1yz91qieqpm'], resourceType: 'Lingjun' },
+  { id: 'q-b', name: 'Experiment', gpuType: 'GU7E', gpuSpec: 'A100-80G', gpuMemory: 80, cards: 8, isDefault: false, resourceGroupIds: ['lingjnh2q6hk87aj'], resourceType: 'Lingjun' },
+  { id: 'q-c', name: 'Inference-L20', gpuType: 'GU8IS', gpuMemory: 48, cards: 8, isDefault: false, resourceGroupIds: ['rg12uef4a93g864c'], resourceType: 'ECS' },
 ];
 
 let root: Root | null = null;
@@ -205,5 +205,74 @@ describe('非默认配额（A100/L20）· 第 3 步', () => {
     await act(async () => { setSelect(el, 'q-b'); });
     await act(async () => { await Promise.resolve(); });
     expect(hasUrl(/schedule\/plan\?quotaId=q-b/)).toBe(true);
+  });
+});
+
+describe('节点操作 · resourceGroupId 跟随选中配额', () => {
+  const liveWithNodes = (nodeId: string) => ({
+    ok: true, nodes: [{ nodeId, allocatedCards: 8, sampledCards: 8, zeroUtilCards: 0, avgUtilization: 10 }],
+    cards: [], summary: {}, waste: {}, window: {},
+  });
+  function mockWithNodes() {
+    apiFetchMock.mockImplementation(async (url: string) => {
+      const u = String(url);
+      if (u.startsWith('/api/cloud/aliyun/quotas')) return { ok: true, quotas: QUOTAS };
+      if (u.startsWith('/api/cloud/aliyun/state')) return { available: false };
+      if (u.startsWith('/api/cloud/aliyun/live')) return liveWithNodes('lingj1yz91qieqpm-mgr6w8wbycmc5iyn-0');
+      if (u.includes('/nodes/') && u.endsWith('/action')) return { ok: true };
+      if (u.startsWith('/api/cloud/aliyun/usage-daily')) return { ok: true, days: 7, items: [] };
+      if (u.startsWith('/api/cloud/aliyun/reports')) return { ok: true, items: [], total: 0 };
+      return { ok: true };
+    });
+  }
+  async function clickCordon(el: HTMLDivElement) {
+    const btn = [...el.querySelectorAll('button')].find((b) => (b.textContent || '').trim() === '停调度')!;
+    expect(btn).toBeTruthy();
+    await act(async () => { btn.click(); });
+    await act(async () => { await Promise.resolve(); });
+    const call = apiFetchMock.mock.calls.find((c) => String(c[0]).includes('/nodes/') && String(c[0]).endsWith('/action'));
+    expect(call).toBeTruthy();
+    expect(String(call![0])).toContain('/api/cloud/aliyun/nodes/lingj1yz91qieqpm-mgr6w8wbycmc5iyn-0/action');
+    return JSON.parse(String((call![1] as { body?: string }).body));
+  }
+
+  it('★ GP7V（默认）：停调度 body.resourceGroupId = lingj1yz91qieqpm', async () => {
+    mockWithNodes();
+    const el = await renderPage();
+    const body = await clickCordon(el);
+    expect(body.resourceGroupId).toBe('lingj1yz91qieqpm');
+  });
+
+  it('★ A100（q-b）：停调度 body.resourceGroupId = lingjnh2q6hk87aj（按钮仍可用）', async () => {
+    window.history.replaceState({}, '', '/cloud?quota=q-b');
+    mockWithNodes();
+    const el = await renderPage();
+    const body = await clickCordon(el);
+    expect(body.resourceGroupId).toBe('lingjnh2q6hk87aj');
+  });
+
+  it('★ L20（ECS q-c）：节点行显示「该节点类型不支持」，无停调度按钮', async () => {
+    window.history.replaceState({}, '', '/cloud?quota=q-c');
+    mockWithNodes();
+    const el = await renderPage();
+    expect(el.textContent).toContain('该节点类型不支持');
+    expect([...el.querySelectorAll('button')].some((b) => (b.textContent || '').trim() === '停调度')).toBe(false);
+  });
+
+  it('源码守卫：Cloud.tsx 里不再出现 lingjdemo0000', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const src = fs.readFileSync(path.resolve(process.cwd(), 'client/src/pages/Cloud.tsx'), 'utf8');
+    expect(src).not.toContain('lingjdemo0000');
+  });
+
+  it('文案：不再说「治理/调度/预测对非 GP7V 只读」，说明节点操作是 PAI 节点级操作', async () => {
+    window.history.replaceState({}, '', '/cloud?quota=q-b');
+    mockWithNodes();
+    const el = await renderPage();
+    const txt = el.textContent || '';
+    expect(txt).not.toContain('治理/调度/预测对非 GP7V 只读');
+    expect(txt).toContain('PAI 节点级操作');
+    expect(txt).toContain('按当前选中的配额节点执行');
   });
 });

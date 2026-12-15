@@ -198,6 +198,7 @@ const fmtGiB = (v: number | null | undefined) => {
 /** 可选配额（GET /api/cloud/aliyun/quotas）—— 多配额 · 第 1 步 */
 interface QuotaOption {
   id: string; name: string; gpuType: string; gpuSpec?: string | null; gpuMemory: number | null; cards: number; isDefault: boolean;
+  resourceGroupIds?: string[]; resourceType?: string;
 }
 const QUOTA_STORAGE_KEY = 'openlog.cloud.quota';
 /** 初始配额：URL ?quota= 优先，其次 localStorage。不合法也不预先拦截（交给服务端 400 展示） */
@@ -391,8 +392,22 @@ export default function CloudPage() {
 
   /** 预览：不联网、不签名，只拼出将要发出的请求 + 权限缺口 */
   /** 批量停止：串行执行，逐个汇报（不因一个失败就中断） */
-  /** 资源组 ID：OperateNode 必填。从当前集群推断（灵骏配额固定是这一个） */
-  const rgId = 'lingjdemo0000';
+  /**
+   * 资源组 ID：OperateNode 必填，必须是**当前选中配额自己的** ResourceGroupId。
+   * 之前写死了一个演示用资源组 ID → 切到 A100/L20 也会发它（错）。
+   * 每个配额实测单 RG：GP7V→lingj1yz91qieqpm / A100→lingjnh2q6hk87aj / L20(ECS)→rg12uef4a93g864c。
+   * 多 RG 或拿不到 → 不猜、不发（按钮禁用并说明原因）。
+   */
+  const selectedRgIds = selectedQuotaOption?.resourceGroupIds || [];
+  const nodeOpResourceGroupId = selectedRgIds.length === 1 ? selectedRgIds[0] : '';
+  const selectedQuotaIsEcs = selectedQuotaOption?.resourceType === 'ECS';
+  const quotaNodeOpBlocked = selectedQuotaIsEcs
+    ? '该节点类型不支持（ECS 节点不走 PAI OperateNode）'
+    : selectedRgIds.length === 0
+      ? '当前配额缺少资源组（ResourceGroupId），无法执行节点操作'
+      : selectedRgIds.length > 1
+        ? `当前配额有多个资源组（${selectedRgIds.join(', ')}），无法确定节点属于哪一个 —— 不执行`
+        : '';
 
   const runBatch = async (action: 'stop' | 'start') => {
     if (selected.size === 0) return;
@@ -426,6 +441,10 @@ export default function CloudPage() {
    *   Drain              会驱逐正在跑的任务 —— 必须手输节点名
    */
   const doNodeOp = async (nodeId: string, operation: 'Cordon' | 'Uncordon' | 'Drain') => {
+    if (quotaNodeOpBlocked) {
+      setNodeMsg({ ok: false, text: quotaNodeOpBlocked });
+      return;
+    }
     if (operation === 'Drain') {
       const typed = window.prompt(
         `清空节点会驱逐该节点上正在跑的任务。\n请输入节点名确认：\n${nodeId}`,
@@ -445,7 +464,7 @@ export default function CloudPage() {
           method: 'POST',
           body: JSON.stringify({
             operation,
-            resourceGroupId: rgId || undefined,
+            resourceGroupId: nodeOpResourceGroupId,
             ...(operation === 'Drain' ? { confirmNodeId: nodeId, force: true } : {}),
           }),
         },
@@ -811,7 +830,7 @@ export default function CloudPage() {
       )}
       {quotaUncollected && !quotaError && (
         <div data-testid="quota-partial-notice" className="rounded-lg border border-dark-700/60 bg-dark-800/40 px-3 py-2 text-[11px] text-dark-400">
-          当前查看「{quotaOptions.find((q) => q.id === quota)?.name || quota}」—— 实时利用率、归因、每日趋势与日报均跟随所选配额；v0.4 规则仅适用于 GP7V（治理/调度/预测对非 GP7V 只读）
+          当前查看「{quotaOptions.find((q) => q.id === quota)?.name || quota}」—— 实时利用率、归因、每日趋势与日报均跟随所选配额；v0.4 规则仅适用于 GP7V（自动治理 / 智能调度 / 资源需求预估只读，不展示 GP7V 结论）；节点表的停调度/恢复/清空是 PAI 节点级操作，按当前选中的配额节点执行。
         </div>
       )}
 
@@ -1013,7 +1032,7 @@ export default function CloudPage() {
       {!quotaIsGp7v && (
         <section hidden={activeTab !== 'govern'} data-testid="v04-notice-govern" className="glass rounded-xl p-5">
           <p className="text-xs text-dark-300">
-            v0.4 规则仅适用于 GP7V —— 当前配额（{selectedQuotaLabel}）不适用；自动治理 / 智能调度只读，不展示 GP7V 的结论
+            v0.4 规则仅适用于 GP7V —— 当前配额（{selectedQuotaLabel}）不适用；自动治理 / 智能调度 / 资源需求预估只读，不展示 GP7V 结论。节点表的停调度/恢复/清空是 PAI 节点级操作，按当前选中的配额节点执行。
           </p>
         </section>
       )}
@@ -1101,7 +1120,7 @@ export default function CloudPage() {
 
       {!quotaIsGp7v && (
         <section hidden={activeTab !== 'attrib'} data-testid="v04-notice-forecast" className="glass rounded-xl p-5">
-          <p className="text-xs text-dark-300">v0.4 规则仅适用于 GP7V —— 当前配额（{selectedQuotaLabel}）不适用；资源需求预估只读</p>
+          <p className="text-xs text-dark-300">v0.4 规则仅适用于 GP7V —— 当前配额（{selectedQuotaLabel}）不适用；自动治理 / 智能调度 / 资源需求预估只读，不展示 GP7V 结论。节点表的停调度/恢复/清空是 PAI 节点级操作，按当前选中的配额节点执行。</p>
         </section>
       )}
       {/* 资源需求预估 */}
@@ -1772,7 +1791,9 @@ export default function CloudPage() {
                       </td>
                       <td className={`py-2 pr-3 text-right font-mono ${n.zeroUtilCards > 0 ? 'text-red-300' : 'text-dark-600'}`}>{n.zeroUtilCards}</td>
                       <td className="py-2 text-right whitespace-nowrap">
-                        {canOperate ? (<>
+                        {canOperate ? (quotaNodeOpBlocked ? (
+                          <span data-testid="node-op-blocked" title={quotaNodeOpBlocked} className="text-[10px] text-dark-500">{selectedQuotaIsEcs ? '该节点类型不支持' : quotaNodeOpBlocked}</span>
+                        ) : (<>
                         <button
                           disabled={nodeBusy === `${n.nodeId}:Cordon`}
                           onClick={() => void doNodeOp(n.nodeId, 'Cordon')}
@@ -1791,7 +1812,7 @@ export default function CloudPage() {
                           title="驱逐该节点上的 Pod（会中断正在跑的任务，需手输节点名确认）"
                           className="text-[10px] px-1.5 py-0.5 rounded border border-dark-700 text-dark-400 hover:text-red-300 disabled:opacity-40"
                         >清空</button>
-                        </>) : <span className="text-[10px] text-dark-600">需要运维权限</span>}
+                        </>)) : <span className="text-[10px] text-dark-600">需要运维权限</span>}
                       </td>
                     </tr>
                   );
@@ -1844,6 +1865,9 @@ export default function CloudPage() {
                       </td>
                       <td className="py-2 pr-3 text-right text-dark-400">{n.tasks ?? '—'}</td>
                       <td className="py-2 text-right whitespace-nowrap">
+                        {quotaNodeOpBlocked ? (
+                          <span data-testid="node-op-blocked" title={quotaNodeOpBlocked} className="text-[10px] text-dark-500">{selectedQuotaIsEcs ? '该节点类型不支持' : quotaNodeOpBlocked}</span>
+                        ) : (<>
                         <button
                           disabled={nodeBusy === `${n.node}:Cordon`}
                           onClick={() => void doNodeOp(n.node, 'Cordon')}
@@ -1862,6 +1886,7 @@ export default function CloudPage() {
                           title="驱逐该节点上的 Pod（会中断正在跑的任务，需手输节点名确认）"
                           className="text-[10px] px-1.5 py-0.5 rounded border border-dark-700 text-dark-400 hover:text-red-300 disabled:opacity-40"
                         >清空</button>
+                        </>)}
                       </td>
                     </tr>
                   );

@@ -273,6 +273,9 @@ export default function createCloudRouter({ ensureSettings, saveSettings, getTsd
         gpuMemory: q.gpuMemory ?? null,
         cards: q.allocatableGpu,
         isDefault: q.quotaId === defaultQuota,
+        /** 节点级操作（OperateNode）要用的资源组：本次每个配额实测都是单值；多值前端不猜 */
+        resourceGroupIds: Array.isArray(q.resourceGroupIds) ? q.resourceGroupIds : [],
+        resourceType: q.resourceType || '',
       }));
     res.json({ ok: true, quotas });
   });
