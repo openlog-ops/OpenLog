@@ -197,16 +197,19 @@ const fmtGiB = (v: number | null | undefined) => {
 
 /** 可选配额（GET /api/cloud/aliyun/quotas）—— 多配额 · 第 1 步 */
 interface QuotaOption {
-  id: string; name: string; gpuType: string; gpuMemory: number | null; cards: number; isDefault: boolean;
+  id: string; name: string; gpuType: string; gpuSpec?: string | null; gpuMemory: number | null; cards: number; isDefault: boolean;
 }
 const QUOTA_STORAGE_KEY = 'openlog.cloud.quota';
 /** 初始配额：URL ?quota= 优先，其次 localStorage。不合法也不预先拦截（交给服务端 400 展示） */
-function initialQuota(): string {
+/** 初始配额 + 来源（URL 的非法值要保留给服务端 400；localStorage 的非法值要回退默认） */
+function readInitialQuota(): { quota: string; source: 'url' | 'storage' | 'none' } {
   try {
     const u = new URLSearchParams(window.location.search).get('quota');
-    if (u) return u;
-    return window.localStorage.getItem(QUOTA_STORAGE_KEY) || '';
-  } catch { return ''; }
+    if (u) return { quota: u, source: 'url' };
+    const st = window.localStorage.getItem(QUOTA_STORAGE_KEY) || '';
+    if (st) return { quota: st, source: 'storage' };
+    return { quota: '', source: 'none' };
+  } catch { return { quota: '', source: 'none' }; }
 }
 
 export default function CloudPage() {
@@ -225,7 +228,12 @@ export default function CloudPage() {
   const [liveLoading, setLiveLoading] = useState(true);
   /** 多配额（第 1 步）：可选列表 / 当前选中 / 白名单 400 原因 */
   const [quotaOptions, setQuotaOptions] = useState<QuotaOption[]>([]);
-  const [quota, setQuota] = useState<string>(() => initialQuota());
+  const quotaSourceRef = useRef<'url' | 'storage' | 'none'>('none');
+  const [quota, setQuota] = useState<string>(() => {
+    const init = readInitialQuota();
+    quotaSourceRef.current = init.source;
+    return init.quota;
+  });
   const [quotaError, setQuotaError] = useState('');
   const [quotaLoading, setQuotaLoading] = useState(true);
   const quotaRef = useRef(quota);
@@ -623,7 +631,27 @@ export default function CloudPage() {
         if (!alive) return;
         setQuotaOptions(list);
         const def = list.find((q) => q.isDefault)?.id || list[0]?.id || '';
-        setQuota((prev) => (prev ? prev : def));
+        setQuota((prev) => {
+          /**
+           * localStorage 里的旧值/非法值 → 回退默认（并同步 localStorage + URL）。
+           * URL ?quota= 的非法值**不**回退 —— 保留它，交给服务端 400 展示（按批准的口径）。
+           */
+          if (prev) {
+            if (quotaSourceRef.current === 'storage' && !list.some((q) => q.id === prev)) {
+              try {
+                if (def) window.localStorage.setItem(QUOTA_STORAGE_KEY, def);
+                else window.localStorage.removeItem(QUOTA_STORAGE_KEY);
+                const u = new URL(window.location.href);
+                if (def) u.searchParams.set('quota', def);
+                else u.searchParams.delete('quota');
+                window.history.replaceState({}, '', `${u.pathname}${u.search}${u.hash}`);
+              } catch { /* ignore */ }
+              return def;
+            }
+            return prev;
+          }
+          return def;
+        });
       } catch { /* 没有云凭证 / ListQuotas 失败 → 不显示选择器（旧行为） */ }
       finally { if (alive) setQuotaLoading(false); }
     })();
@@ -721,7 +749,7 @@ export default function CloudPage() {
               )}
               {quotaOptions.map((o) => (
                 <option key={o.id} value={o.id}>
-                  {o.name}{o.gpuType ? ` · ${o.gpuType}` : ''}{o.gpuMemory ? ` · ${o.gpuMemory}G` : ''} · {o.cards}卡
+                  {o.name}{(o.gpuSpec || o.gpuType) ? ` · ${o.gpuSpec || o.gpuType}` : ''}{o.gpuMemory ? ` · ${o.gpuMemory}G` : ''} · {o.cards}卡
                 </option>
               ))}
             </select>

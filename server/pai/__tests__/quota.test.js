@@ -565,6 +565,13 @@ describe('★ normalizeQuota —— gpuMemory（单卡 GiB）', () => {
   it('0 卡配额 → null（CPU-Data-Processing）', () => {
     expect(normalizeQuota({ QuotaId: 'cpu', GPUType: '', QuotaDetails: { AllocatableQuota: { GPU: '0', CPU: '64' } } }).gpuMemory).toBeNull();
   });
+  it('★ gpuSpec 取 DesiredMinQuota.GPUType（Experiment=A100-80G，GPUType 只是代号 GU7E）', () => {
+    const q = normalizeQuota({ QuotaId: 'q', GPUType: 'GU7E', QuotaDetails: { DesiredMinQuota: { GPUType: 'A100-80G' } } });
+    expect(q.gpuSpec).toBe('A100-80G');
+    expect(q.gpuType).toBe('GU7E');
+    expect(normalizeQuota({ QuotaId: 'q', GPUType: 'GP7V' }).gpuSpec).toBeNull();
+  });
+
   it('没有 GPUMemoryBytes 时用 GPUMemory 字符串兜底；都没有 → null', () => {
     expect(mk({ GPU: '8', GPUMemory: '384Gi' }).gpuMemory).toBe(48);
     expect(mk({ GPU: '8' }).gpuMemory).toBeNull();

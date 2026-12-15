@@ -397,6 +397,8 @@ export function normalizeQuota(q = {}) {
     allocatableGpu: numeric(d.AllocatableQuota?.GPU),
     /** 单卡显存（GiB）—— /quotas 选择器显示用（见 perCardGpuMemoryGi） */
     gpuMemory: perCardGpuMemoryGi(d),
+    /** 规格名（DesiredMinQuota.GPUType）：Experiment 这里是 A100-80G，而 GPUType 只是代号 GU7E */
+    gpuSpec: d.DesiredMinQuota?.GPUType || null,
     usedGpu: numeric(d.UsedQuota?.GPU),
     requestedGpu: numeric(d.RequestedQuota?.GPU),
     allocatableCpu: numeric(d.AllocatableQuota?.CPU),

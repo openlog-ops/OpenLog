@@ -269,6 +269,7 @@ export default function createCloudRouter({ ensureSettings, saveSettings, getTsd
         id: q.quotaId,
         name: q.name || q.quotaId,
         gpuType: q.gpuType || '',
+        gpuSpec: q.gpuSpec || null,
         gpuMemory: q.gpuMemory ?? null,
         cards: q.allocatableGpu,
         isDefault: q.quotaId === defaultQuota,

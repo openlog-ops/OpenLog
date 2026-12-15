@@ -25,7 +25,7 @@ vi.mock('../JobDrawer', () => ({ default: () => null }));
 
 const QUOTAS = [
   { id: 'q-a', name: 'ai_pai_quota', gpuType: 'GP7V', gpuMemory: 96, cards: 96, isDefault: true },
-  { id: 'q-b', name: 'Experiment', gpuType: 'GU7E', gpuMemory: 80, cards: 8, isDefault: false },
+  { id: 'q-b', name: 'Experiment', gpuType: 'GU7E', gpuSpec: 'A100-80G', gpuMemory: 80, cards: 8, isDefault: false },
   { id: 'q-c', name: 'Inference-L20', gpuType: 'GU8IS', gpuMemory: 48, cards: 8, isDefault: false },
 ];
 
@@ -84,7 +84,8 @@ describe('配额选择器', () => {
     expect(opts[0]).toContain('GP7V');
     expect(opts[0]).toContain('96G');
     expect(opts[0]).toContain('96卡');
-    expect(opts[1]).toContain('GU7E');
+    expect(opts[1]).toContain('A100-80G');   // gpuSpec 优先于代号 GU7E
+    expect(opts[1]).not.toContain('GU7E');
     expect(opts[1]).toContain('80G');
     expect((el.querySelector('[data-testid="quota-selector"]') as HTMLSelectElement).value).toBe('q-a');
   });
@@ -180,5 +181,16 @@ describe('非默认配额（A100/L20）', () => {
     const el = await renderPage();
     expect(hasUrl(/usage-daily/)).toBe(true);
     expect(el.querySelector('[data-testid="daily-usage-uncollected"]')).toBeNull();
+  });
+});
+
+describe('localStorage 非法值 → 回退默认（不是 400）', () => {
+  it('★ 存了不在白名单的旧 quota → 回退默认 + 同步 localStorage/URL；URL 的非法值仍保留给 400', async () => {
+    localStorage.setItem('openlog.cloud.quota', 'q-zzz');
+    const el = await renderPage();
+    expect((el.querySelector('[data-testid="quota-selector"]') as HTMLSelectElement).value).toBe('q-a');
+    expect(localStorage.getItem('openlog.cloud.quota')).toBe('q-a');
+    expect(window.location.search).toContain('quota=q-a');
+    expect(el.querySelector('[data-testid="quota-error"]')).toBeNull();
   });
 });
