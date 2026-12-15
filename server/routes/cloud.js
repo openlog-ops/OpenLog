@@ -27,7 +27,8 @@ import { isDemoMode, DEMO_DISABLED, demoJson } from '../demo/mode.js';
 import { demoPaiState, demoLiveSnapshot } from '../demo/fixtures-pai.js';
 import { getLiveSnapshot, credentialsFromEnv, describeCredentials } from '../pai/live.js';
 import { getAttribution } from '../pai/attribution-live.js';
-import { getQuota, listNodes, listNodePods, listQuotaWorkloads } from '../pai/quota.js';
+import { getQuota, listNodes, listNodePods, listQuotaWorkloads, listQuotas } from '../pai/quota.js';
+import { resolveQuota, readQuotaConfig } from '../pai/quota-resolve.js';
 import { allocationNode, allocationSpecs, estimateAllocation } from '../pai/allocation-plan.js';
 import { randomUUID } from 'node:crypto';
 import { EMPTY_RESERVE, reserveScope, readReservePolicy, saveReservePolicy, isReserveNode, sendReserveError } from '../pai/reserve-policy.js';
@@ -243,12 +244,48 @@ export default function createCloudRouter({ ensureSettings, saveSettings, getTsd
     });
   });
 
+  /**
+   * 可选配额列表（多配额接入 · 第 1 步）。
+   *
+   * 只返回 **白名单 ∩ GPU>0** 的配额：`{ id, name, gpuType, gpuMemory, cards, isDefault }`。
+   * 白名单 = `OPENLOG_PAI_QUOTA_IDS`（没有则回退 `OPENLOG_PAI_QUOTA`）；
+   * `isDefault` 恰好一个（默认配额）；白名单为空 → 空数组（不报错）。
+   * ListQuotas 失败 → 502 JSON（不是 500 崩）。
+   */
+  router.get('/api/cloud/aliyun/quotas', async (req, res) => {
+    if (isDemoMode()) return res.json({ ok: true, quotas: [] });
+    const credentials = credentialsFromEnv();
+    if (!credentials) return res.status(409).json({ ok: false, code: 'NO_CREDENTIALS', error: '没有可用的云凭证' });
+    const regionId = String(process.env.OPENLOG_PAI_REGION || req.query.regionId || 'cn-wulanchabu');
+    const { list, defaultQuota } = readQuotaConfig(process.env);
+    if (!list.length) return res.json({ ok: true, quotas: [] });
+    const r = await listQuotas({ credentials, regionId, pageSize: 100 });
+    if (!r.ok) {
+      return res.status(502).json({ ok: false, code: r.code || 'LIST_QUOTAS_FAILED', error: r.error || 'ListQuotas 失败' });
+    }
+    const quotas = (r.quotas || [])
+      .filter((q) => list.includes(q.quotaId) && Number(q.allocatableGpu || 0) > 0)
+      .map((q) => ({
+        id: q.quotaId,
+        name: q.name || q.quotaId,
+        gpuType: q.gpuType || '',
+        gpuMemory: q.gpuMemory ?? null,
+        cards: q.allocatableGpu,
+        isDefault: q.quotaId === defaultQuota,
+      }));
+    res.json({ ok: true, quotas });
+  });
+
   /** 实时快照 */
   router.get('/api/cloud/aliyun/live', async (req, res) => {
     // 演示模式：给一份同形状的快照，让「实时利用率」这块也能展示
     if (isDemoMode()) return res.json(demoJson(demoLiveSnapshot()));
 
-    const quotaId = String(process.env.OPENLOG_PAI_QUOTA || req.query.quotaId || '');
+    const quotaResolved = resolveQuota({ query: req.query });
+    if (!quotaResolved.ok) {
+      return res.status(400).json({ ok: false, code: quotaResolved.code, error: quotaResolved.error });
+    }
+    const quotaId = quotaResolved.quotaId;
     const regionId = String(process.env.OPENLOG_PAI_REGION || req.query.regionId || 'cn-wulanchabu');
     const windowMinutes = Math.min(1440, Math.max(5, Number(req.query.windowMinutes) || 60));
     const force = req.query.force === '1';
@@ -312,7 +349,11 @@ export default function createCloudRouter({ ensureSettings, saveSettings, getTsd
       }));
     }
 
-    const quotaId = String(process.env.OPENLOG_PAI_QUOTA || req.query.quotaId || '');
+    const quotaResolved = resolveQuota({ query: req.query });
+    if (!quotaResolved.ok) {
+      return res.status(400).json({ ok: false, code: quotaResolved.code, error: quotaResolved.error });
+    }
+    const quotaId = quotaResolved.quotaId;
     const regionId = String(process.env.OPENLOG_PAI_REGION || req.query.regionId || 'cn-wulanchabu');
     const windowMinutes = Math.min(1440, Math.max(5, Number(req.query.windowMinutes) || 60));
     const force = req.query.force === '1';

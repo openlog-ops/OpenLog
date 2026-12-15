@@ -21,6 +21,7 @@ import {
   getResourceGroupTotal,
   callPaiStudio,
   normalizeWorkload,
+  normalizeQuota,
   summarizeWorkloads,
   encodePathSegment,
   explainErrorCode,
@@ -546,5 +547,27 @@ describe('纯函数', () => {
     expect(explainErrorCode('EntityNotFound')).toContain('无权访问');
     expect(explainErrorCode('InvalidPageSize')).toContain('100');
     expect(explainErrorCode('SomethingNew')).toBeNull();
+  });
+});
+
+/**
+ * ★ normalizeQuota 的 gpuMemory（多配额 · 第 1 步）：
+ * 单卡显存 = AllocatableQuota.GPUMemoryBytes ÷ GPU；0 卡 → null。
+ * 实测：L20 384Gi/8=48、A100 640Gi/8=80、GP7V 9216Gi/96=96。
+ */
+describe('★ normalizeQuota —— gpuMemory（单卡 GiB）', () => {
+  const mk = (alloc) => normalizeQuota({ QuotaId: 'q', GPUType: 'X', QuotaDetails: { AllocatableQuota: alloc } });
+  it('三个真实配额值', () => {
+    expect(mk({ GPU: '8', GPUMemoryBytes: 412316860416, GPUMemory: '384Gi' }).gpuMemory).toBe(48);
+    expect(mk({ GPU: '8', GPUMemoryBytes: 687194767360, GPUMemory: '640Gi' }).gpuMemory).toBe(80);
+    expect(mk({ GPU: '96', GPUMemoryBytes: 9895604649984, GPUMemory: '9216Gi' }).gpuMemory).toBe(96);
+  });
+  it('0 卡配额 → null（CPU-Data-Processing）', () => {
+    expect(normalizeQuota({ QuotaId: 'cpu', GPUType: '', QuotaDetails: { AllocatableQuota: { GPU: '0', CPU: '64' } } }).gpuMemory).toBeNull();
+  });
+  it('没有 GPUMemoryBytes 时用 GPUMemory 字符串兜底；都没有 → null', () => {
+    expect(mk({ GPU: '8', GPUMemory: '384Gi' }).gpuMemory).toBe(48);
+    expect(mk({ GPU: '8' }).gpuMemory).toBeNull();
+    expect(normalizeQuota({}).gpuMemory).toBeNull();
   });
 });

@@ -18,9 +18,9 @@
  *   · 配置了云账号        → 走 PAI OpenAPI 自动采集（等权限）
  */
 import IdleSummaryLine from '../components/IdleSummaryLine';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Cloud, FileText, Plug, RefreshCw, Send, Settings2, TrendingDown } from 'lucide-react';
-import { apiFetch } from '../api/client';
+import { apiFetch, ApiError } from '../api/client';
 import DailyUsageTrend from './cloud/DailyUsageTrend';
 import ReportHistory from './cloud/ReportHistory';
 import { renderMarkdownToHtml } from '../utils/markdown';
@@ -195,6 +195,20 @@ const fmtGiB = (v: number | null | undefined) => {
   return v >= 1024 ? `${(v / 1024).toFixed(2)} TiB` : `${Math.round(v)} GiB`;
 };
 
+/** 可选配额（GET /api/cloud/aliyun/quotas）—— 多配额 · 第 1 步 */
+interface QuotaOption {
+  id: string; name: string; gpuType: string; gpuMemory: number | null; cards: number; isDefault: boolean;
+}
+const QUOTA_STORAGE_KEY = 'openlog.cloud.quota';
+/** 初始配额：URL ?quota= 优先，其次 localStorage。不合法也不预先拦截（交给服务端 400 展示） */
+function initialQuota(): string {
+  try {
+    const u = new URLSearchParams(window.location.search).get('quota');
+    if (u) return u;
+    return window.localStorage.getItem(QUOTA_STORAGE_KEY) || '';
+  } catch { return ''; }
+}
+
 export default function CloudPage() {
   /** 角色只用于「要不要显示危险按钮」；真正的判定在服务端 RBAC */
   const { can } = useRole();
@@ -209,6 +223,16 @@ export default function CloudPage() {
   const [live, setLive] = useState<LiveSnapshot | null>(null);
   // 初始为 true：首屏就该显示骨架，而不是先空白再填内容
   const [liveLoading, setLiveLoading] = useState(true);
+  /** 多配额（第 1 步）：可选列表 / 当前选中 / 白名单 400 原因 */
+  const [quotaOptions, setQuotaOptions] = useState<QuotaOption[]>([]);
+  const [quota, setQuota] = useState<string>(() => initialQuota());
+  const [quotaError, setQuotaError] = useState('');
+  const [quotaLoading, setQuotaLoading] = useState(true);
+  const quotaRef = useRef(quota);
+  quotaRef.current = quota;
+  const defaultQuotaId = quotaOptions.find((q) => q.isDefault)?.id || quotaOptions[0]?.id || '';
+  /** 非默认配额：第 1 步只接了 live/归因，趋势/日报显示「尚未接入」空态（不显示 0） */
+  const quotaUncollected = Boolean(quota && defaultQuotaId && quota !== defaultQuotaId);
   const [attr, setAttr] = useState<Attribution | null>(null);
   const [attrLoading, setAttrLoading] = useState(false);
   const [preview, setPreview] = useState<ActionPreview | null>(null);
@@ -277,19 +301,28 @@ export default function CloudPage() {
    */
   const loadLive = useCallback(async (force = false, silent = false) => {
     if (!silent) setLiveLoading(true);
+    const myQuota = quota;
     try {
-      // 不传 quotaId：由服务端按 OPENLOG_PAI_QUOTA 决定（资源 ID 不该出现在前端）
       const q = new URLSearchParams({ windowMinutes: '60' });
+      // 多配额：传 quotaId（空 = 由服务端默认配额决定）
+      if (myQuota) q.set('quotaId', myQuota);
       if (force) q.set('force', '1');
       const data = await apiFetch<LiveSnapshot>(`/api/cloud/aliyun/live?${q}`);
+      if (quotaRef.current !== myQuota) return; // 已切走：别用旧配额的响应覆盖新选择
       setLive(data);
-    } catch {
+    } catch (err) {
+      if (quotaRef.current !== myQuota) return;
+      /**
+       * 配额不在白名单（400 QUOTA_NOT_ALLOWED）：把原因显示出来（amber 提示），
+       * 不能像旧行为那样吞成「没数据」。其它错误（无凭证/采集失败）仍保持旧行为。
+       */
+      if (err instanceof ApiError && err.status === 400) setQuotaError(err.message);
       // 没有凭证/采集失败都不算页面错误 —— 粘贴导入那条路仍然可用
       setLive(null);
     } finally {
       if (!silent) setLiveLoading(false);
     }
-  }, []);
+  }, [quota]);
 
   useEffect(() => { void loadLive(); }, [loadLive]);
 
@@ -559,18 +592,68 @@ export default function CloudPage() {
    */
   const loadAttribution = useCallback(async (force = false) => {
     setAttrLoading(true);
+    const myQuota = quota;
     try {
-      // 不传 quotaId：由服务端按 OPENLOG_PAI_QUOTA 决定（资源 ID 不该出现在前端）
       const q = new URLSearchParams({ windowMinutes: '60' });
+      if (myQuota) q.set('quotaId', myQuota);
       if (force) q.set('force', '1');
       const data = await apiFetch<Attribution>(`/api/cloud/aliyun/attribution?${q}`);
+      if (quotaRef.current !== myQuota) return;
       setAttr(data);
     } catch (err) {
+      if (quotaRef.current !== myQuota) return;
+      if (err instanceof ApiError && err.status === 400) {
+        setQuotaError(err.message);
+        setAttr(null);
+        return;
+      }
       setAttr({ ok: false, error: err instanceof Error ? err.message : String(err) });
     } finally {
       setAttrLoading(false);
     }
+  }, [quota]);
+
+  /** 可选配额列表（多配额 · 第 1 步）。失败时选择器不显示，页面行为与改造前一致。 */
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      try {
+        const r = await apiFetch<{ ok: boolean; quotas?: QuotaOption[] }>('/api/cloud/aliyun/quotas');
+        const list = Array.isArray(r?.quotas) ? r.quotas : [];
+        if (!alive) return;
+        setQuotaOptions(list);
+        const def = list.find((q) => q.isDefault)?.id || list[0]?.id || '';
+        setQuota((prev) => (prev ? prev : def));
+      } catch { /* 没有云凭证 / ListQuotas 失败 → 不显示选择器（旧行为） */ }
+      finally { if (alive) setQuotaLoading(false); }
+    })();
+    return () => { alive = false; };
   }, []);
+
+  /**
+   * 切配额时：清空上一配额的 live/attr（避免「选了 A100 还显示 GP7V 的数」）；
+   * 若当前在归因 tab 就重新归因（live 由 loadLive 的依赖 quota 自动重取）。
+   */
+  const prevQuotaRef = useRef(quota);
+  useEffect(() => {
+    if (prevQuotaRef.current === quota) return;
+    prevQuotaRef.current = quota;
+    setQuotaError('');
+    setLive(null);
+    setAttr(null);
+    if (activeTab === 'attrib') void loadAttribution();
+  }, [quota, activeTab, loadAttribution]);
+
+  const changeQuota = useCallback((id: string) => {
+    if (id === quota) return;
+    setQuota(id);
+    try { window.localStorage.setItem(QUOTA_STORAGE_KEY, id); } catch { /* ignore */ }
+    try {
+      const u = new URL(window.location.href);
+      if (id) u.searchParams.set('quota', id); else u.searchParams.delete('quota');
+      window.history.replaceState({}, '', `${u.pathname}${u.search}${u.hash}`);
+    } catch { /* ignore */ }
+  }, [quota]);
 
   // 包 useMemo：这三个派生数组进到下面的 useMemo 依赖里，
   // 每次都新建引用会让依赖永不相等（exhaustive-deps 警告的根因）。
@@ -624,6 +707,25 @@ export default function CloudPage() {
           </div>
         </div>
         <div className="flex items-center gap-2">
+          {quotaOptions.length > 0 && (
+            <select
+              data-testid="quota-selector"
+              aria-label="配额"
+              value={quota}
+              onChange={(e) => changeQuota(e.target.value)}
+              title="选择要查看的配额"
+              className="text-[11px] bg-dark-800 border border-dark-700 rounded px-1.5 py-1 text-dark-200 outline-none focus:border-sky-500/60 max-w-[280px]"
+            >
+              {quota && !quotaOptions.some((o) => o.id === quota) && (
+                <option value={quota}>{quota}（不在白名单）</option>
+              )}
+              {quotaOptions.map((o) => (
+                <option key={o.id} value={o.id}>
+                  {o.name}{o.gpuType ? ` · ${o.gpuType}` : ''}{o.gpuMemory ? ` · ${o.gpuMemory}G` : ''} · {o.cards}卡
+                </option>
+              ))}
+            </select>
+          )}
           {state?.at && (
             <span className="text-[11px] text-dark-600">
               数据时间 {new Date(state.at).toLocaleString('zh-CN')}
@@ -643,6 +745,16 @@ export default function CloudPage() {
       {error && (
         <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300 break-words">
           {error}
+        </div>
+      )}
+      {quotaError && (
+        <div data-testid="quota-error" className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-300 break-words">
+          {quotaError}
+        </div>
+      )}
+      {quotaUncollected && !quotaError && (
+        <div data-testid="quota-partial-notice" className="rounded-lg border border-dark-700/60 bg-dark-800/40 px-3 py-2 text-[11px] text-dark-400">
+          当前查看「{quotaOptions.find((q) => q.id === quota)?.name || quota}」—— 实时利用率与归因已跟随所选配额；每日趋势 / 日报尚未接入（第 2/3 步），治理/调度/预测等仍按默认配额
         </div>
       )}
 
@@ -818,7 +930,7 @@ export default function CloudPage() {
       )}
 
       {/* 每日使用趋势（TSDB 日聚合） */}
-      <DailyUsageTrend />
+      <DailyUsageTrend notCollected={quotaUncollected} pending={quotaLoading} />
 
       {/* 治理 / 归因 切换（概览与资产常显，不参与切换） */}
       <div className="flex items-center gap-1 border-b border-dark-800">
@@ -1239,7 +1351,7 @@ export default function CloudPage() {
       </section>
 
       {/* 日报历史（落库后的列表，点开看 markdown） */}
-      <ReportHistory />
+      <ReportHistory notCollected={quotaUncollected} pending={quotaLoading} />
 
       {/* 浪费归因 */}
       <section hidden={activeTab !== 'attrib'} className="glass rounded-xl p-5">

@@ -352,6 +352,34 @@ export function normalizeNode(n = {}) {
   };
 }
 
+/**
+ * 单卡显存（GiB）：AllocatableQuota.GPUMemoryBytes ÷ GPU 卡数；0 卡 → null。
+ *
+ * 实测（2026-12-15）：
+ *   Inference-L20  384Gi / 8  = 48G
+ *   Experiment     640Gi / 8  = 80G
+ *   ai_pai_quota   9216Gi / 96 = 96G
+ *   CPU-Data-Processing 0 卡 → null（GPUMemory 为 undefined）
+ * ListQuotas 的 `QuotaDetails.AllocatableQuota` 里有 GPUMemory / GPUMemoryBytes ——
+ * 之前 normalizeQuota **没有取** 它，导致 /quotas 没法返回显存（前端选择器要显示 96G/80G/48G）。
+ */
+function perCardGpuMemoryGi(details = {}) {
+  const alloc = details.AllocatableQuota || {};
+  const gpu = numeric(alloc.GPU);
+  if (!gpu || gpu <= 0) return null;
+  const bytes = numeric(alloc.GPUMemoryBytes);
+  if (bytes && bytes > 0) return Math.round(bytes / gpu / (1024 ** 3));
+  const raw = alloc.GPUMemory;
+  if (raw == null) return null;
+  const m = String(raw).trim().match(/^([\d.]+)\s*(Gi|Mi|G|M)?/i);
+  if (!m) return null;
+  const v = Number.parseFloat(m[1]);
+  if (!Number.isFinite(v)) return null;
+  const unit = (m[2] || 'Gi').toLowerCase();
+  const totalGi = unit.startsWith('m') ? v / 1024 : v;
+  return Math.round(totalGi / gpu);
+}
+
 /** 归一化配额（ListQuotas / GetQuota 同构） */
 export function normalizeQuota(q = {}) {
   const d = q.QuotaDetails || {};
@@ -367,6 +395,8 @@ export function normalizeQuota(q = {}) {
     workspaceIds: (q.Workspaces || []).map((w) => w.WorkspaceId).filter(Boolean),
     workloadTypes: q.QuotaConfig?.WorkloadTypes || [],
     allocatableGpu: numeric(d.AllocatableQuota?.GPU),
+    /** 单卡显存（GiB）—— /quotas 选择器显示用（见 perCardGpuMemoryGi） */
+    gpuMemory: perCardGpuMemoryGi(d),
     usedGpu: numeric(d.UsedQuota?.GPU),
     requestedGpu: numeric(d.RequestedQuota?.GPU),
     allocatableCpu: numeric(d.AllocatableQuota?.CPU),

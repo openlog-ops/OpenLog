@@ -1,0 +1,184 @@
+// @vitest-environment jsdom
+/**
+ * 云服务页 · 多配额（第 1 步）。
+ *
+ * 覆盖：
+ *   1 选择器渲染 3 个选项（型号/显存/卡数）；默认 isDefault
+ *   2 URL ?quota= / localStorage 恢复
+ *   3 切换 → 发出带 quotaId 的 live + attribution 请求；清空旧数据；URL/localStorage 更新
+ *   4 400 QUOTA_NOT_ALLOWED → amber 提示可见，选择器不回退
+ *   5 非默认配额：不调 usage-daily、趋势/日报显示「尚未接入」空态、不画空图
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+
+const apiFetchMock = vi.fn();
+vi.mock('../../../api/client', async (importOriginal) => {
+  const actual = await importOriginal();
+  return { ...actual, apiFetch: (...a: unknown[]) => apiFetchMock(...a) };
+});
+vi.mock('../../../hooks/useRole', () => ({ useRole: () => ({ can: () => true }) }));
+vi.mock('../AllocationPlan', () => ({ default: () => null }));
+vi.mock('../InstanceDrawer', () => ({ default: () => null }));
+vi.mock('../JobDrawer', () => ({ default: () => null }));
+
+const QUOTAS = [
+  { id: 'q-a', name: 'ai_pai_quota', gpuType: 'GP7V', gpuMemory: 96, cards: 96, isDefault: true },
+  { id: 'q-b', name: 'Experiment', gpuType: 'GU7E', gpuMemory: 80, cards: 8, isDefault: false },
+  { id: 'q-c', name: 'Inference-L20', gpuType: 'GU8IS', gpuMemory: 48, cards: 8, isDefault: false },
+];
+
+let root: Root | null = null;
+let host: HTMLDivElement | null = null;
+
+function urls(): string[] { return apiFetchMock.mock.calls.map((c) => String(c[0])); }
+function hasUrl(re: RegExp): boolean { return urls().some((u) => re.test(u)); }
+
+async function renderPage() {
+  const { default: CloudPage } = await import('../../Cloud');
+  host = document.createElement('div');
+  document.body.appendChild(host);
+  root = createRoot(host);
+  await act(async () => { root!.render(createElement(CloudPage)); });
+  await act(async () => { await Promise.resolve(); });
+  await act(async () => { await Promise.resolve(); });
+  return host;
+}
+
+function setSelect(el: HTMLDivElement, value: string) {
+  const sel = el.querySelector('[data-testid="quota-selector"]') as HTMLSelectElement;
+  const setter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value')!.set!;
+  setter.call(sel, value);
+  sel.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
+beforeEach(() => {
+  localStorage.clear();
+  window.history.replaceState({}, '', '/cloud');
+  apiFetchMock.mockReset();
+  apiFetchMock.mockImplementation(async (url: string) => {
+    const u = String(url);
+    if (u.startsWith('/api/cloud/aliyun/quotas')) return { ok: true, quotas: QUOTAS };
+    if (u.startsWith('/api/cloud/aliyun/state')) return { available: false };
+    if (u.startsWith('/api/cloud/aliyun/live')) {
+      return { ok: true, nodes: [], cards: [], summary: {}, waste: { zeroUtilCards: 999, effectiveIdleCards: 0 }, window: {} };
+    }
+    if (u.startsWith('/api/cloud/aliyun/attribution')) return { ok: true, summary: {}, byWorkload: [], byUser: [] };
+    if (u.startsWith('/api/cloud/aliyun/policy')) return { policy: null };
+    if (u.startsWith('/api/cloud/aliyun/usage-daily')) return { ok: true, days: 7, items: [] };
+    if (u.startsWith('/api/cloud/aliyun/reports')) return { ok: true, items: [], total: 0 };
+    return {};
+  });
+});
+afterEach(() => {
+  act(() => { root?.unmount(); });
+  host?.remove(); root = null; host = null;
+});
+
+describe('配额选择器', () => {
+  it('渲染 3 个选项（含型号/显存/卡数）；默认选 isDefault', async () => {
+    const el = await renderPage();
+    const opts = [...el.querySelectorAll('[data-testid="quota-selector"] option')].map((o) => o.textContent || '');
+    expect(opts).toHaveLength(3);
+    expect(opts[0]).toContain('GP7V');
+    expect(opts[0]).toContain('96G');
+    expect(opts[0]).toContain('96卡');
+    expect(opts[1]).toContain('GU7E');
+    expect(opts[1]).toContain('80G');
+    expect((el.querySelector('[data-testid="quota-selector"]') as HTMLSelectElement).value).toBe('q-a');
+  });
+
+  it('URL ?quota= 恢复', async () => {
+    window.history.replaceState({}, '', '/cloud?quota=q-b');
+    const el = await renderPage();
+    expect((el.querySelector('[data-testid="quota-selector"]') as HTMLSelectElement).value).toBe('q-b');
+    expect(hasUrl(/api\/cloud\/aliyun\/live\?.*quotaId=q-b/)).toBe(true);
+  });
+
+  it('localStorage 恢复（URL 无 quota）', async () => {
+    localStorage.setItem('openlog.cloud.quota', 'q-c');
+    const el = await renderPage();
+    expect((el.querySelector('[data-testid="quota-selector"]') as HTMLSelectElement).value).toBe('q-c');
+  });
+});
+
+describe('切换配额', () => {
+  it('★ 切换 → live + attribution 都带 quotaId；清空旧 live（999 消失）；URL/localStorage 更新', async () => {
+    const el = await renderPage();
+    // 初始默认 q-a，live 的 999 显示出来了
+    expect(el.textContent).toContain('999');
+    // 打开归因 tab（配额切换时归因会跟着重新拉）
+    const attribBtn = [...el.querySelectorAll('button')].find((b) => (b.textContent || '').trim() === '归因')!;
+    await act(async () => { attribBtn.click(); });
+
+    // 切到 q-b，让新的 live 挂起（看「清空旧数据」）
+    let resolveLive: (v: unknown) => void = () => {};
+    const pending = new Promise((r) => { resolveLive = r; });
+    apiFetchMock.mockImplementation(async (url: string) => {
+      const u = String(url);
+      if (u.includes('quotaId=q-b') && u.startsWith('/api/cloud/aliyun/live')) return pending;
+      if (u.startsWith('/api/cloud/aliyun/live')) return { ok: true, nodes: [], cards: [], summary: {}, waste: { zeroUtilCards: 999 }, window: {} };
+      if (u.startsWith('/api/cloud/aliyun/attribution')) return { ok: true, summary: {}, byWorkload: [], byUser: [] };
+      if (u.startsWith('/api/cloud/aliyun/quotas')) return { ok: true, quotas: QUOTAS };
+      return {};
+    });
+    await act(async () => { setSelect(el, 'q-b'); });
+    await act(async () => { await Promise.resolve(); });
+
+    // 旧数据清掉了（切换瞬间不能再显示 GP7V 的 999）
+    expect(el.textContent).not.toContain('999');
+    // URL / localStorage 更新
+    expect(window.location.search).toContain('quota=q-b');
+    expect(localStorage.getItem('openlog.cloud.quota')).toBe('q-b');
+    // live 带 quotaId=q-b
+    expect(hasUrl(/api\/cloud\/aliyun\/live\?.*quotaId=q-b/)).toBe(true);
+    // attribution 带 quotaId=q-b
+    expect(hasUrl(/api\/cloud\/aliyun\/attribution\?.*quotaId=q-b/)).toBe(true);
+    await act(async () => { resolveLive({ ok: true, nodes: [], cards: [], summary: {}, waste: {} }); });
+  });
+});
+
+describe('400 QUOTA_NOT_ALLOWED', () => {
+  it('★ 显示 amber 提示；选择器仍显示 X（不回退默认）', async () => {
+    window.history.replaceState({}, '', '/cloud?quota=q-zzz');
+    const { ApiError } = await import('../../../api/client');
+    apiFetchMock.mockImplementation(async (url: string) => {
+      const u = String(url);
+      if (u.startsWith('/api/cloud/aliyun/quotas')) return { ok: true, quotas: QUOTAS };
+      if (u.startsWith('/api/cloud/aliyun/live')) {
+        throw new ApiError('配额 q-zzz 不在白名单（OPENLOG_PAI_QUOTA_IDS）里 —— 当前可选：q-a, q-b, q-c', 400, u, { code: 'QUOTA_NOT_ALLOWED' });
+      }
+      if (u.startsWith('/api/cloud/aliyun/state')) return { available: false };
+      return {};
+    });
+    const el = await renderPage();
+    const err = el.querySelector('[data-testid="quota-error"]');
+    expect(err).toBeTruthy();
+    expect(err!.textContent).toContain('q-zzz');
+    expect(err!.textContent).toContain('白名单');
+    // 选择器仍显示 q-zzz（有不回退的占位 option）
+    expect((el.querySelector('[data-testid="quota-selector"]') as HTMLSelectElement).value).toBe('q-zzz');
+    expect(el.textContent).toContain('不在白名单');
+  });
+});
+
+describe('非默认配额（A100/L20）', () => {
+  it('★ 不调 usage-daily / reports；趋势与日报显示「尚未接入」空态；不画空图', async () => {
+    window.history.replaceState({}, '', '/cloud?quota=q-b');
+    const el = await renderPage();
+    expect(hasUrl(/usage-daily/)).toBe(false);
+    expect(hasUrl(/\/api\/cloud\/aliyun\/reports/)).toBe(false);
+    expect(el.querySelector('[data-testid="daily-usage-uncollected"]')!.textContent).toContain('该配额尚未接入采集');
+    expect(el.querySelector('[data-testid="report-history-uncollected"]')!.textContent).toContain('该配额尚未接入日报');
+    // 不画空图
+    expect(el.querySelector('[data-testid="daily-usage-idle"]')).toBeNull();
+    expect(el.querySelector('[data-testid="daily-usage-util"]')).toBeNull();
+  });
+
+  it('默认配额（q-a）则正常调 usage-daily（对照）', async () => {
+    const el = await renderPage();
+    expect(hasUrl(/usage-daily/)).toBe(true);
+    expect(el.querySelector('[data-testid="daily-usage-uncollected"]')).toBeNull();
+  });
+});

@@ -28,7 +28,7 @@ interface ListResp {
 
 const KIND_LABEL: Record<string, string> = { pai: 'PAI 日报', dsw: '开发机日报' };
 
-export default function ReportHistory() {
+export default function ReportHistory({ notCollected = false, pending = false }: { notCollected?: boolean; pending?: boolean } = {}) {
   const [kind, setKind] = useState<'' | 'pai' | 'dsw'>('');
   const [items, setItems] = useState<ReportItem[]>([]);
   const [total, setTotal] = useState(0);
@@ -53,7 +53,22 @@ export default function ReportHistory() {
     }
   }, [kind]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { if (!notCollected && !pending) void load(); }, [load, notCollected, pending]);
+
+  if (notCollected) {
+    return (
+      <section className="glass rounded-xl p-5" data-testid="report-history">
+        <div className="flex items-center justify-between mb-3">
+          <div className="flex items-center gap-2">
+            <h2 className="text-sm font-semibold text-dark-200">日报历史</h2>
+          </div>
+        </div>
+        <p className="text-[11px] text-dark-500" data-testid="report-history-uncollected">
+          该配额尚未接入日报
+        </p>
+      </section>
+    );
+  }
 
   return (
     <section className="glass rounded-xl p-5" data-testid="report-history">
