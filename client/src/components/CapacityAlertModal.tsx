@@ -17,6 +17,7 @@
  * 抑制逻辑是「这台浏览器上谁在什么时候关过」，多标签页/多用户不该互相影响。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCan } from '../hooks/useRole';
 import { AlertTriangle, Database, HardDrive, MemoryStick, ShieldAlert } from 'lucide-react';
 import { apiFetch } from '../api/client';
 import {
@@ -115,9 +116,10 @@ export default function CapacityAlertModal({
   const [now, setNow] = useState(() => Date.now());
   const ackRef = useRef<HTMLButtonElement>(null);
 
-  // ── 拉数据（只在宿主没注入时） ────────────────────────────
+  // ── 拉数据（只在宿主没注入时；/api/monitor/stats 需要 cloud.view） ─────
+  const { allowed: canPoll } = useCan('cloud.view');
   useEffect(() => {
-    if (!autoPoll || controlled) return undefined;
+    if (!autoPoll || controlled || !canPoll) return undefined;
     let cancelled = false;
 
     const poll = async () => {
@@ -145,7 +147,7 @@ export default function CapacityAlertModal({
     void poll();
     const id = setInterval(() => { void poll(); }, POLL_MS);
     return () => { cancelled = true; clearInterval(id); };
-  }, [autoPoll, controlled]);
+  }, [autoPoll, controlled, canPoll]);
 
   // 每秒重算「抑制到期 / 恶化」：到点立刻弹，不必等下一轮轮询
   useEffect(() => {

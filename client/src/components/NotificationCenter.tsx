@@ -9,6 +9,7 @@
  *     点击对应的错误就跳转对应的容器列表中的容器查看」
  */
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { fetchAuthz } from '../hooks/useRole';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -89,6 +90,9 @@ export default function NotificationCenter() {
 
   const loadHostMap = useCallback(async () => {
     try {
+      // /api/docker/containers → docker.manage；没权限直接返回空映射（不发请求）
+      const authz = await fetchAuthz();
+      if (!(authz.isRoot || authz.permissions.has('docker.manage'))) return hostByIdRef.current;
       const data = await apiFetch<{ sources?: Array<{ sourceId?: string; id?: string; host?: string }> }>('/api/docker/containers')
         .catch(() => ({ sources: [] as Array<{ sourceId?: string; id?: string; host?: string }> }));
       const map: Record<string, string> = {};

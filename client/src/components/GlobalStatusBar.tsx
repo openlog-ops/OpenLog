@@ -70,7 +70,7 @@ export default function GlobalStatusBar({ demo = false }: { demo?: boolean }) {
    * 不能一处按角色隐藏、另一处照常显示，否则等于自己骗自己。
    */
   const { can, isRoot } = useRole();
-  const showHostStats = can('cloud.view');
+  const showHostStats = isRoot || can('cloud.view');
 
   const { selectedDevice, setSelectedDevice, devices, isRemote, getDeviceStatusColor } = useDevice();
     const [adminOpen, setAdminOpen] = useState(false);
@@ -159,7 +159,7 @@ export default function GlobalStatusBar({ demo = false }: { demo?: boolean }) {
     } catch {
       // 静默跳过（未连接、网络波动等）
     }
-  }, 5000, [selectedDevice.id, isRemote]);
+  }, 5000, [selectedDevice.id, isRemote], { enabled: showHostStats });
 
   // 设备列表刷新交给 DeviceContext（它内部已经每 30s 轮询一次），这里不再重复拉一遍 ——
   // 之前 GlobalStatusBar 与 DeviceContext 各拉一次 /api/remote/servers，等于双倍请求。

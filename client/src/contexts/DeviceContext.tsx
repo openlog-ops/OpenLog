@@ -1,6 +1,7 @@
 import { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import type { RemoteServer } from '../types';
 import { apiFetch } from '../api/client';
+import { useCan } from '../hooks/useRole';
 
 // 本机设备
 const LOCAL_DEVICE = { 
@@ -86,11 +87,14 @@ export function DeviceProvider({ children }: { children: React.ReactNode }) {
   }, [selectedDevice.id, setSelectedDevice]);
   
   // 初始加载和定期刷新
+  // 初始加载和定期刷新（/api/remote/servers 需要 cloud.view；没有权限不请求）
+  const { allowed: canDevices } = useCan('cloud.view');
   useEffect(() => {
-    refreshDevices();
+    if (!canDevices) return undefined;
+    void refreshDevices();
     const interval = setInterval(refreshDevices, 30000);
     return () => clearInterval(interval);
-  }, [refreshDevices]);
+  }, [refreshDevices, canDevices]);
   
   const isRemote = selectedDevice.id !== 'local';
   

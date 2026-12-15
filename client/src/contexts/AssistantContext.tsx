@@ -1,6 +1,7 @@
 import { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { useLocation } from 'react-router-dom';
 import { apiFetch, apiJson } from '../api/client';
+import { useCan } from '../hooks/useRole';
 import { compactMessagesForStorage, saveJsonSafe } from '../utils/conversationStorage';
 
 export interface AssistantMessage {
@@ -234,8 +235,11 @@ export function AssistantProvider({ children }: { children: React.ReactNode }) {
       setMemoryFiles(data.files || []);
     } catch {}
   }, []);
-  useEffect(() => { reloadMemory(); }, [reloadMemory]);
-
+  // /api/assistant/memory 需要 cloud.view（默认读权限）；没有权限就不请求
+  const { allowed: canMemory } = useCan('cloud.view');
+  useEffect(() => {
+    if (canMemory) void reloadMemory();
+  }, [reloadMemory, canMemory]);
   const deleteMemory = useCallback(async (name: string) => {
     try { await apiFetch(`/api/assistant/memory/${encodeURIComponent(name)}`, { method: 'DELETE' }); await reloadMemory(); } catch {}
   }, [reloadMemory]);

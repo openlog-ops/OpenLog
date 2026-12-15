@@ -99,10 +99,16 @@ beforeEach(() => {
   // 只假 Date + setInterval：时间旅行可控，组件里的 1 秒 tick 不会在断言之间乱跑
   vi.useFakeTimers({ toFake: ['Date', 'setInterval'] });
   vi.setSystemTime(T0);
-  vi.mocked(apiFetch).mockResolvedValue({
-    capacityAlerts: [mem(95.5, 'critical')],
-    capacitySnoozeMinutes: 60,
-  });
+  vi.mocked(apiFetch).mockImplementation(async (url: string) => {
+      // /api/auth/me：给 cloud.view 权限（CapacityAlertModal 现在按 permission gate 才轮询 monitor/stats）
+      if (String(url).includes('/api/auth/me')) {
+        return { user: { id: 'u1', username: 'admin', displayName: '管理员', role: 'root' }, isRoot: true, permissions: ['cloud.view'], kind: 'user' };
+      }
+      return {
+        capacityAlerts: [mem(95.5, 'critical')],
+        capacitySnoozeMinutes: 60,
+      };
+    });
 });
 
 afterEach(async () => {

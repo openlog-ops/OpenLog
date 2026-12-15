@@ -21,6 +21,7 @@ import { saveDailyReport } from './reports-store.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { listQuotaWorkloads } from './quota.js';
+import { readQuotaConfig } from './quota-resolve.js';
 import { getIdleInstanceCuller } from './dsw.js';
 import { getAttribution } from './attribution-live.js';
 import { sendFeishu } from './notify.js';
@@ -151,6 +152,18 @@ function beijingNow(now = new Date()) {
  * 与 digest-scheduler 同一套手法：60 秒看一眼钟点 + 日期落盘去重，
  * 不引 cron 依赖、重启后不会重复发。
  */
+/**
+ * 每天定点跑一次的调度器（多配额版，P1-2）。
+ *
+ * 与 digest-scheduler 同一套手法：60 秒看一眼钟点 + 日期落盘去重，
+ * 不引 cron 依赖、重启后不会重复发。
+ *
+ * 多配额：白名单 readQuotaConfig(process.env).list 里的每个配额各跑一次
+ * collectDswUsage / buildDswDailyReport / saveDailyReport（quota + defaultQuota）。
+ * 去重 state 按 (date, quota) 存 `quotas` 对象；顶层保留 ymd/at/rows/sent 镜像默认配额
+ * （旧读取方仍可用）。旧 state 没有 `quotas` → 视为默认配额已发过（不重复发）。
+ * 白名单为空 → 回退旧行为：用 getConfig() 返回的 quotaId 单配额。
+ */
 export function createDswDailyReporter({ getConfig, logger = console, dataDir } = {}) {
   const dir = dataDir || process.env.OPENLOG_DATA_DIR || path.join(process.cwd(), 'data');
   const stateFile = path.join(dir, 'pai-dsw-report-last-sent.json');
@@ -170,42 +183,82 @@ export function createDswDailyReporter({ getConfig, logger = console, dataDir } 
     return Number.isFinite(h) && h >= 0 && h <= 23 ? h : 9;
   };
 
+  const quotaList = (fallbackQuota) => {
+    const { list } = readQuotaConfig(process.env);
+    if (list.length > 0) return list;
+    return fallbackQuota ? [fallbackQuota] : [];
+  };
+  const defaultQuota = (fallbackQuota) => {
+    const { list, defaultQuota: dq } = readQuotaConfig(process.env);
+    if (list.length > 0) return dq || list[0];
+    return fallbackQuota || '';
+  };
+  const readState = (defQuota) => {
+    const raw = readJson(stateFile, {});
+    if (raw && raw.quotas && typeof raw.quotas === 'object') return { ...raw.quotas };
+    if (raw && raw.ymd) return { [defQuota]: raw };
+    return {};
+  };
+  const writeState = (quotas, defQuota) => {
+    const primary = quotas[defQuota] || Object.values(quotas).slice(-1)[0] || {};
+    writeJson(stateFile, { ...primary, quotas });
+  };
+
   async function runOnce({ force = false } = {}) {
     if (running) return { skipped: true, reason: '上一轮还没结束' };
     running = true;
     try {
       const { ymd, hour } = beijingNow();
-      const last = readJson(stateFile, {});
-      if (!force && last.ymd === ymd) return { skipped: true, reason: '今天已发过' };
-      if (!force && hour !== triggerHour()) return { skipped: true, reason: `未到 ${triggerHour()} 点` };
-
       const cfg = typeof getConfig === 'function' ? await getConfig() : null;
       if (!cfg || !cfg.credentials || !cfg.quotaId) {
         logger.warn?.('[开发机日报] 缺少凭证或配额，跳过');
         return { skipped: true, reason: '缺少凭证或配额' };
       }
-
-      const usage = await collectDswUsage(cfg);
-      if (!usage.ok) {
-        logger.warn?.(`[开发机日报] 采集失败：${usage.error}`);
-        return { ok: false, error: usage.error };
+      const quotas = quotaList(cfg.quotaId);
+      const defQuota = defaultQuota(cfg.quotaId);
+      const state = readState(defQuota);
+      if (!force && quotas.every((q) => state[q]?.ymd === ymd)) {
+        return quotas.length === 1
+          ? { skipped: true, reason: '今天已发过' }
+          : { skipped: true, reason: '今天已发过', results: quotas.map((q) => ({ quotaId: q, skipped: true, reason: '今天已发过' })) };
       }
-      const report = buildDswDailyReport(usage, { ymd });
-      // 日报留痕（C 批）：落库失败不影响发送
-      try {
-        await saveDailyReport({ kind: 'dsw', day: ymd, title: report.title || '', markdown: report.markdown || '' });
-      } catch (err) {
-        logger.warn?.(`[开发机日报] 落库失败（不影响发送）：${err?.message || err}`);
-      }
-      const webhook = cfg.webhook || '';
-      let sent = { ok: false, skipped: true };
-      if (webhook) sent = await sendFeishu(webhook, { ...report, level: 'info' });
-      else logger.info?.(`[开发机日报] 未配置 webhook，只生成：\n${report.markdown}`);
+      if (!force && hour !== triggerHour()) return { skipped: true, reason: `未到 ${triggerHour()} 点` };
 
-      writeJson(stateFile, { ymd, at: new Date().toISOString(), rows: usage.rows.length, sent: Boolean(sent.ok) });
+      const results = [];
+      for (const quotaId of quotas) {
+        if (!force && state[quotaId]?.ymd === ymd) {
+          results.push({ quotaId, skipped: true, reason: '今天已发过' });
+          continue;
+        }
+        const qcfg = { ...cfg, quotaId };
+          const usage = await collectDswUsage(qcfg);
+        if (!usage.ok) {
+          logger.warn?.(`[开发机日报] ${quotaId} 采集失败：${usage.error}`);
+          results.push({ quotaId, ok: false, error: usage.error });
+          continue;
+        }
+        const report = buildDswDailyReport(usage, { ymd });
+        try {
+          await saveDailyReport({ kind: 'dsw', day: ymd, title: report.title || '', markdown: report.markdown || '', quota: quotaId, defaultQuota: defQuota });
+        } catch (err) {
+          logger.warn?.(`[开发机日报] ${quotaId} 落库失败（不影响发送）：${err?.message || err}`);
+        }
+        const webhook = qcfg.webhook || '';
+        let sent = { ok: false, skipped: true };
+        if (webhook) {
+              sent = await sendFeishu(webhook, { ...report, level: 'info' });
+        } else logger.info?.(`[开发机日报] ${quotaId} 未配置 webhook，只生成：\n${report.markdown}`);
+
+        state[quotaId] = { ymd, at: new Date().toISOString(), rows: usage.rows.length, sent: Boolean(sent.ok) };
+        writeState(state, defQuota);
+        results.push({ quotaId, ok: true, ymd, rows: usage.rows.length, totalCards: usage.totalCards, sent });
+      }
+
+      const single = quotas.length === 1;
+      const primary = single ? results[0] : { ok: results.every((r) => r.ok || r.skipped), results };
       lastRun = new Date().toISOString();
-      lastResult = { ymd, rows: usage.rows.length, totalCards: usage.totalCards, sent };
-      return { ok: true, ...lastResult };
+      lastResult = single ? { ymd, rows: primary.rows, totalCards: primary.totalCards, sent: primary.sent } : primary;
+      return single ? { ok: true, ...lastResult } : primary;
     } finally {
       running = false;
     }

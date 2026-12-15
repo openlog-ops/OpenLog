@@ -1189,13 +1189,15 @@ const paiZombieState = new Map();
 try {
   paiCullerScheduler = createCullerScheduler({
     logger: console,
-    getConfig: () => {
-      const cred = credentialsFromEnv();
-      if (!cred) return null;
-      return {
-        credentials: cred,
-        regionId: process.env.OPENLOG_PAI_REGION || 'cn-wulanchabu',
-        quotaId: process.env.OPENLOG_PAI_QUOTA || '',
+    getConfig: async () => {
+          const cred = credentialsFromEnv();
+          if (!cred) return null;
+          const { readQuotaConfig } = await import('./pai/quota-resolve.js');
+          return {
+            credentials: cred,
+            regionId: process.env.OPENLOG_PAI_REGION || 'cn-wulanchabu',
+            // 多配额：这里只给默认配额（用于旧单配额回退与 state 默认镜像）；逐配额列表在 reporter 里读
+            quotaId: readQuotaConfig(process.env).defaultQuota || process.env.OPENLOG_PAI_QUOTA || '',
         workspaceId: process.env.OPENLOG_PAI_WORKSPACE || '',
         policy: {
           enabled: process.env.OPENLOG_PAI_CULLER_ENABLED !== '0',

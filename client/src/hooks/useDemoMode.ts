@@ -18,6 +18,7 @@
 
 import { useEffect, useSyncExternalStore } from 'react';
 import { apiFetch } from '../api/client';
+import { useCan } from './useRole';
 
 export interface DemoSnapshot {
   /** 后端明确报告 demo === true 时才为 true。 */
@@ -79,9 +80,11 @@ const getSnapshot = (): DemoSnapshot => snapshot;
 
 export function useDemoMode(): DemoSnapshot {
   const state = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  // /api/demo 走默认读权限 cloud.view；申请者没有 → 不请求（否则每页一个 403）
+  const { allowed } = useCan('cloud.view');
   useEffect(() => {
-    void loadDemoMode();
-  }, []);
+    if (allowed) void loadDemoMode();
+  }, [allowed]);
   return state;
 }
 

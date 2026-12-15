@@ -12,14 +12,16 @@ export function usePolling(
   callback: () => void | Promise<void>,
   intervalMs: number,
   deps: unknown[] = [],
-  opts: { immediate?: boolean; pauseWhenHidden?: boolean } = {},
+  opts: { immediate?: boolean; pauseWhenHidden?: boolean; enabled?: boolean } = {},
 ): void {
   const cbRef = useRef(callback);
   cbRef.current = callback;
+  const enabled = opts.enabled !== false;
 
   useEffect(() => {
+    if (!enabled) return undefined;
     const poller = createPoller(() => cbRef.current(), intervalMs, opts);
     return () => poller.stop();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [intervalMs, ...deps]);
+  }, [intervalMs, enabled, ...deps]);
 }

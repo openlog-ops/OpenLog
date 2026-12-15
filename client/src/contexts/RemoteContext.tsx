@@ -6,6 +6,7 @@ import { createContext, useContext, useState, useCallback, useRef } from 'react'
 import type { RemoteServer, RemoteServerState, RemoteFileList, Log } from '../types';
 import { useDevice } from './DeviceContext';
 import { apiFetch, apiJson } from '../api/client';
+import { useCan } from '../hooks/useRole';
 import { usePolling } from '../utils/usePolling';
 
 interface RemoteContextValue {
@@ -79,8 +80,9 @@ export function RemoteProvider({ children }: { children: React.ReactNode }) {
 
   // 心跳：仅刷新服务器列表，不 touch activeServer
   // （页面隐藏时暂停，切回来立刻补一次 —— 避免后台标签页白白轮询）
-  usePolling(refreshServers, 30000, [refreshServers]);
-
+  // /api/remote/servers 需要 cloud.view；没有权限不轮询
+  const { allowed: canRemote } = useCan('cloud.view');
+  usePolling(refreshServers, 30000, [refreshServers], { enabled: canRemote });
   // 选中服务器（纯前端状态切换，不发起连接）
   const selectServer = useCallback((server: RemoteServer) => {
     if (server.status !== 'connected') {

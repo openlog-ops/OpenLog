@@ -22,29 +22,36 @@ export interface Authz {
 }
 
 let cache: { at: number; data: Omit<Authz, 'loading' | 'can'> } | null = null;
+/** 并发调用共享一次 /api/auth/me（多个 Provider 同时挂载时只发一次） */
+let inflight: Promise<Omit<Authz, 'loading' | 'can'>> | null = null;
 const TTL = 60_000;
 
 export async function fetchAuthz(force = false) {
   if (!force && cache && Date.now() - cache.at < TTL) return cache.data;
-  try {
-    const me = await apiFetch<{ user?: Authz['user']; isRoot?: boolean; permissions?: string[]; kind?: string }>('/api/auth/me');
-    const data = {
-      user: me.user ?? null,
-      isRoot: Boolean(me.isRoot),
-      permissions: new Set(me.permissions ?? []),
-      kind: me.kind ?? null,
-    };
-    cache = { at: Date.now(), data };
-    return data;
-  } catch {
-    // 读不到身份 = 没有权限（fail closed）
-    const data = { user: null, isRoot: false, permissions: new Set<string>(), kind: null };
-    cache = { at: Date.now(), data };
-    return data;
-  }
+  if (!force && inflight) return inflight;
+  const request = (async () => {
+    try {
+      const me = await apiFetch<{ user?: Authz['user']; isRoot?: boolean; permissions?: string[]; kind?: string }>('/api/auth/me');
+      const data = {
+        user: me.user ?? null,
+        isRoot: Boolean(me.isRoot),
+        permissions: new Set(me.permissions ?? []),
+        kind: me.kind ?? null,
+      };
+      cache = { at: Date.now(), data };
+      return data;
+    } catch {
+      // 读不到身份 = 没有权限（fail closed）
+      const data = { user: null, isRoot: false, permissions: new Set<string>(), kind: null };
+      cache = { at: Date.now(), data };
+      return data;
+    }
+  })();
+  inflight = request.finally(() => { inflight = null; });
+  return inflight;
 }
 
-export function forgetAuthz() { cache = null; }
+export function forgetAuthz() { cache = null; inflight = null; }
 
 export function useRole(): Authz {
   const [state, setState] = useState<Omit<Authz, 'loading' | 'can'>>(
@@ -63,4 +70,13 @@ export function useRole(): Authz {
     loading,
     can: (permission: string) => state.permissions.has(permission),
   };
+}
+
+/**
+ * 轮询/后台请求的权限门控：`allowed` 只有在「权限已加载 且 有权限（或 root）」时为 true。
+ * 加载中返回 false —— 宁可晚一轮，也不要在身份未知时先打一批 403。
+ */
+export function useCan(permission: string): { allowed: boolean; loading: boolean } {
+  const { permissions, isRoot, loading } = useRole();
+  return { allowed: !loading && (isRoot || permissions.has(permission)), loading };
 }

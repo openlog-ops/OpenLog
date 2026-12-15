@@ -42,7 +42,16 @@ afterEach(() => {
 });
 
 /** 最小 Response 替身：apiFetch 只用到 ok/status/statusText/text。 */
-function fakeResponse(body: unknown, status = 200): Response {
+const AUTH_ME = { user: { id: 'u1', username: 'admin', displayName: '管理员', role: 'root' }, isRoot: true, permissions: ['cloud.view'], kind: 'user' };
+  function mockFetch(demoBody: unknown) {
+    return vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/auth/me')) return fakeResponse(AUTH_ME);
+      return fakeResponse(demoBody);
+    });
+  }
+
+  function fakeResponse(body: unknown, status = 200): Response {
   return {
     ok: status >= 200 && status < 300,
     status,
@@ -62,7 +71,7 @@ function mount(node: ReactElement) {
 
 describe('DemoBanner', () => {
   it('demo === true 时显示琥珀色横幅', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => fakeResponse({ demo: true })));
+    vi.stubGlobal('fetch', mockFetch({ demo: true }));
     await mount(createElement(DemoBanner));
     expect(container?.textContent).toContain(DEMO_BANNER_TEXT);
   });
@@ -80,7 +89,7 @@ describe('DemoBanner', () => {
   });
 
   it('点关闭后本次会话隐藏，重新挂载（等价刷新）后再次出现', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => fakeResponse({ demo: true })));
+    vi.stubGlobal('fetch', mockFetch({ demo: true }));
     await mount(createElement(DemoBanner));
     const close = container?.querySelector('button');
     expect(close).toBeTruthy();
@@ -97,20 +106,24 @@ describe('DemoBanner', () => {
   });
 
   it('/api/demo 只探一次：多个消费者共用同一份缓存', async () => {
-    const fetchMock = vi.fn(async () => fakeResponse({ demo: true }));
+    const fetchMock = mockFetch({ demo: true });
     vi.stubGlobal('fetch', fetchMock);
     await mount(createElement(DemoBanner));
     act(() => root?.unmount());
     container?.remove();
     await mount(createElement(DemoBanner));
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const demoCalls = fetchMock.mock.calls.filter(([u]) => String(u).includes('/api/demo'));
+      expect(demoCalls).toHaveLength(1);
   });
 
   it('还没加载完时对外表现为「非演示」', async () => {
     let release: ((r: Response) => void) | null = null;
     vi.stubGlobal(
       'fetch',
-      vi.fn(() => new Promise<Response>((resolve) => { release = resolve; })),
+      vi.fn((input: RequestInfo | URL) => {
+          if (String(input).includes('/api/auth/me')) return Promise.resolve(fakeResponse(AUTH_ME));
+          return new Promise<Response>((resolve) => { release = resolve; });
+        }),
     );
 
     const seen: boolean[] = [];

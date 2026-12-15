@@ -66,7 +66,8 @@ describe('K8s 页 · 演示模式只读', () => {
     const calls: string[] = [];
     await renderK8s((url) => {
       calls.push(url);
-      if (url === '/api/demo') return fakeResponse({ demo: true });
+      if (url === '/api/auth/me') return fakeResponse({ user: { id: 'u1', username: 'admin', role: 'root' }, isRoot: true, permissions: ['cloud.view'], kind: 'user' });
+        if (url === '/api/demo') return fakeResponse({ demo: true });
       if (url === '/api/k8s/clusters') return fakeResponse({ clusters: [] });
       return fakeResponse({ error: `unexpected ${url}` }, 500);
     });

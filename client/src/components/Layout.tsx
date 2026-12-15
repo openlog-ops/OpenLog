@@ -26,7 +26,7 @@ import clsx from 'clsx';
 import GlobalStatusBar from './GlobalStatusBar';
 import DemoBanner from './DemoBanner';
 import { useDemoMode } from '../hooks/useDemoMode';
-import { useRole } from '../hooks/useRole';
+import { useRole, fetchAuthz } from '../hooks/useRole';
 import { useUnseenResults } from '../hooks/useUnseenResults';
 import { ROUTE_PERMISSIONS } from '../auth/route-permissions';
 import AIAnalysisToast from './AIAnalysisToast';
@@ -92,6 +92,8 @@ function LayoutContent() {
 
   const loadSourceNames = useCallback(async () => {
     try {
+      const authz = await fetchAuthz();
+      if (!(authz.isRoot || authz.permissions.has('docker.manage'))) return;
       const data = await apiFetch<{ sources?: Array<{ sourceId?: string; id?: string; sourceName?: string; name?: string; host?: string }> }>('/api/docker/containers');
       const map: Record<string, string> = { local: '本机 Docker' };
       const hosts: Record<string, string> = {};
@@ -120,7 +122,10 @@ function LayoutContent() {
       console.log('[WS] Connected');
       // 机器名映射（导出告警时要写清是哪台机器）
       loadSourceNames();
-      // 重连后检查是否有遗漏的巡检/退出事件
+      // 重连后检查是否有遗漏的巡检/退出事件（docker 查看需 docker.manage；无权限不请求）
+      void (async () => {
+        const authz = await fetchAuthz();
+        if (!(authz.isRoot || authz.permissions.has('docker.manage'))) return;
       apiFetch<{ results?: { containerName?: string; containerId?: string; totalUnique?: number; uniqueCount?: number; sourceId?: string }[] }>('/api/docker/patrol/last')
         .then(data => {
           const results = data.results ?? [];
@@ -148,6 +153,7 @@ function LayoutContent() {
           }
         })
         .catch(() => {});
+      })();
     };
     wsInstance.onclose = () => {
       console.log('[WS] Disconnected, 5s 后重连...');
