@@ -9,7 +9,7 @@
  * ## 口径
  *
  * - **空转卡数** = 当天各采样时刻「空转（utilization <= 0）卡数」的平均值
- * - **平均利用率** = 当天所有采样点的平均值
+ * - **GPU 设备使用率** = 当天所有采样点的平均值（云监控 duty cycle，不是 MFU）
  * - **不做「按人 top」时间序列**（按人依赖归因快照，跨天要另存一份；d24 定首版不做）
  * - 只用节点卡序列，不叠加 DSW 序列 —— 两者是同一批卡的两种视角，加起来会重复计数
  */
@@ -238,10 +238,10 @@ export default function DailyUsageTrend({ notCollected = false, pending = false,
             </div>
             )}
 
-            {/* 平均利用率（折线，无采样日断线） */}
+            {/* GPU 设备使用率（云监控 duty cycle，不是 MFU；折线，无采样日断线） */}
             {withData.length > 0 && (
             <div>
-              <p className="text-[11px] text-dark-500 mb-1">平均利用率（%）</p>
+              <p className="text-[11px] text-dark-500 mb-1" title="云监控 GPU 设备使用率（duty cycle），不是 MFU">GPU 设备使用率（%）</p>
               <TrendChart
                 items={items}
                 pick={(d) => d.avgUtilization}
@@ -262,12 +262,12 @@ export default function DailyUsageTrend({ notCollected = false, pending = false,
             </p>
 
           {/* 最近有采样的一天 */}
-          <p className="text-[11px] text-dark-400" data-testid="daily-usage-latest">
+          <p className="text-[11px] text-dark-400" data-testid="daily-usage-latest" title="云监控 GPU 设备使用率（duty cycle），不是 MFU">
             {latest ? (
               <>
                 最近有采样的一天 {latest.day}：空转{' '}
                 <span className="font-mono text-red-300">{latest.idleCards}</span> 卡，
-                平均利用率 <span className="font-mono text-sky-300">{latest.avgUtilization ?? '—'}%</span>
+                设备使用率 <span className="font-mono text-sky-300">{latest.avgUtilization ?? '—'}%</span>
               </>
             ) : (
               '尚无采集数据'

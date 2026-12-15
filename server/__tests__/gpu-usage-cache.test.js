@@ -20,6 +20,8 @@ beforeEach(() => {
   _resetGpuUsageCache();
 });
 
+const getRemoteGpuCalls = (fn) => fn.mock.calls.length;
+
 describe('collectNodeGpuUsageCached', () => {
   it('首次采集后 TTL 内命中缓存，不再发远端命令', async () => {
     const getRemoteGPUs = vi.fn(async () => devices);
@@ -66,25 +68,24 @@ describe('collectNodeGpuUsageCached', () => {
     expect(r2.usage.get('node1')).toBeTruthy();
   });
 
-  it('超时 → timedOut:true 且立即返回，不阻塞请求路径', async () => {
-    const getRemoteGPUs = vi.fn(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 150));
-      return devices;
-    });
-
-    const started = Date.now();
-    const result = await collectNodeGpuUsageCached({
+  it('超时 → timedOut:true 且不阻塞（注入时钟/定时器，不依赖真实等待）', async () => {
+    let fire;
+    const getRemoteGPUs = vi.fn(() => new Promise(() => {})); // 永不 resolve
+    const p = collectNodeGpuUsageCached({
       nodes: [node('node1', '10.0.0.9')],
       servers: [server],
       deps: { getRemoteGPUs },
       ttlMs: 3000,
       timeoutMs: 30,
+      setTimer: (fn) => { fire = fn; return { unref() {} }; },
+      clearTimer: () => {},
     });
-    const elapsed = Date.now() - started;
+    expect(typeof fire).toBe('function');
+    fire(); // 到达 timeoutMs：立即超时
+    const result = await p;
 
     expect(result.timedOut).toBe(true);
     expect(result.usage.size).toBe(0);
-    expect(elapsed).toBeLessThan(120);
   });
 
   it('采集失败进负缓存：TTL 内不再重试，避免每次请求都白等超时预算', async () => {
@@ -107,7 +108,9 @@ describe('collectNodeGpuUsageCached', () => {
     expect(getRemoteGPUs).toHaveBeenCalledTimes(1);
   });
 
-  it('超时后进入冷却：下一次不再等预算（不可达节点的 SYN 会挂很久）', async () => {
+  it('超时后进入冷却：冷却期内不再等预算（假时钟，不依赖真实等待）', async () => {
+    let fakeNow = 100_000;
+    let fire;
     const getRemoteGPUs = vi.fn(() => new Promise(() => {})); // 永不 resolve，模拟黑洞
     const opts = {
       nodes: [node('node1', '10.0.0.9')],
@@ -116,16 +119,27 @@ describe('collectNodeGpuUsageCached', () => {
       ttlMs: 3000,
       timeoutMs: 30,
       failTtlMs: 5000,
+      now: () => fakeNow,
+      setTimer: (fn) => { fire = fn; return { unref() {} }; },
+      clearTimer: () => {},
     };
 
-    const first = await collectNodeGpuUsageCached(opts);
+    const p1 = collectNodeGpuUsageCached(opts);
+    fire();
+    const first = await p1;
     expect(first.timedOut).toBe(true);
 
-    const started = Date.now();
     const second = await collectNodeGpuUsageCached(opts);
     expect(second.timedOut).toBe(false);
     expect(second.usage.size).toBe(0);
-    expect(Date.now() - started).toBeLessThan(25);
+    expect(getRemoteGpuCalls(getRemoteGPUs)).toBe(1);
+
+    // 冷却期（5s）内：再调也不发远端命令
+    fakeNow += 4000;
+    const third = await collectNodeGpuUsageCached(opts);
+    expect(third.timedOut).toBe(false);
+    expect(getRemoteGpuCalls(getRemoteGPUs)).toBe(1);
+
   });
 
   it('取不到服务器凭据（节点 IP 不匹配）→ 空 Map，不抛', async () => {
@@ -138,5 +152,35 @@ describe('collectNodeGpuUsageCached', () => {
     });
     expect(result.timedOut).toBe(false);
     expect(result.usage.size).toBe(0);
+  });
+});
+
+describe('确定性重复：TTL 边界（假时钟，不依赖真实等待）', () => {
+  it('50 轮：同一时刻命中缓存；越过 TTL 重新采集', async () => {
+    _resetGpuUsageCache();
+    let fakeNow = 1000;
+    let calls = 0;
+    const getRemoteGPUs = vi.fn(async () => { calls += 1; return devices; });
+    const opts = {
+      nodes: [node('node1', '10.0.0.9')],
+      servers: [server],
+      deps: { getRemoteGPUs },
+      ttlMs: 3000,
+      timeoutMs: 1000,
+      now: () => fakeNow,
+      setTimer: () => ({ unref() {} }),
+      clearTimer: () => {},
+    };
+    for (let round = 0; round < 50; round += 1) {
+      _resetGpuUsageCache();
+      const before = calls;
+      const r1 = await collectNodeGpuUsageCached(opts);
+      expect(r1.usage.get('node1')).toBeTruthy();
+      // 同一 fakeNow 再取 → 命中缓存，不再发远端命令
+      const r2 = await collectNodeGpuUsageCached(opts);
+      expect(r2.fromCache).toContain('node1');
+      expect(calls).toBe(before + 1);
+      fakeNow += 10; // 仍在 TTL(3000) 内
+    }
   });
 });

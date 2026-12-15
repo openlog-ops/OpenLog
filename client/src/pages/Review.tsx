@@ -430,7 +430,7 @@ export default function Review() {
                   {selected.createError && <p className="text-red-300">创建失败：{selected.createError}</p>}
                   <div className="border-t border-dark-700/60 pt-2">
                     <p className="mb-1 text-dark-400">审批动作流水</p>
-                    {events.length === 0 ? <p className="text-[11px] text-dark-500">暂无动作记录</p> : (
+                    {events.length === 0 ? <p className="text-[11px] text-dark-500" data-testid="review-events-legacy">事件流水自 2026-12-16 起记录，此申请为历史数据；最终状态见上方</p> : (
                       <ul className="space-y-1" data-testid="review-events">
                         {events.map((ev) => (
                           <li key={ev.id} className="text-[11px] text-dark-300">

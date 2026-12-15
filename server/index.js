@@ -1713,6 +1713,11 @@ const logPersistenceState = {
   lastSuccessAt: null,
 };
 let logPersistenceRetryAt = 0;
+/** 时钟注入点（默认 Date.now）：退避窗口用注入的 now 判定，测试不依赖真实等待 */
+let logPersistenceNow = () => Date.now();
+export function setLogPersistenceNowForTests(fn) {
+  logPersistenceNow = typeof fn === 'function' ? fn : () => Date.now();
+}
 /** 已经 upsert 过的 machine_id 集合（外键只需要成立一次，不必每行日志都写一次） */
 const logMachinesReady = new Set();
 /** machineId -> 正在进行中的 upsert（同 id 并发时共用一次写入，不同 id 互不串台） */
@@ -1729,7 +1734,7 @@ export function getLogPersistenceHealth() {
     lastSuccessAt: logPersistenceState.lastSuccessAt,
     machineReady: logMachinesReady.has(LOG_PERSIST_MACHINE_ID),
     machines: [...logMachinesReady],
-    retryInMs: Math.max(0, logPersistenceRetryAt - Date.now()),
+    retryInMs: Math.max(0, logPersistenceRetryAt - logPersistenceNow()),
   };
 }
 
@@ -1745,7 +1750,7 @@ export function noteLogPersistenceFailure(err) {
   logPersistenceState.failedCount += 1;
   logPersistenceState.lastError = errorMessage(err).slice(0, 300);
   logPersistenceState.lastErrorAt = new Date().toISOString();
-  logPersistenceRetryAt = Date.now() + LOG_PERSIST_RETRY_MS;
+  logPersistenceRetryAt = logPersistenceNow() + LOG_PERSIST_RETRY_MS;
   // 失败就把「主机记录已就绪」的缓存作废：外键被拒很可能是这一行被删了
   // （用户在机器列表里删掉 default、或恢复了旧库）。不清缓存的话重试永远
   // 只会撞外键，永远好不了；清掉后下一次重试会重新 upsert 它。
@@ -1800,7 +1805,7 @@ export async function ensureLogPersistenceMachine(machineId = LOG_PERSIST_MACHIN
 export async function persistLogRecord(log, source = null) {
   // 退避判断放在最前面：DB 未就绪 / 外键被拒时，每条日志都去试一次只会
   // 把 failedCount 和事件循环一起打满，而重试成功的概率在窗口内几乎为零。
-  if (!logPersistenceState.ok && Date.now() < logPersistenceRetryAt) {
+  if (!logPersistenceState.ok && logPersistenceNow() < logPersistenceRetryAt) {
     logPersistenceState.skippedCount += 1;
     return false;
   }

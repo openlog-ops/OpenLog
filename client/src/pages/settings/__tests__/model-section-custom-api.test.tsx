@@ -44,6 +44,11 @@ describe('模型配置 · 自定义 API（中转站）', () => {
     expect(SRC).toContain("provider === 'custom' ? 'Your API Key'");
   });
 
+  it('P3 本地 badge 不重复：名字已含「本地」时不再追加「本地」标签（Ollama (本地) 本地 → Ollama (本地)）', () => {
+    expect(SRC).toMatch(/isLocalP && !p\.name\.includes\('本地'\)/);
+    expect(SRC).toContain("name: 'Ollama (本地)'");
+  });
+
   it('模型名输入框对 custom 可用（中转站没有预设模型列表，必须手填）', () => {
     expect(SRC).toMatch(/\['ollama', 'vllm', 'sglang', 'lmstudio', 'custom'\]\.includes\(provider\)/);
   });

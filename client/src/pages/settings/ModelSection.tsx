@@ -146,7 +146,7 @@ function ModelSection({
                   >
                     <Icon className={`w-4 h-4 flex-shrink-0 ${isLocalP ? 'text-green-400' : ''}`} />
                     <span className="text-sm truncate">{p.name}</span>
-                    {isLocalP && <span className="text-xs px-1 py-0.5 rounded bg-green-500/20 text-green-400 flex-shrink-0">本地</span>}
+                    {isLocalP && !p.name.includes('本地') && <span className="text-xs px-1 py-0.5 rounded bg-green-500/20 text-green-400 flex-shrink-0">本地</span>}
                   </button>
                 );
               })}

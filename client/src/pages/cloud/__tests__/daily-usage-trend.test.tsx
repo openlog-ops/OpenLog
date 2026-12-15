@@ -223,3 +223,17 @@ describe('★DOM：折线图（recharts 桩 / y 轴 / hover / 断线）', () => 
     expect(el.querySelector('[data-testid="daily-usage-util"]')).toBeTruthy();
   });
 });
+
+describe('P2-3 残留文案：GPU 设备使用率（非 MFU）', () => {
+  it('折线标题与最近一天说明写「GPU 设备使用率 / 设备使用率」，不再写「平均利用率」', async () => {
+    const el = await renderComponent();
+    const text = el.textContent || '';
+    expect(text).toContain('GPU 设备使用率（%）');
+    expect(text).toContain('设备使用率');
+    expect(text).not.toContain('平均利用率');
+    // 说明 duty cycle 不是 MFU
+    const titles = [...el.querySelectorAll('[title]')].map((n) => n.getAttribute('title') || '').join('\n');
+    expect(titles).toContain('duty cycle');
+    expect(titles).toContain('不是 MFU');
+  });
+});

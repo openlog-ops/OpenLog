@@ -140,6 +140,9 @@ export async function collectNodeGpuUsageCached({
   /** 超时后的冷却：这段时间内不再为同一节点等预算（不可达节点的 SYN 会挂很久） */
   failTtlMs = 60 * 1000,
   now = () => Date.now(),
+  /** 定时器注入（默认全局 setTimeout/clearTimeout）；测试用假时钟避免依赖真实等待 */
+  setTimer = (fn, ms) => setTimeout(fn, ms),
+  clearTimer = (h) => clearTimeout(h),
 } = {}) {
   const usage = new Map();
   const fromCache = [];
@@ -183,7 +186,7 @@ export async function collectNodeGpuUsageCached({
 
   let timerId = null;
   const timer = new Promise((resolve) => {
-    timerId = setTimeout(() => resolve('__timeout__'), Math.max(0, timeoutMs));
+    timerId = setTimer(() => resolve('__timeout__'), Math.max(0, timeoutMs));
     // 不要让这个定时器把进程/测试拖住
     if (typeof timerId?.unref === 'function') timerId.unref();
   });
@@ -191,7 +194,7 @@ export async function collectNodeGpuUsageCached({
   try {
     settled = await Promise.race([Promise.all(pending), timer]);
   } finally {
-    if (timerId) clearTimeout(timerId);
+    if (timerId != null) clearTimer(timerId);
   }
 
   if (settled === '__timeout__') {

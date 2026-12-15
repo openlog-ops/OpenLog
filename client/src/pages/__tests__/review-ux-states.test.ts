@@ -56,6 +56,12 @@ describe('复核台 · 空态与错误态', () => {
     expect(REVIEW).toMatch(/hidden=\{selected\.status !== 'pending'\}/);
   });
 
+  it('★ P2-6 旧记录无事件流水：明确标历史数据与记录起始日，不编造动作', () => {
+    expect(REVIEW).toMatch(/review-events-legacy/);
+    expect(REVIEW).toMatch(/事件流水自 2026-12-16 起记录，此申请为历史数据；最终状态见上方/);
+    expect(REVIEW).not.toMatch(/暂无动作记录/);
+  });
+
   it('★ 地址栏/搜索：可按标题/申请人/workloadId 搜', () => {
     expect(REVIEW).toMatch(/review-search/);
     expect(REVIEW).toMatch(/qs\.set\('q', q\.trim\(\)\)/);

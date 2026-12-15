@@ -57,6 +57,7 @@ const {
   readFromOffset, drainFromOffset, readInitialSegment,
   createRateLimiter, rateLimitKey, isRateLimitExempt,
   getLogPersistenceHealth, noteLogPersistenceFailure, persistLogRecord, ensureLogPersistenceMachine,
+  setLogPersistenceNowForTests,
 } = idx;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -374,25 +375,31 @@ describe('P0-2 日志持久化外键', () => {
     expect(body.logPersistence.failedCount).toBeGreaterThanOrEqual(1);
   });
 
-  it('退避：失败窗口内不再打 DB，窗口过后自动恢复', async () => {
-    // 上一条刚置为失败 + retry=200ms
-    const skipsBefore = getLogPersistenceHealth().skippedCount;
-    const log = { id: `skip-${Date.now()}`, level: 'INFO', message: 'skip during backoff', timestamp: new Date().toISOString() };
-    const skipped = await persistLogRecord(log, { id: 'default', name: '本地日志文件' });
-    expect(skipped).toBe(false);
-    expect(getLogPersistenceHealth().skippedCount).toBe(skipsBefore + 1);
+  it('退避：失败窗口内不再打 DB，窗口过后自动恢复（假时钟，不依赖真实等待）', async () => {
+    let fakeNow = 1_000_000;
+    setLogPersistenceNowForTests(() => fakeNow);
+    try {
+      noteLogPersistenceFailure(new Error('FOREIGN KEY constraint failed'));
+      const skipsBefore = getLogPersistenceHealth().skippedCount;
+      const log = { id: `skip-${Date.now()}`, level: 'INFO', message: 'skip during backoff', timestamp: new Date().toISOString() };
+      const skipped = await persistLogRecord(log, { id: 'default', name: '本地日志文件' });
+      expect(skipped).toBe(false);
+      expect(getLogPersistenceHealth().skippedCount).toBe(skipsBefore + 1);
 
-    await sleep(260); // 退避窗口过去
-    const ok = await persistLogRecord(
-      { id: `after-retry-${Date.now()}`, level: 'INFO', message: 'after retry window', timestamp: new Date().toISOString() },
-      { id: 'default', name: '本地日志文件' },
-    );
-    expect(ok).toBe(true);
-    const health = getLogPersistenceHealth();
-    expect(health.ok).toBe(true);
-    expect(health.lastError).toBe(null);
-    // 累计失败数不清零（用于看“坏过多少次”）
-    expect(health.failedCount).toBeGreaterThanOrEqual(1);
+      fakeNow += 260; // 退避窗口（200ms）过去 —— 推进假时钟，不真实等待
+      const ok = await persistLogRecord(
+        { id: `after-retry-${Date.now()}`, level: 'INFO', message: 'after retry window', timestamp: new Date().toISOString() },
+        { id: 'default', name: '本地日志文件' },
+      );
+      expect(ok).toBe(true);
+      const health = getLogPersistenceHealth();
+      expect(health.ok).toBe(true);
+      expect(health.lastError).toBe(null);
+      // 累计失败数不清零（用于看“坏过多少次”）
+      expect(health.failedCount).toBeGreaterThanOrEqual(1);
+    } finally {
+      setLogPersistenceNowForTests(null);
+    }
   });
 
   it('自定义 watchSource id 也会自动补齐 machines 行（不只是 default）', async () => {
@@ -417,24 +424,57 @@ describe('P0-2 日志持久化外键', () => {
     await db.deleteMachine('default');
     expect(await db.getMachine('default')).toBeFalsy(); // SQLite 适配层返回 undefined，PG 返回 null
 
-    const failed = await persistLogRecord(
-      { id: `gone-${Date.now()}`, level: 'ERROR', message: 'row deleted', timestamp: new Date().toISOString() },
-      { id: 'default', name: '本地日志文件' },
-    );
-    expect(failed).toBe(false);
-    expect(getLogPersistenceHealth().ok).toBe(false);
-    expect(getLogPersistenceHealth().lastError).toMatch(/foreign key/i);
+    let fakeNow = 2_000_000;
+    setLogPersistenceNowForTests(() => fakeNow);
+    try {
+      const failed = await persistLogRecord(
+        { id: `gone-${Date.now()}`, level: 'ERROR', message: 'row deleted', timestamp: new Date().toISOString() },
+        { id: 'default', name: '本地日志文件' },
+      );
+      expect(failed).toBe(false);
+      expect(getLogPersistenceHealth().ok).toBe(false);
+      expect(getLogPersistenceHealth().lastError).toMatch(/foreign key/i);
 
-    await sleep(260); // 等退避窗口过去 → 重试时会重新 upsert machines 行
-    const recovered = await persistLogRecord(
-      { id: `recovered-${Date.now()}`, level: 'ERROR', message: 'recovered', timestamp: new Date().toISOString() },
-      { id: 'default', name: '本地日志文件' },
-    );
-    expect(recovered).toBe(true);
-    expect(await db.getMachine('default')).toBeTruthy();
-    expect(getLogPersistenceHealth().ok).toBe(true);
-    const contents = await persistedContents();
-    expect(contents.some((c) => c.includes('recovered'))).toBe(true);
+      fakeNow += 260; // 等退避窗口过去（假时钟）→ 重试时会重新 upsert machines 行
+      const recovered = await persistLogRecord(
+        { id: `recovered-${Date.now()}`, level: 'ERROR', message: 'recovered', timestamp: new Date().toISOString() },
+        { id: 'default', name: '本地日志文件' },
+      );
+      expect(recovered).toBe(true);
+      expect(await db.getMachine('default')).toBeTruthy();
+      expect(getLogPersistenceHealth().ok).toBe(true);
+      const contents = await persistedContents();
+      expect(contents.some((c) => c.includes('recovered'))).toBe(true);
+    } finally {
+      setLogPersistenceNowForTests(null);
+    }
+  });
+
+  it('确定性重复：退避窗口判定（假时钟 30 轮）—— 窗口内 skipped、过后恢复', async () => {
+    let fakeNow = 3_000_000;
+    setLogPersistenceNowForTests(() => fakeNow);
+    try {
+      for (let round = 0; round < 30; round += 1) {
+        noteLogPersistenceFailure(new Error('FOREIGN KEY constraint failed'));
+        const skipsBefore = getLogPersistenceHealth().skippedCount;
+        const skipped = await persistLogRecord(
+          { id: `rep-${round}-a`, level: 'INFO', message: `repeat ${round} skipped`, timestamp: '2026-12-16T00:00:00.000Z' },
+          { id: 'default', name: '本地日志文件' },
+        );
+        expect(skipped).toBe(false);
+        expect(getLogPersistenceHealth().skippedCount).toBe(skipsBefore + 1);
+
+        fakeNow += 260;
+        const ok = await persistLogRecord(
+          { id: `rep-${round}-b`, level: 'INFO', message: `repeat ${round} ok`, timestamp: '2026-12-16T00:00:00.000Z' },
+          { id: 'default', name: '本地日志文件' },
+        );
+        expect(ok).toBe(true);
+        fakeNow += 100;
+      }
+    } finally {
+      setLogPersistenceNowForTests(null);
+    }
   });
 });
 
