@@ -10,7 +10,7 @@
  */
 import { describe, it, expect, vi } from 'vitest';
 import {
-  parseBackfillArgs, backfillDayWindows, samplesFromNodePoints, isRetryable, runBackfill,
+  parseBackfillArgs, backfillDayWindows, samplesFromNodePoints, samplesFromDswDatapoints, isRetryable, runBackfill,
 } from '../backfill.js';
 
 describe('parseBackfillArgs', () => {
@@ -248,5 +248,25 @@ describe('runBackfill（DSW 去 pod，批 3）', () => {
     const r = await runBackfill(d);
     expect(r.errors).toHaveLength(1);
     expect(Object.keys(d.state.done)).toHaveLength(0);
+  });
+});
+
+describe('★第 2 步：回填的 quota 支持', () => {
+  it('parseBackfillArgs 支持 --quota（含 = 形式）', () => {
+    expect(parseBackfillArgs(['--quota', 'q-b']).quota).toBe('q-b');
+    expect(parseBackfillArgs(['--quota=q-c']).quota).toBe('q-c');
+    expect(parseBackfillArgs([]).quota).toBe('');
+  });
+
+  it('samplesFromNodePoints / samplesFromDswDatapoints 传 quotaId → 样本带 quota 标签', () => {
+    const ns = samplesFromNodePoints('n1', [{ ts: 1000, value: 5, dims: { gpu: '0' } }], { quotaId: 'qb' });
+    expect(ns[0].labels).toEqual({ node: 'n1', gpu: '0', quota: 'qb' });
+    const ds = samplesFromDswDatapoints('dsw-a', 'dev', [{ timestamp: 1000, gpu: '0', Value: 7 }], { quotaId: 'qb' });
+    expect(ds[0].labels).toEqual({ instanceId: 'dsw-a', instanceName: 'dev', gpu: '0', quota: 'qb' });
+  });
+
+  it('不传 quotaId → 无 quota 标签（旧行为）', () => {
+    const ns = samplesFromNodePoints('n1', [{ ts: 1000, value: 5, dims: { gpu: '0' } }]);
+    expect(ns[0].labels.quota).toBeUndefined();
   });
 });

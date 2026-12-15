@@ -4226,21 +4226,25 @@ function startMaintenance() {
     paiMetricsCollector = createMetricsCollector({
       enabled: process.env.OPENLOG_PAI_METRICS_COLLECTOR !== '0',
       intervalMs: metricsPeriodSec * 1000,
-      getSnapshot: async () => {
+      listQuotaIds: async () => {
+        const { readQuotaConfig } = await import('./pai/quota-resolve.js');
+        return readQuotaConfig(process.env).list;
+      },
+      getSnapshot: async (quotaIdArg) => {
         const { getLiveSnapshot } = await import('./pai/live.js');
         return getLiveSnapshot({
           credentials: credentialsFromEnv(),
           regionId: metricsRegion,
-          quotaId: process.env.OPENLOG_PAI_QUOTA || '',
+          quotaId: quotaIdArg || process.env.OPENLOG_PAI_QUOTA || '',
           period: metricsPeriodSec,
         });
       },
-      listDswIds: async () => {
+      listDswIds: async (quotaIdArg) => {
         const { listQuotaWorkloads } = await import('./pai/quota.js');
         const r = await listQuotaWorkloads({
           credentials: credentialsFromEnv(),
           regionId: metricsRegion,
-          quotaId: process.env.OPENLOG_PAI_QUOTA || '',
+          quotaId: quotaIdArg || process.env.OPENLOG_PAI_QUOTA || '',
           workspaceId: process.env.OPENLOG_PAI_JOB_WORKSPACE || process.env.OPENLOG_PAI_WORKSPACE || '',
           pageSize: 100,
           timeoutMs: 20_000,

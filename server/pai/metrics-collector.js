@@ -53,7 +53,7 @@ const tsOf = (at) => {
  *
  * @returns {Array<{name:string,labels:Object,value:number,timestamp:number}>}
  */
-export function samplesFromLiveSnapshot(snapshot, { fallbackTs = Date.now() } = {}) {
+export function samplesFromLiveSnapshot(snapshot, { fallbackTs = Date.now(), quotaId } = {}) {
   const cards = Array.isArray(snapshot?.cards) ? snapshot.cards : [];
   const out = [];
   for (const c of cards) {
@@ -64,7 +64,8 @@ export function samplesFromLiveSnapshot(snapshot, { fallbackTs = Date.now() } = 
     const ts = tsOf(c?.at) ?? fallbackTs;
     out.push({
       name: NODE_METRIC,
-      labels: { node: String(node), gpu: String(gpu) },
+      // quota 标签：多配额采集（第 2 步）—— 旧序列没有这个标签，usage-daily 兼容两者
+      labels: { node: String(node), gpu: String(gpu), ...(quotaId ? { quota: String(quotaId) } : {}) },
       value: v,
       timestamp: ts,
     });
@@ -79,7 +80,7 @@ export function samplesFromLiveSnapshot(snapshot, { fallbackTs = Date.now() } = 
  * @param {{instanceId:string, instanceName?:string, datapoints:Array}} opts.entry
  * @returns {Array<{name:string,labels:Object,value:number,timestamp:number}>}
  */
-export function samplesFromDswEntry(entry, { fallbackTs = Date.now() } = {}) {
+export function samplesFromDswEntry(entry, { fallbackTs = Date.now(), quotaId } = {}) {
   const instanceId = String(entry?.instanceId || '');
   const instanceName = String(entry?.instanceName || '');
   if (!instanceId) return [];
@@ -100,7 +101,7 @@ export function samplesFromDswEntry(entry, { fallbackTs = Date.now() } = {}) {
   for (const [gpu, { ts, v }] of latest) {
     out.push({
       name: DSW_METRIC,
-      labels: { instanceId, instanceName, gpu },
+      labels: { instanceId, instanceName, gpu, ...(quotaId ? { quota: String(quotaId) } : {}) },
       value: v,
       timestamp: ts || fallbackTs,
     });
@@ -128,6 +129,7 @@ export function samplesFromDswEntry(entry, { fallbackTs = Date.now() } = {}) {
 export function createMetricsCollector({
   enabled = true,
   intervalMs = DEFAULT_COLLECT_INTERVAL_MS,
+  listQuotaIds,
   getSnapshot,
   listDswIds,
   getInstanceInfo,
@@ -151,50 +153,68 @@ export function createMetricsCollector({
     const startedAt = now();
     const samples = [];
     const errors = [];
-    try {
-      // ── ① 节点卡级（一次 live 快照能拿到全部卡）──
       try {
-        const snap = await getSnapshot();
-        if (snap && snap.ok !== false) {
-          samples.push(...samplesFromLiveSnapshot(snap, { fallbackTs: startedAt }));
-        } else {
-          errors.push(`live 快照不可用：${snap?.error || snap?.code || '未知'}`);
-        }
-      } catch (err) {
-        errors.push(`live 快照异常：${String(err?.message || err)}`);
-      }
-
-      // ── ② DSW 单实例（并发受限，单实例失败不影响其它）──
-      try {
-        const ids = (await listDswIds()) || [];
-        await mapLimit(ids, 4, async (id) => {
-          try {
-            const info = await getInstanceInfo(id);
-            /**
-             * pod 历史（批 3）：顺手记下当前 PodName —— 只进 `pai_instance_pods` 表，
-             * **不进序列标签**（标签是序列级，30 天 8 个 pod 会把实例裂成 8 条序列）。
-             * 失败不影响采集（只是少一条映射）。
-             */
-            if (typeof recordPod === 'function' && info?.PodName) {
-              try { await recordPod({ instanceId: id, podName: String(info.PodName), tsMs: startedAt }); }
-              catch { /* 采集优先；pod 映射丢了可由回填补 */ }
-            }
-            const dims = buildDimensions ? buildDimensions({ instance: info, instanceId: id }) : null;
-            if (!dims) {
-              errors.push(`${id}：无 PodName（实例未运行/刚创建），跳过`);
-              return;
-            }
-            const datapoints = await getMetrics({ instanceId: id, dimensions: dims, periodSec: Math.round(intervalMs / 1000) });
-            const got = samplesFromDswEntry({ instanceId: id, instanceName: info?.InstanceName, datapoints }, { fallbackTs: startedAt });
-            if (got.length === 0) errors.push(`${id}：该实例暂无指标（无数据点）`);
-            samples.push(...got);
-          } catch (err) {
-            errors.push(`${id}：${String(err?.message || err)}`);
+        /**
+         * 多配额（第 2 步）：listQuotaIds 存在时逐个配额采（node/dsw 样本加 quota 标签）；
+         * 没给 listQuotaIds 时退回旧的单配额行为（[undefined]）——旧测试/旧调用不受影响。
+         */
+        let quotaList = [undefined];
+        try {
+          if (typeof listQuotaIds === 'function') {
+            const qs = await listQuotaIds();
+            if (Array.isArray(qs) && qs.length > 0) quotaList = qs;
           }
-        });
-      } catch (err) {
-        errors.push(`DSW 枚举异常：${String(err?.message || err)}`);
-      }
+        } catch (err) {
+          errors.push(`配额列表异常：${String(err?.message || err)}`);
+        }
+
+        for (const quotaId of quotaList) {
+          const qtag = quotaId ? `[${String(quotaId).slice(0, 16)}]` : '';
+          // ── ① 节点卡级（一次 live 快照能拿到全部卡）──
+          try {
+            const snap = await getSnapshot(quotaId);
+            if (snap && snap.ok !== false) {
+              samples.push(...samplesFromLiveSnapshot(snap, { fallbackTs: startedAt, quotaId }));
+            } else {
+              errors.push(`live 快照不可用：${qtag}${snap?.error || snap?.code || '未知'}`);
+            }
+          } catch (err) {
+            errors.push(`live 快照异常：${qtag}${String(err?.message || err)}`);
+          }
+
+          // ── ② DSW 单实例（并发受限，单实例失败不影响其它）──
+          try {
+            const ids = (await listDswIds(quotaId)) || [];
+            await mapLimit(ids, 4, async (id) => {
+              try {
+                const info = await getInstanceInfo(id, quotaId);
+                /**
+                 * pod 历史（批 3）：顺手记下当前 PodName —— 只进 `pai_instance_pods` 表，
+                 * **不进序列标签**（标签是序列级，30 天 8 个 pod 会把实例裂成 8 条序列）。
+                 * 失败不影响采集（只是少一条映射）。
+                 */
+                if (typeof recordPod === 'function' && info?.PodName) {
+                  try { await recordPod({ instanceId: id, podName: String(info.PodName), tsMs: startedAt }); }
+                  catch { /* 采集优先；pod 映射丢了可由回填补 */ }
+                }
+                const dims = buildDimensions ? buildDimensions({ instance: info, instanceId: id }) : null;
+                if (!dims) {
+                  errors.push(`${id}：无 PodName（实例未运行/刚创建），跳过`);
+                  return;
+                }
+                const datapoints = await getMetrics({ instanceId: id, dimensions: dims, quotaId, periodSec: Math.round(intervalMs / 1000) });
+                const got = samplesFromDswEntry({ instanceId: id, instanceName: info?.InstanceName, datapoints }, { fallbackTs: startedAt, quotaId });
+                if (got.length === 0) errors.push(`${id}：该实例暂无指标（无数据点）`);
+                samples.push(...got);
+              } catch (err) {
+                errors.push(`${id}：${String(err?.message || err)}`);
+              }
+            });
+          } catch (err) {
+            errors.push(`DSW 枚举异常：${qtag}${String(err?.message || err)}`);
+          }
+        }
+
 
       // ── ③ 写 TSDB（幂等由 (series, ts) 主键保证）──
       let written = 0;

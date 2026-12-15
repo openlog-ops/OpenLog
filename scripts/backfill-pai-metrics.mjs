@@ -25,6 +25,7 @@ import * as dswApi from '../server/pai/dsw.js';
 import { recordInstancePods } from '../server/pai/pod-history.js';
 import { mapLimit } from '../server/concurrency.js';
 import { queryMetricPaged } from '../server/pai/cms.js';
+import { readQuotaConfig } from '../server/pai/quota-resolve.js';
 import { CMS_NAMESPACE } from '../server/pai/metric-catalog.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -38,6 +39,7 @@ const HELP = `PAI 指标回填 CLI
   --resume          跳过状态文件里已完成的块
   --concurrency N   并发（默认 3，上限 5）
   --period SEC      采样周期（默认 300）
+  --quota ID        配额（默认 OPENLOG_PAI_QUOTA / OPENLOG_PAI_QUOTA_IDS 第一项）
   --help            显示本帮助`;
 
 const args = parseBackfillArgs(process.argv.slice(2));
@@ -45,10 +47,10 @@ if (args.help) { console.log(HELP); process.exit(0); }
 if (args.error) { console.error(args.error); process.exit(2); }
 
 const regionId = process.env.OPENLOG_PAI_REGION || 'cn-wulanchabu';
-const quotaId = process.env.OPENLOG_PAI_QUOTA || '';
+const quotaId = String(args.quota || process.env.OPENLOG_PAI_QUOTA || readQuotaConfig(process.env).defaultQuota || '');
 const cred = credentialsFromEnv();
 if (!cred) { console.error('缺少云凭证（OPENLOG_* 账号环境变量）'); process.exit(2); }
-if (!quotaId) { console.error('缺少 OPENLOG_PAI_QUOTA'); process.exit(2); }
+if (!quotaId) { console.error('缺少配额（--quota 或 OPENLOG_PAI_QUOTA / OPENLOG_PAI_QUOTA_IDS）'); process.exit(2); }
 
 let store = null;
 if (!args.dryRun) {
@@ -77,7 +79,7 @@ if (args.dryRun) {
 }
 const summary = await runBackfill({
   days: args.days, kind: args.kind, dryRun: args.dryRun, resume: args.resume,
-  concurrency: args.concurrency, periodSec: args.periodSec,
+  concurrency: args.concurrency, periodSec: args.periodSec, quotaId,
   listNodes: async () => {
     const r = await listNodes({ credentials: cred, regionId, quotaId });
     if (r && r.ok === false) throw new Error(r.error || 'ListNodes 失败');

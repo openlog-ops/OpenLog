@@ -9,7 +9,7 @@
  */
 import { describe, it, expect, vi } from 'vitest';
 import {
-  beijingDayKey, beijingDayStartMs, aggregateOneDay, collectDailyUsage, aggregateHistorySeries,
+  beijingDayKey, beijingDayStartMs, aggregateOneDay, collectDailyUsage, aggregateHistorySeries, mergeQuotaSeries,
 } from '../usage-daily.js';
 
 describe('北京时间切日', () => {
@@ -107,5 +107,53 @@ describe('★aggregateHistorySeries：单实例历史聚合', () => {
 
   it('空输入不崩', () => {
     expect(aggregateHistorySeries(undefined)).toEqual({ points: [], series: [] });
+  });
+});
+
+describe('★多配额 · mergeQuotaSeries（第 2 步）', () => {
+  const ser = (quota, node, gpu, pts) => ({ labels: { ...(quota ? { quota } : {}), node, gpu }, points: pts });
+  const P = [[{ ts: 1, value: 10 }, { ts: 2, value: 0 }]];
+
+  it('quotaId 没给 → 不过滤（旧行为）', () => {
+    const list = [ser(null, 'n1', '0', P[0]), ser('qa', 'n2', '0', P[0])];
+    expect(mergeQuotaSeries(list)).toHaveLength(2);
+  });
+
+  it('非默认配额只命中自己的 quota 标签（无标签旧序列不算）', () => {
+    const list = [ser(null, 'old', '0', P[0]), ser('qa', 'n1', '0', P[0]), ser('qb', 'n2', '0', P[0])];
+    const r = mergeQuotaSeries(list, { quotaId: 'qb', defaultQuota: 'qa' });
+    expect(r).toHaveLength(1);
+    expect(r[0].labels.node).toBe('n2');
+  });
+
+  it('默认配额同时命中「无标签旧序列」+「quota=默认配额的序列」', () => {
+    const list = [ser(null, 'old', '0', [{ ts: 1, value: 10 }]), ser('qa', 'n1', '0', [{ ts: 2, value: 20 }]), ser('qb', 'x', '0', [{ ts: 1, value: 1 }])];
+    const r = mergeQuotaSeries(list, { quotaId: 'qa', defaultQuota: 'qa' });
+    expect(r).toHaveLength(2);
+    expect(r.map((x) => x.labels.node).sort()).toEqual(['n1', 'old']);
+  });
+
+  it('★ 同一 (node,gpu,ts) 新旧序列重叠 → 只留一条（不重复计数）', () => {
+    const list = [
+      ser(null, 'n1', '0', [{ ts: 100, value: 10 }, { ts: 200, value: 20 }]),
+      ser('qa', 'n1', '0', [{ ts: 200, value: 20 }, { ts: 300, value: 30 }]),
+    ];
+    const r = mergeQuotaSeries(list, { quotaId: 'qa', defaultQuota: 'qa' });
+    expect(r).toHaveLength(1);
+    expect(r[0].points.map((p) => p.ts)).toEqual([100, 200, 300]);
+  });
+
+  it('★ collectDailyUsage 按 quota 过滤（默认配额兼容旧序列）', async () => {
+    const store = { queryRange: vi.fn(async () => ({ series: [
+      { labels: { node: 'old', gpu: '0' }, points: [{ ts: 1, value: 10 }] },
+      { labels: { quota: 'qa', node: 'n1', gpu: '0' }, points: [{ ts: 2, value: 0 }] },
+      { labels: { quota: 'qb', node: 'n2', gpu: '0' }, points: [{ ts: 1, value: 50 }] },
+    ] })) };
+    const now = Date.parse('2026-12-15T03:00:00.000Z');
+    const qa = await collectDailyUsage({ store, days: 1, nowMs: now, quotaId: 'qa', defaultQuota: 'qa' });
+    expect(qa.items[0].samples).toBe(2);     // old + qa
+    const qb = await collectDailyUsage({ store, days: 1, nowMs: now, quotaId: 'qb', defaultQuota: 'qa' });
+    expect(qb.items[0].samples).toBe(1);     // 只有 qb
+    expect(qb.items[0].avgUtilization).toBe(50);
   });
 });

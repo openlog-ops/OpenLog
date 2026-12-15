@@ -1065,8 +1065,13 @@ export default function createCloudRouter({ ensureSettings, saveSettings, getTsd
     const store = typeof getTsdbStore === 'function' ? getTsdbStore() : null;
     if (!store) return res.status(503).json({ ok: false, error: 'TSDB 未启用', code: 'TSDB_DISABLED' });
     const days = Math.max(1, Math.min(30, Number(req.query.days) || 7));
-    const data = await collectDailyUsage({ store, days });
-    res.json(data);
+    // 多配额（第 2 步）：quotaId 走 resolveQuota —— 不在白名单 → 400 QUOTA_NOT_ALLOWED
+    const rq = resolveQuota({ query: req.query });
+    if (!rq.ok) return res.status(400).json({ ok: false, code: rq.code, error: rq.error });
+    const data = await collectDailyUsage({
+      store, days, quotaId: rq.quotaId, defaultQuota: rq.defaultQuota,
+    });
+    res.json({ ...data, quotaId: rq.quotaId });
   });
 
 

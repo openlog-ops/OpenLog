@@ -230,3 +230,50 @@ describe('★采集器记录 pod 历史（批 3）', () => {
     expect(recordPod).not.toHaveBeenCalled();
   });
 });
+
+describe('★多配额采集（第 2 步）', () => {
+  it('listQuotaIds 存在 → 逐个配额取 live/dsw，样本带 quota 标签', async () => {
+    const getSnapshot = vi.fn(async (q) => ({ ok: true, cards: [
+      { nodeId: `${q}-node`, gpu: 0, utilization: 50, at: '2026-12-14T10:30:00.000Z' },
+    ] }));
+    const listDswIds = vi.fn(async (q) => [`dsw-${q}`]);
+    const writeSamples = vi.fn(async (s) => ({ written: s.length }));
+    const c = createMetricsCollector({
+      logger: quiet,
+      listQuotaIds: async () => ['qa', 'qb'],
+      getSnapshot,
+      listDswIds,
+      getInstanceInfo: async (id) => ({ TenantId: 't', PodName: `pod-${id}`, InstanceName: `n-${id}` }),
+      buildDimensions: ({ instance, instanceId }) => ({ userId: instance.TenantId, jobId: instanceId, regionId: 'r', pod: instance.PodName }),
+      getMetrics: async () => [{ timestamp: 1765700000000, gpu: '0', Value: 10 }],
+      writeSamples,
+    });
+    await c.tick();
+    const sent = writeSamples.mock.calls[0][0];
+    const nodes = sent.filter((x) => x.name === NODE_METRIC);
+    const dsw = sent.filter((x) => x.name === DSW_METRIC);
+    expect(nodes).toHaveLength(2);
+    expect(nodes.map((x) => x.labels.quota).sort()).toEqual(['qa', 'qb']);
+    expect(nodes.find((x) => x.labels.quota === 'qa').labels).toMatchObject({ node: 'qa-node', gpu: '0' });
+    expect(dsw).toHaveLength(2);
+    expect(dsw.map((x) => x.labels.quota).sort()).toEqual(['qa', 'qb']);
+    expect(getSnapshot).toHaveBeenCalledWith('qa');
+    expect(getSnapshot).toHaveBeenCalledWith('qb');
+    expect(listDswIds).toHaveBeenCalledWith('qa');
+    expect(listDswIds).toHaveBeenCalledWith('qb');
+  });
+
+  it('没给 listQuotaIds → 旧单配额行为（样本无 quota 标签）', async () => {
+    const writeSamples = vi.fn(async (s) => ({ written: s.length }));
+    const c = createMetricsCollector({
+      logger: quiet,
+      getSnapshot: async () => ({ ok: true, cards: [{ nodeId: 'n1', gpu: 0, utilization: 5, at: '2026-12-14T10:30:00.000Z' }] }),
+      listDswIds: async () => [],
+      getInstanceInfo: async () => ({}), buildDimensions: () => null,
+      getMetrics: async () => [], writeSamples,
+    });
+    await c.tick();
+    const s0 = writeSamples.mock.calls[0][0][0];
+    expect(s0.labels.quota).toBeUndefined();
+  });
+});

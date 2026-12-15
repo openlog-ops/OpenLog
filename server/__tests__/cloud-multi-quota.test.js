@@ -33,7 +33,11 @@ const createCloudRouter = cloud.default;
 async function start() {
   const app = express();
   app.use(express.json());
-  app.use(createCloudRouter({ ensureSettings: () => ({ cloudAccounts: [] }), saveSettings: () => {} }));
+  const fakeStore = { queryRange: vi.fn(async () => ({ series: [] })) };
+  app.use(createCloudRouter({
+    ensureSettings: () => ({ cloudAccounts: [] }), saveSettings: () => {},
+    getTsdbStore: () => fakeStore,
+  }));
   const server = http.createServer(app);
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   return { base: `http://127.0.0.1:${server.address().port}`, close: () => new Promise((r) => server.close(r)) };
@@ -186,5 +190,26 @@ describe('源码守卫：live / attribution 不得再走 env-first', () => {
       expect(b, `${route} 不应再有 env-first`).not.toMatch(/process\.env\.OPENLOG_PAI_QUOTA\s*\|\|\s*req\.query\.quotaId/);
       expect(b).toContain('resolveQuota');
     }
+  });
+});
+
+describe('usage-daily 的 quotaId（第 2 步）', () => {
+  it('带 quotaId=q-b → 200 且响应带 quotaId', async () => {
+    const h = await start();
+    const res = await fetch(`${h.base}/api/cloud/aliyun/usage-daily?days=1&quotaId=q-b`);
+    const body = await res.json();
+    await h.close();
+    expect(res.status).toBe(200);
+    expect(body.ok).toBe(true);
+    expect(body.quotaId).toBe('q-b');
+  });
+
+  it('★ 不在白名单的 quotaId → 400 QUOTA_NOT_ALLOWED', async () => {
+    const h = await start();
+    const res = await fetch(`${h.base}/api/cloud/aliyun/usage-daily?quotaId=q-c`);
+    const body = await res.json();
+    await h.close();
+    expect(res.status).toBe(400);
+    expect(body).toMatchObject({ ok: false, code: 'QUOTA_NOT_ALLOWED' });
   });
 });

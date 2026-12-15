@@ -782,7 +782,7 @@ export default function CloudPage() {
       )}
       {quotaUncollected && !quotaError && (
         <div data-testid="quota-partial-notice" className="rounded-lg border border-dark-700/60 bg-dark-800/40 px-3 py-2 text-[11px] text-dark-400">
-          当前查看「{quotaOptions.find((q) => q.id === quota)?.name || quota}」—— 实时利用率与归因已跟随所选配额；每日趋势 / 日报尚未接入（第 2/3 步），治理/调度/预测等仍按默认配额
+          当前查看「{quotaOptions.find((q) => q.id === quota)?.name || quota}」—— 实时利用率、归因与每日趋势已跟随所选配额；日报尚未接入（第 3 步），治理/调度/预测等仍按默认配额
         </div>
       )}
 
@@ -958,7 +958,7 @@ export default function CloudPage() {
       )}
 
       {/* 每日使用趋势（TSDB 日聚合） */}
-      <DailyUsageTrend notCollected={quotaUncollected} pending={quotaLoading} />
+      <DailyUsageTrend quotaId={quota} pending={quotaLoading} />
 
       {/* 治理 / 归因 切换（概览与资产常显，不参与切换） */}
       <div className="flex items-center gap-1 border-b border-dark-800">

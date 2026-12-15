@@ -129,7 +129,7 @@ function TrendChart({
 
 const RANGES = [7, 14, 30] as const;
 
-export default function DailyUsageTrend({ notCollected = false, pending = false }: { notCollected?: boolean; pending?: boolean } = {}) {
+export default function DailyUsageTrend({ notCollected = false, pending = false, quotaId }: { notCollected?: boolean; pending?: boolean; quotaId?: string } = {}) {
   const [days, setDays] = useState<number>(7);
   const [data, setData] = useState<DailyResp | null>(null);
   const [loading, setLoading] = useState(false);
@@ -138,14 +138,17 @@ export default function DailyUsageTrend({ notCollected = false, pending = false 
   const load = useCallback(async () => {
     setLoading(true); setError(null);
     try {
-      const r = await apiFetch<DailyResp>(`/api/cloud/aliyun/usage-daily?days=${days}`);
+      // 多配额（第 2 步）：带选中配额 → 服务端按 quota 筛序列（旧序列无 quota 标签的兼容在服务端）
+      const q = new URLSearchParams({ days: String(days) });
+      if (quotaId) q.set('quotaId', quotaId);
+      const r = await apiFetch<DailyResp>(`/api/cloud/aliyun/usage-daily?${q}`);
       setData(r);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setLoading(false);
     }
-  }, [days]);
+  }, [days, quotaId]);
 
   useEffect(() => { if (!notCollected && !pending) void load(); }, [load, notCollected, pending]);
 

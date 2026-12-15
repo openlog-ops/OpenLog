@@ -35,7 +35,7 @@ export const MAX_BACKFILL_DAYS = 30;
 export function parseBackfillArgs(argv = []) {
   const out = {
     days: 14, kind: 'node', dryRun: false, resume: false,
-    concurrency: 3, periodSec: 300, daysGiven: false, help: false, error: null,
+    concurrency: 3, periodSec: 300, daysGiven: false, help: false, error: null, quota: '',
   };
   const args = Array.isArray(argv) ? argv : [];
   for (let i = 0; i < args.length; i += 1) {
@@ -44,6 +44,11 @@ export function parseBackfillArgs(argv = []) {
     if (a === '--help' || a === '-h') { out.help = true; continue; }
     if (a === '--dry-run') { out.dryRun = true; continue; }
     if (a === '--resume') { out.resume = true; continue; }
+    if (a === '--quota' || a.startsWith('--quota=')) {
+      const v = a.includes('=') ? a.split('=')[1] : next();
+      out.quota = String(v || '').trim();
+      continue;
+    }
     if (a === '--days' || a.startsWith('--days=')) {
       const v = a.includes('=') ? a.split('=')[1] : next();
       const n = Number(v);
@@ -97,14 +102,14 @@ export function backfillDayWindows({ days, nowMs = Date.now() } = {}) {
 }
 
 /** normalizePoints 的点 → TSDB 样本（与采集器同一标签 {node,gpu}） */
-export function samplesFromNodePoints(node, points) {
+export function samplesFromNodePoints(node, points, { quotaId } = {}) {
   const out = [];
   for (const p of points || []) {
     const gpu = p?.dims?.gpu;
     const ts = Number(p?.ts);
     const v = Number(p?.value);
     if (!node || gpu == null || !Number.isFinite(ts) || ts <= 0 || !Number.isFinite(v)) continue;
-    out.push({ name: NODE_METRIC, labels: { node: String(node), gpu: String(gpu) }, value: v, timestamp: ts });
+    out.push({ name: NODE_METRIC, labels: { node: String(node), gpu: String(gpu), ...(quotaId ? { quota: String(quotaId) } : {}) }, value: v, timestamp: ts });
   }
   return out;
 }
@@ -115,7 +120,7 @@ export function samplesFromNodePoints(node, points) {
  * 注意与 `metrics-collector.js` 的 `samplesFromDswEntry` 区分：
  * 那个给实时采集用（只要最新点）；回填要的是当天**全部**时间点（288 时刻 × 卡数）。
  */
-export function samplesFromDswDatapoints(instanceId, instanceName, datapoints) {
+export function samplesFromDswDatapoints(instanceId, instanceName, datapoints, { quotaId } = {}) {
   let arr = datapoints;
   if (typeof arr === 'string') { try { arr = JSON.parse(arr); } catch { arr = []; } }
   if (!Array.isArray(arr)) return [];
@@ -127,7 +132,7 @@ export function samplesFromDswDatapoints(instanceId, instanceName, datapoints) {
     if (!instanceId || gpu == null || !Number.isFinite(ts) || ts <= 0 || !Number.isFinite(v)) continue;
     out.push({
       name: DSW_METRIC,
-      labels: { instanceId: String(instanceId), instanceName: String(instanceName || ''), gpu: String(gpu) },
+      labels: { instanceId: String(instanceId), instanceName: String(instanceName || ''), gpu: String(gpu), ...(quotaId ? { quota: String(quotaId) } : {}) },
       value: v,
       timestamp: ts,
     });
@@ -167,7 +172,7 @@ const sleepReal = (ms) => new Promise((r) => setTimeout(r, ms));
  */
 export async function runBackfill({
   days = 14, kind = 'node', dryRun = false, resume = false, concurrency = 3, periodSec = 300,
-  listNodes, queryNode, listDsw, queryDsw, recordPods, writeSamples, state = {}, persistState = null,
+  quotaId, listNodes, queryNode, listDsw, queryDsw, recordPods, writeSamples, state = {}, persistState = null,
   logger = console, sleep = sleepReal, now = () => Date.now(), retries = 2,
 } = {}) {
   const summary = { units: 0, done: 0, skipped: 0, points: 0, written: 0, errors: [], days: 0 };
@@ -199,9 +204,10 @@ export async function runBackfill({
 
   await mapLimit(units, Math.max(1, Math.min(5, concurrency)), async (u) => {
     const { w } = u;
+    const qpart = quotaId ? `${quotaId}|` : '';
     const key = u.type === 'node'
-      ? `node|${w.day}|${u.node}`
-      : `dsw|${w.day}|${u.inst.instanceId}`;
+      ? `node|${qpart}${w.day}|${u.node}`
+      : `dsw|${qpart}${w.day}|${u.inst.instanceId}`;
     if (resume && done[key]) { summary.skipped += 1; return; }
     try {
       let r = null;
@@ -219,9 +225,9 @@ export async function runBackfill({
       }
       let samples = [];
       if (u.type === 'node') {
-        samples = samplesFromNodePoints(u.node, r.points);
+        samples = samplesFromNodePoints(u.node, r.points, { quotaId });
       } else {
-        samples = samplesFromDswDatapoints(u.inst.instanceId, u.inst.instanceName, r.datapoints);
+        samples = samplesFromDswDatapoints(u.inst.instanceId, u.inst.instanceName, r.datapoints, { quotaId });
         // pod 历史（点上的 pod 字段 → min/max）—— 不进序列标签，单独一张表
         if (!dryRun && typeof recordPods === 'function') {
           try { await recordPods(podsFromDswPoints(u.inst.instanceId, r.datapoints)); }

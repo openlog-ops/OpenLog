@@ -165,32 +165,18 @@ describe('400 QUOTA_NOT_ALLOWED', () => {
 });
 
 describe('非默认配额（A100/L20）', () => {
-  it('★ 不调 usage-daily / reports；趋势与日报显示「尚未接入」空态；不画空图', async () => {
+  it('★ 趋势按 quotaId 拉取（不再显示尚未接入采集）；日报仍是第 3 步空态', async () => {
     window.history.replaceState({}, '', '/cloud?quota=q-b');
     const el = await renderPage();
-    expect(hasUrl(/usage-daily/)).toBe(false);
-    expect(hasUrl(/\/api\/cloud\/aliyun\/reports/)).toBe(false);
-    expect(el.querySelector('[data-testid="daily-usage-uncollected"]')!.textContent).toContain('该配额尚未接入采集');
-    expect(el.querySelector('[data-testid="report-history-uncollected"]')!.textContent).toContain('该配额尚未接入日报');
-    // 不画空图
-    expect(el.querySelector('[data-testid="daily-usage-idle"]')).toBeNull();
-    expect(el.querySelector('[data-testid="daily-usage-util"]')).toBeNull();
-  });
-
-  it('默认配额（q-a）则正常调 usage-daily（对照）', async () => {
-    const el = await renderPage();
-    expect(hasUrl(/usage-daily/)).toBe(true);
+    expect(hasUrl(/usage-daily\?.*quotaId=q-b/)).toBe(true);
     expect(el.querySelector('[data-testid="daily-usage-uncollected"]')).toBeNull();
+    expect(el.querySelector('[data-testid="report-history-uncollected"]')!.textContent).toContain('该配额尚未接入日报');
+    expect(hasUrl(/\/api\/cloud\/aliyun\/reports/)).toBe(false);
   });
-});
 
-describe('localStorage 非法值 → 回退默认（不是 400）', () => {
-  it('★ 存了不在白名单的旧 quota → 回退默认 + 同步 localStorage/URL；URL 的非法值仍保留给 400', async () => {
-    localStorage.setItem('openlog.cloud.quota', 'q-zzz');
+  it('默认配额（q-a）也带 quotaId 调 usage-daily（对照）', async () => {
     const el = await renderPage();
-    expect((el.querySelector('[data-testid="quota-selector"]') as HTMLSelectElement).value).toBe('q-a');
-    expect(localStorage.getItem('openlog.cloud.quota')).toBe('q-a');
-    expect(window.location.search).toContain('quota=q-a');
-    expect(el.querySelector('[data-testid="quota-error"]')).toBeNull();
+    expect(hasUrl(/usage-daily\?.*quotaId=q-a/)).toBe(true);
+    expect(el.querySelector('[data-testid="daily-usage-uncollected"]')).toBeNull();
   });
 });

@@ -37,6 +37,41 @@ export function beijingDayStartMs(dayKey) {
 }
 
 /**
+ * 按配额筛选序列 + 旧序列兼容去重（多配额 · 第 2 步）。
+ *
+ * - `quotaId` 没给 → 不过滤（旧调用/旧测试行为不变）
+ * - `quotaId === defaultQuota` → 同时命中「无 quota 标签的旧序列」与新加 quota 标签的默认配额序列
+ * - 其它配额 → 只命中 `labels.quota === quotaId`
+ * - 同一 (node, gpu, ts) 只留一条（新旧序列可能在同一时间点重叠，避免重复计数）
+ */
+export function mergeQuotaSeries(seriesList, { quotaId, defaultQuota } = {}) {
+  const list = Array.isArray(seriesList) ? seriesList : [];
+  if (!quotaId) return list;
+  const isDefault = quotaId === defaultQuota;
+  const kept = list.filter((s) => {
+    const q = s?.labels?.quota;
+    if (q === quotaId) return true;
+    if (isDefault && (q === undefined || q === null || q === '')) return true; // 旧序列
+    return false;
+  });
+  const seen = new Set();
+  const byBase = new Map();
+  for (const s of kept) {
+    const base = `${s?.labels?.node ?? ''}|${s?.labels?.gpu ?? ''}`;
+    let entry = byBase.get(base);
+    if (!entry) { entry = { ...s, points: [] }; byBase.set(base, entry); }
+    for (const p of (s.points || [])) {
+      const k = `${base}|${p.ts}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      entry.points.push(p);
+    }
+  }
+  return [...byBase.values()].filter((x) => x.points.length > 0);
+}
+
+
+/**
  * 从 queryRange 的返回里聚合出「当天的两个数」。
  *
  * @param {{series:Array<{labels:Object, points:Array<{ts:number,value:number}>}>}} rangeResult
@@ -73,7 +108,7 @@ export function aggregateOneDay(rangeResult) {
  * @param {number} [opts.nowMs]
  * @param {string} [opts.metricName] 默认 NODE_METRIC
  */
-export async function collectDailyUsage({ store, days = 7, nowMs = Date.now(), metricName = NODE_METRIC } = {}) {
+export async function collectDailyUsage({ store, days = 7, nowMs = Date.now(), metricName = NODE_METRIC, quotaId, defaultQuota } = {}) {
   const n = Math.max(1, Math.min(30, Math.floor(Number(days) || 7)));
   const todayStart = beijingDayStartMs(beijingDayKey(nowMs));
   const out = [];
@@ -91,7 +126,8 @@ export async function collectDailyUsage({ store, days = 7, nowMs = Date.now(), m
     } catch (err) {
       error = String(err?.message || err);
     }
-    const agg = aggregateOneDay(res);
+    const scoped = mergeQuotaSeries(res?.series, { quotaId, defaultQuota });
+    const agg = aggregateOneDay({ ...res, series: scoped });
     out.push({
       day,
       idleCards: agg.idleCards,
@@ -104,6 +140,7 @@ export async function collectDailyUsage({ store, days = 7, nowMs = Date.now(), m
   return {
     ok: true,
     metric: metricName,
+    ...(quotaId ? { quotaId } : {}),
     timezone: 'Asia/Shanghai',
     days: n,
     range: { start: todayStart - (n - 1) * 86400_000, end: nowMs },
