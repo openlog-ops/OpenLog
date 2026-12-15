@@ -97,7 +97,7 @@ export default function ReportHistory({ pending = false, quotaId }: { pending?: 
       )}
 
       {items.length > 0 && (
-        <div className="space-y-1.5" data-testid="report-history-list">
+        <div className="space-y-1.5 max-h-[170px] overflow-y-auto pr-1" data-testid="report-history-list">
           <p className="text-[10px] text-dark-600">共 {total} 条</p>
           {items.map((r) => {
             const open = openId === r.id;

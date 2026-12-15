@@ -46,6 +46,28 @@ function liveFor(quotaId) {
   };
 }
 
+const TREND_DAYS = ['2026-12-09', '2026-12-10', '2026-12-11', '2026-12-12', '2026-12-13', '2026-12-14', '2026-12-15'];
+/** 与 3111 真实一致：GP7V 近 7 天只有最后一天有采样（6 天 missing）；A100/L20 7 天全有采样 */
+function trendFor(quotaId) {
+  const sampledFrom = quotaId === GP7V ? 6 : 0;
+  return {
+    ok: true, days: 7, timezone: 'Asia/Shanghai',
+    items: TREND_DAYS.map((day, i) => {
+      const has = i >= sampledFrom;
+      return { day, samples: has ? 288 : 0, idleCards: has ? 8 + i : 0, avgUtilization: has ? 60 : null, seriesCount: has ? 88 : 0 };
+    }),
+  };
+}
+function reportsFor(quotaId) {
+  if (quotaId === GP7V) {
+    return { ok: true, total: 2, items: [
+      { id: 'rpt-pai-2026-12-15', kind: 'pai', day: '2026-12-15', title: 'PAI 日报', markdown: '# 日报', created_at: 1765800000, updated_at: 1765800000 },
+      { id: 'rpt-dsw-2026-12-14', kind: 'dsw', day: '2026-12-14', title: '开发机日报', markdown: '# 开发机', created_at: 1765700000, updated_at: 1765700000 },
+    ] };
+  }
+  return { ok: true, total: 0, items: [] };
+}
+
 async function mockApi(page) {
   // 只拦真正的接口调用（**/api/** 会把 /src/api/client.ts 也拦成 JSON）
   await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
@@ -56,8 +78,8 @@ async function mockApi(page) {
     else if (p === '/api/cloud/aliyun/quotas') body = { ok: true, quotas: QUOTAS };
     else if (p === '/api/cloud/aliyun/state') body = { available: false };
     else if (p === '/api/cloud/aliyun/live') body = liveFor(u.searchParams.get('quotaId') || GP7V);
-    else if (p === '/api/cloud/aliyun/usage-daily') body = { ok: true, days: 7, items: [] };
-    else if (p === '/api/cloud/aliyun/reports') body = { ok: true, items: [], total: 0 };
+    else if (p === '/api/cloud/aliyun/usage-daily') body = trendFor(u.searchParams.get('quotaId') || GP7V);
+    else if (p === '/api/cloud/aliyun/reports') body = reportsFor(u.searchParams.get('quotaId') || GP7V);
     else if (p === '/api/cloud/aliyun/policy') body = { policy: null };
     await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
   });
@@ -128,6 +150,13 @@ test('云服务：切换配额不跳滚动 / 无明显 layout shift / 高度不�
     steps.push({ quota: q, after });
   }
 
+  // 关键区块高度不变（数据条件不能决定高度）
+  for (const s of steps) {
+    for (const [k, v] of Object.entries(before.slots)) {
+      if (v == null) continue;
+      expect(Math.abs((s.after.slots[k] ?? -1) - v), `slot ${k} → ${s.quota}: ${s.after.slots[k]} vs ${v}`).toBeLessThanOrEqual(2);
+    }
+  }
   console.log('STABILITY', JSON.stringify({ before, steps, consoleErrors: consoleErrors.slice(0, 5) }));
   // scrollY 不被夹（回到操作前的位置）
   for (const s of steps) {

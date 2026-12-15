@@ -109,20 +109,24 @@ function TrendChart({
           </LineChart>
         </ResponsiveContainer>
       </div>
-      {noSample.length > 0 && (
-        <div className="mt-1 flex flex-wrap gap-x-2 gap-y-0.5 text-[10px] text-dark-500">
-          <span>无采样：</span>
-          {noSample.map((d) => (
-            <span
-              key={d.day}
-              data-testid={nosampleTestId}
-              title={`${d.day} · 该日无采样（采集器尚未运行）`}
-            >
-              {d.day.slice(5)}
-            </span>
-          ))}
-        </div>
-      )}
+      {/* 无论有没有无采样日都占同一行高（否则有/无 missing 日 → 区块高度差 → 切配额页面抖动） */}
+      <div className="mt-1 flex min-h-[16px] flex-nowrap items-center gap-x-2 overflow-hidden whitespace-nowrap text-[10px] text-dark-500">
+        {noSample.length > 0 && (
+          <>
+            <span className="flex-shrink-0">无采样：</span>
+            {noSample.map((d) => (
+              <span
+                key={d.day}
+                data-testid={nosampleTestId}
+                className="flex-shrink-0"
+                title={`${d.day} · 该日无采样（采集器尚未运行）`}
+              >
+                {d.day.slice(5)}
+              </span>
+            ))}
+          </>
+        )}
+      </div>
     </div>
   );
 }
@@ -161,7 +165,7 @@ export default function DailyUsageTrend({ notCollected = false, pending = false,
 
   if (notCollected) {
     return (
-      <section className="glass rounded-xl p-5 min-h-[300px]" data-testid="daily-usage-trend">
+      <section className="glass rounded-xl p-5 min-h-[580px]" data-testid="daily-usage-trend">
         <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-2">
             <h2 className="text-sm font-semibold text-dark-200">每日使用趋势</h2>
@@ -175,7 +179,7 @@ export default function DailyUsageTrend({ notCollected = false, pending = false,
   }
 
   return (
-    <section className="glass rounded-xl p-5 min-h-[300px]" data-testid="daily-usage-trend">
+    <section className="glass rounded-xl p-5 min-h-[580px]" data-testid="daily-usage-trend">
       <div className="flex items-center justify-between mb-3">
         <div className="flex items-center gap-2">
           <h2 className="text-sm font-semibold text-dark-200">每日使用趋势</h2>
@@ -251,12 +255,11 @@ export default function DailyUsageTrend({ notCollected = false, pending = false,
             )}
 
             {/* 汇总说明：无采样的天数必须说出来，否则读者会以为趋势是平线 */}
-          {missing > 0 && (
-            <p className="text-[10px] text-dark-500" data-testid="daily-usage-missing">
-              近 {items.length} 天中有 <span className="font-mono">{missing}</span> 天无采样
-              （采集器上线前的日期不算 0 卡空转）
+          <p className="min-h-[15px] text-[10px] text-dark-500" data-testid="daily-usage-missing">
+              {missing > 0
+                ? <>近 {items.length} 天中有 <span className="font-mono">{missing}</span> 天无采样（采集器上线前的日期不算 0 卡空转）</>
+                : <span className="invisible">全部有采样</span>}
             </p>
-          )}
 
           {/* 最近有采样的一天 */}
           <p className="text-[11px] text-dark-400" data-testid="daily-usage-latest">
