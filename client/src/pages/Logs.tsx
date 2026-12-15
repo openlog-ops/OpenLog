@@ -22,6 +22,7 @@ import { useRemote } from '../contexts/RemoteContext';
 import type { Log } from '../types';
 import { withWsToken, wsProtocols } from '../api/auth';
 import { apiFetch } from '../api/client';
+import { matchesLogFilters as matchesFilters } from '../utils/logFilters';
 import {
   ansiToHtml,
   readAnsiColorPreference,
@@ -78,13 +79,6 @@ const LEVEL_COLORS = {
  * 再去过滤它没有意义 —— 而且会在「新条件请求还在路上」时把旧批次直接筛空，
  * 用户看到的就是列表突然全没了（正是本次要修的「闪白」体验）。
  */
-function matchesFilters(log: Log, search: string, levelFilter: string): boolean {
-  if (levelFilter && log.level !== levelFilter) return false;
-  if (search) {
-    return String(log.message ?? '').toLowerCase().includes(search.toLowerCase());
-  }
-  return true;
-}
 
 export default function Logs() {
   const { selectedDevice, isRemote } = useDevice();

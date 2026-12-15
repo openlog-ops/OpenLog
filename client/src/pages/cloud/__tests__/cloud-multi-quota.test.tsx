@@ -276,3 +276,52 @@ describe('节点操作 · resourceGroupId 跟随选中配额', () => {
     expect(txt).toContain('按当前选中的配额节点执行');
   });
 });
+
+describe('P2-3 节点表空值 / 口径', () => {
+  it('avgUtilization=null → —（不画 0.0%）；0% 仍显示 0.0%；表头为 GPU 设备使用率均值 / 0% 利用率卡 / 占用卡数', async () => {
+    apiFetchMock.mockImplementation(async (url: string) => {
+      const u = String(url);
+      if (u.startsWith('/api/cloud/aliyun/quotas')) return { ok: true, quotas: QUOTAS };
+      if (u.startsWith('/api/cloud/aliyun/state')) return { available: false };
+      if (u.startsWith('/api/cloud/aliyun/live')) {
+        return {
+          ok: true,
+          nodes: [
+            // 无采样节点：sampledCards=0, avgUtilization=null（不能显示成 0.0% / 0% 卡）
+            { nodeId: 'lingj1yz91qieqpm-nullnode', allocatedCards: 8, sampledCards: 0, zeroUtilCards: 0, avgUtilization: null },
+            // 有采样且确实 0%：avgUtilization=0, zeroUtilCards=2
+            { nodeId: 'lingj1yz91qieqpm-zeronode', allocatedCards: 8, sampledCards: 8, zeroUtilCards: 2, avgUtilization: 0 },
+          ],
+          cards: [],
+          summary: { sampledCards: 8, zeroUtilCards: 2 },
+          waste: { zeroUtilCards: 2, effectiveIdleCards: 0 },
+          window: {},
+        };
+      }
+      if (u.startsWith('/api/cloud/aliyun/attribution')) return { ok: true, summary: {}, byWorkload: [], byUser: [] };
+      if (u.startsWith('/api/cloud/aliyun/policy')) return { policy: null };
+      if (u.startsWith('/api/cloud/aliyun/usage-daily')) return { ok: true, days: 7, items: [] };
+      if (u.startsWith('/api/cloud/aliyun/reports')) return { ok: true, items: [], total: 0 };
+      if (u.startsWith('/api/cloud/aliyun/schedule/plan')) return { ok: true, plans: [], recommended: [], summary: {}, warnings: [] };
+      if (u.startsWith('/api/cloud/aliyun/culler-status')) return { ok: true, total: 0, configured: 0, unconfigured: 0, unconfiguredCards: 0, items: [] };
+      if (u.startsWith('/api/cloud/aliyun/forecast')) return { ok: true, headroom: {}, users: [], tasks: [], explanation: {} };
+      return {};
+    });
+    const el = await renderPage();
+    const text = el.textContent || '';
+    // 表头口径
+    expect(text).toContain('GPU 设备使用率均值');
+    expect(text).toContain('0% 利用率卡');
+    expect(text).toContain('占用卡数');
+    expect(text).not.toContain('平均利用率');
+    // 行级：null 行不出现 0.0%
+    const rowOf = (name: string) => [...el.querySelectorAll('tr')].find((tr) => (tr.textContent || '').includes(name));
+    const nullRow = rowOf('nullnode');
+    expect(nullRow).toBeTruthy();
+    expect(nullRow!.textContent).toContain('—');
+    expect(nullRow!.textContent).not.toContain('0.0%');
+    const zeroRow = rowOf('zeronode');
+    expect(zeroRow).toBeTruthy();
+    expect(zeroRow!.textContent).toContain('0.0%');
+  });
+});

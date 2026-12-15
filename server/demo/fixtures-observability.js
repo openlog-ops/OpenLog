@@ -257,9 +257,11 @@ export function demoLogEntries(opts = {}) {
   if (level) result = result.filter((log) => log.level === level);
   if (source) result = result.filter((log) => log.source === source);
   if (search) {
-    const needle = String(search).toLowerCase();
-    result = result.filter((log) => String(log.message).toLowerCase().includes(needle));
-  }
+      const needle = String(search).toLowerCase();
+      // 与真实路由同范围：message + source + metadata（演示数据 source 是 vllm 等）
+      result = result.filter((log) => [log.message, log.source, log.metadata]
+        .filter((v) => v != null).map(String).join('\n').toLowerCase().includes(needle));
+    }
 
   const total = result.length;
   const off = parseInt(offset);

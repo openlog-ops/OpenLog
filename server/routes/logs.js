@@ -328,9 +328,15 @@ router.get('/api/logs', (req, res) => {
   }
 
   if (search) {
-    const searchLower = search.toLowerCase();
-    result = result.filter(log => log.message.toLowerCase().includes(searchLower));
-  }
+      // 搜索范围：message + source（服务名/文件名，如「默认服务/micro.log」）+ metadata（JSON 文本）
+      // —— 之前只搜 message，搜 'micro' 命中不到屏幕上的 micro.log
+      const searchLower = search.toLowerCase();
+      result = result.filter(log => {
+        const hay = [log.message, log.source, log.metadata, log.title, log.service, log.file]
+          .filter((v) => v != null).map(String).join('\n').toLowerCase();
+        return hay.includes(searchLower);
+      });
+    }
 
   const total = result.length;
   result = result.slice(offset, offset + limit);

@@ -40,7 +40,7 @@ import {
   TriangleAlert,
   Undo2,
 } from 'lucide-react';
-import { apiFetch, apiJson } from '../../api/client';
+import { apiFetch, apiJson, ApiError } from '../../api/client';
 import { ErrorBar } from '../k8s/Feedback';
 import ServiceForm from './ServiceForm';
 import DiffPreview from './DiffPreview';
@@ -164,7 +164,7 @@ const DEMO_NOTICE = '演示模式：以下为内置假数据，预览在本地�
 
 // ─── 状态类型 ────────────────────────────────────────────────────────────
 
-type ListStatus = 'loading' | 'ready' | 'error';
+type ListStatus = 'loading' | 'ready' | 'error' | 'no-cluster';
 
 interface ListState {
   status: ListStatus;
@@ -337,13 +337,16 @@ export default function InfraPanel({ demo: demoProp, initialServiceId }: InfraPa
       })
       .catch((err: unknown) => {
         if (!alive || controller.signal.aborted) return;
+        // 无集群 / 缺 kubeconfig 是「空态」不是故障：用服务端 code 判定（不靠匹配中文）
+        const code = err instanceof ApiError ? (err.body as { code?: string } | null)?.code : undefined;
+        const noCluster = err instanceof ApiError && err.status === 400 && (code === 'NO_CLUSTER' || code === 'NO_KUBECONFIG');
         setList({
-          status: 'error',
+          status: noCluster ? 'no-cluster' : 'error',
           services: [],
           enabled: true,
           demo: false,
           notice: null,
-          error: errorText(err),
+          error: noCluster ? null : errorText(err),
         });
       });
 
@@ -569,11 +572,26 @@ export default function InfraPanel({ demo: demoProp, initialServiceId }: InfraPa
           </p>
         )}
 
-        {list.error ? (
-          <div data-testid="infra-list-error">
-            <ErrorBar message={`读取服务列表失败：${list.error}`} onRetry={reload} />
-          </div>
-        ) : list.status === 'loading' && list.services.length === 0 ? (
+        {list.status === 'no-cluster' ? (
+            <div data-testid="infra-no-cluster" className="py-8 text-center">
+              <Boxes className="mx-auto mb-2 h-10 w-10 text-dark-600" />
+              <p className="text-sm text-dark-300">尚未接入 Kubernetes 集群</p>
+              <p className="mx-auto mt-1 max-w-md text-[11px] leading-relaxed text-dark-500">
+                AI Infra 需要一个可在「K8s 集群」里接入的 Kubernetes 集群（或补齐 kubeconfig）后，
+                才能读取与下发模型服务。
+              </p>
+              <a
+                href="/k8s"
+                className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-200 transition-colors hover:bg-amber-500/20"
+              >
+                去「K8s 集群」接入 →
+              </a>
+            </div>
+          ) : list.error ? (
+            <div data-testid="infra-list-error">
+              <ErrorBar message={`读取服务列表失败：${list.error}`} onRetry={reload} />
+            </div>
+          ) : list.status === 'loading' && list.services.length === 0 ? (
           <div className="flex items-center justify-center gap-2 py-8 text-dark-400">
             <Loader className="h-4 w-4 animate-spin text-accent-400" />
             <span className="text-xs">正在读取模型服务…</span>

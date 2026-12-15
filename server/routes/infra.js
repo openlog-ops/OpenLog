@@ -82,7 +82,7 @@ function infraConnectErrorBody(err) {
   const status = Number(err?.status) || 502;
   return status >= 500
     ? serverErrorBody(err, 'INFRA_CLUSTER_CONNECT_FAILED', '创建 Kubernetes 客户端失败')
-    : { error: errorMessage(err) };
+    : { error: errorMessage(err), ...(err?.code ? { code: err.code } : {}) };
 }
 
 /**
@@ -226,6 +226,7 @@ export function connectCluster(record) {
   if (text.trim() === '') {
     const err = new Error('集群缺少 kubeconfig：请先在「K8s 集群」里补上');
     err.status = 400;
+    err.code = 'NO_KUBECONFIG';
     throw err;
   }
   let resolved;
@@ -554,7 +555,7 @@ export function createInfraRouter({ ensureSettings, saveSettings, applyOptions =
       } catch { /* 落到下面统一报错 */ }
     }
     if (!clusterId) {
-      res.status(400).json({ error: '没有可用的 Kubernetes 集群：请先在「K8s 集群」里接入一个集群，或显式传 clusterId' });
+      res.status(400).json({ error: '没有可用的 Kubernetes 集群：请先在「K8s 集群」里接入一个集群，或显式传 clusterId', code: 'NO_CLUSTER' });
       return null;
     }
     let record;

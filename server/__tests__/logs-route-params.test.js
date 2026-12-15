@@ -317,3 +317,47 @@ describe('DELETE /api/logs/history —— maxAgeDays 同类收敛', () => {
     }
   });
 });
+
+// ─── P2-4：/api/logs 的 search 范围 ─────────────────────────────────────────
+describe('P2-4 /api/logs 搜索范围（message + source + metadata）', () => {
+  const logs = [
+    { id: 'a', timestamp: '2026-12-16T00:00:00.000Z', level: 'INFO', message: 'hello world', source: '默认服务/micro.log' },
+    { id: 'b', timestamp: '2026-12-16T00:00:01.000Z', level: 'INFO', message: 'plain log', source: '默认服务/other.log' },
+    { id: 'c', timestamp: '2026-12-16T00:00:02.000Z', level: 'INFO', message: 'this is BODY-TOKEN content', source: '默认服务/other.log' },
+    { id: 'd', timestamp: '2026-12-16T00:00:03.000Z', level: 'INFO', message: 'meta line', source: '默认服务/other.log', metadata: JSON.stringify({ trace: 'META-TOKEN' }) },
+  ];
+
+  it("搜 'micro' 能命中 micro.log（source），正文搜索仍命中", async () => {
+    const { base, close } = await startApp({ logs });
+    try {
+      const r1 = await req(base, '/api/logs?search=micro');
+      expect(r1.status).toBe(200);
+      expect(r1.body.total).toBe(1);
+      expect(r1.body.logs[0].id).toBe('a');
+
+      const r2 = await req(base, '/api/logs?search=BODY-TOKEN');
+      expect(r2.body.total).toBe(1);
+      expect(r2.body.logs[0].id).toBe('c');
+
+      // 大小写不敏感
+      const r3 = await req(base, '/api/logs?search=MICRO');
+      expect(r3.body.total).toBe(1);
+    } finally {
+      await close();
+    }
+  });
+
+  it('metadata 也可搜到；source 精确过滤仍生效（与 search 可叠加）', async () => {
+    const { base, close } = await startApp({ logs });
+    try {
+      const r1 = await req(base, '/api/logs?search=META-TOKEN');
+      expect(r1.body.total).toBe(1);
+      expect(r1.body.logs[0].id).toBe('d');
+
+      const r2 = await req(base, '/api/logs?search=micro&source=默认服务/other.log');
+      expect(r2.body.total).toBe(0);
+    } finally {
+      await close();
+    }
+  });
+});

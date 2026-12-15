@@ -1000,9 +1000,9 @@ export default function CloudPage() {
               </p>
             </div>
             <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2.5">
-              <p className="text-[11px] text-red-300/80">一次都没算的卡</p>
+              <p className="text-[11px] text-red-300/80" title="最近一次采样窗口内 GPU 使用率为 0 的卡（不是 MFU）；无采样时显示 —">最近采样 0% 的卡</p>
               <p className="text-lg font-mono text-red-300 mt-0.5">
-                {live.waste?.zeroUtilCards ?? '—'}
+                {live.summary?.sampledCards === 0 ? '—' : (live.waste?.zeroUtilCards ?? '—')}
                 <span className="text-xs text-red-300/60 ml-1">
                   /{live.summary?.sampledCards ?? '—'}
                 </span>
@@ -1017,7 +1017,7 @@ export default function CloudPage() {
           {live.nodes && live.nodes.length > 0 && (
             <div className="mt-3 space-y-1.5">
               {live.nodes.map((n) => {
-                const util = n.avgUtilization ?? 0;
+                const util = n.avgUtilization; // number | null：无采样是 null，不能当 0
                 return (
                   <div key={n.nodeId} className="flex items-center gap-3 text-[11px]">
                     <span className="font-mono text-dark-400 w-40 truncate" title={n.nodeId}>
@@ -1025,13 +1025,13 @@ export default function CloudPage() {
                     </span>
                     <div className="flex-1 h-1.5 rounded-full bg-dark-700 overflow-hidden">
                       <div
-                        className={`h-full ${util < 40 ? 'bg-red-500' : util < 70 ? 'bg-amber-500' : 'bg-emerald-500'}`}
-                        style={{ width: `${Math.min(100, util)}%` }}
+                        className={`h-full ${util == null ? 'bg-dark-600' : util < 40 ? 'bg-red-500' : util < 70 ? 'bg-amber-500' : 'bg-emerald-500'}`}
+                        style={{ width: util == null ? '0%' : `${Math.min(100, util)}%` }}
                       />
                     </div>
-                    <span className="w-14 text-right font-mono text-dark-400">{util.toFixed(1)}%</span>
+                    <span className="w-14 text-right font-mono text-dark-400">{util == null ? '—' : `${util.toFixed(1)}%`}</span>
                     <span className={`w-16 text-right font-mono ${n.zeroUtilCards > 0 ? 'text-red-300' : 'text-dark-600'}`}>
-                      {n.zeroUtilCards} × 0%
+                      {n.sampledCards === 0 ? '—' : `${n.zeroUtilCards} × 0%`}
                     </span>
                   </div>
                 );
@@ -1624,7 +1624,7 @@ export default function CloudPage() {
                         <th className="text-left py-1.5 pr-3 font-normal">类型</th>
                         <th className="text-right py-1.5 pr-3 font-normal" title="采样卡 = 本次采样到数据的卡数；空转卡 = 其中利用率低于阈值的卡数">空转卡/采样卡</th>
                         <th className="text-right py-1.5 pr-3 font-normal" title="该工作负载的采样卡中，空转卡所占比例">浪费率</th>
-                        <th className="text-right py-1.5 pr-3 font-normal">平均利用率</th>
+                        <th className="text-right py-1.5 pr-3 font-normal" title="云监控 GPU 设备使用率（duty cycle）均值；不是 MFU">GPU 设备使用率均值</th>
                         <th className="text-left py-1.5 pr-3 font-normal">用户</th>
                         <th className="text-right py-1.5 font-normal">操作</th>
                       </tr>
@@ -1666,7 +1666,7 @@ export default function CloudPage() {
                             <td className="py-1.5 pr-3 text-right font-mono text-amber-300">
                               {w.sampledCards > 0 ? `${Math.round((w.idleCards / w.sampledCards) * 100)}%` : '—'}
                             </td>
-                          <td className="py-1.5 pr-3 text-right font-mono text-dark-500">{w.avgUtilization ?? '—'}%</td>
+                          <td className="py-1.5 pr-3 text-right font-mono text-dark-500">{w.avgUtilization == null ? '—' : `${w.avgUtilization}%`}</td>
                           <td className="py-1.5 pr-3 text-dark-400 truncate max-w-[160px]" title={w.userName}>{w.userName || '—'}</td>
                           <td className="py-1.5 text-right whitespace-nowrap">
                             <button
@@ -1808,15 +1808,15 @@ export default function CloudPage() {
               <thead>
                 <tr className="text-dark-500 border-b border-dark-700/60">
                   <th className="text-left py-2 pr-3 font-normal">节点</th>
-                  <th className="text-right py-2 pr-3 font-normal">已分配卡</th>
-                  <th className="text-right py-2 pr-3 font-normal">平均利用率</th>
-                  <th className="text-right py-2 pr-3 font-normal">0% 卡</th>
+                  <th className="text-right py-2 pr-3 font-normal" title="该节点已分配的卡数">占用卡数</th>
+                  <th className="text-right py-2 pr-3 font-normal" title="云监控 GPU 设备使用率（duty cycle）的卡级均值；不是 MFU">GPU 设备使用率均值</th>
+                  <th className="text-right py-2 pr-3 font-normal" title="最近一次采样 GPU 使用率为 0 的卡；无采样显示 —">0% 利用率卡</th>
                   <th className="text-right py-2 font-normal">调度管控</th>
                 </tr>
               </thead>
               <tbody>
                 {(live.nodes || []).map((n) => {
-                  const util = n.avgUtilization ?? 0;
+                  const util = n.avgUtilization; // number | null：无采样是 null，不能当 0
                   return (
                     <tr key={n.nodeId} className="border-b border-dark-800/60 last:border-0">
                       <td className="py-2 pr-3 font-mono text-dark-300 truncate max-w-[280px]" title={n.nodeId}>
@@ -1826,12 +1826,12 @@ export default function CloudPage() {
                       <td className="py-2 pr-3 text-right">
                         <div className="flex items-center justify-end gap-2">
                           <div className="w-16 h-1.5 rounded-full bg-dark-700 overflow-hidden">
-                            <div className={`h-full ${util < 40 ? 'bg-red-500' : util < 70 ? 'bg-amber-500' : 'bg-emerald-500'}`} style={{ width: `${Math.min(100, util)}%` }} />
+                            <div className={`h-full ${util == null ? 'bg-dark-600' : util < 40 ? 'bg-red-500' : util < 70 ? 'bg-amber-500' : 'bg-emerald-500'}`} style={{ width: util == null ? '0%' : `${Math.min(100, util)}%` }} />
                           </div>
-                          <span className="font-mono text-dark-400 w-12 text-right">{util.toFixed(1)}%</span>
+                          <span className="font-mono text-dark-400 w-12 text-right">{util == null ? '—' : `${util.toFixed(1)}%`}</span>
                         </div>
                       </td>
-                      <td className={`py-2 pr-3 text-right font-mono ${n.zeroUtilCards > 0 ? 'text-red-300' : 'text-dark-600'}`}>{n.zeroUtilCards}</td>
+                      <td className={`py-2 pr-3 text-right font-mono ${n.zeroUtilCards > 0 ? 'text-red-300' : 'text-dark-600'}`}>{n.sampledCards === 0 ? '—' : n.zeroUtilCards}</td>
                       <td className="py-2 text-right whitespace-nowrap">
                         {canOperate ? (quotaNodeOpBlocked ? (
                           <span data-testid="node-op-blocked" title={quotaNodeOpBlocked} className="text-[10px] text-dark-500">{selectedQuotaIsEcs ? '该节点类型不支持' : quotaNodeOpBlocked}</span>

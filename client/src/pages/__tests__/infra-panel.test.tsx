@@ -317,6 +317,30 @@ describe('InfraPanel 列表', () => {
     expect(container.querySelectorAll('[data-testid="infra-service-row"]')).toHaveLength(1);
   });
 
+  it('P2-5 无集群（code=NO_CLUSTER）→ 空态，不渲染红色 ErrorBar', async () => {
+    mockFetch(jsonResponse({ error: '没有可用的 Kubernetes 集群', code: 'NO_CLUSTER' }, 400));
+    await renderPanel();
+    const empty = el('infra-no-cluster');
+    expect(empty).not.toBeNull();
+    expect(empty?.textContent).toContain('尚未接入 Kubernetes 集群');
+    expect(empty?.querySelector('a')?.getAttribute('href')).toBe('/k8s');
+    expect(el('infra-list-error')).toBeNull();
+  });
+
+  it('P2-5 缺 kubeconfig（code=NO_KUBECONFIG）→ 同样空态，不是错误', async () => {
+    mockFetch(jsonResponse({ error: '集群缺少 kubeconfig', code: 'NO_KUBECONFIG' }, 400));
+    await renderPanel();
+    expect(el('infra-no-cluster')).not.toBeNull();
+    expect(el('infra-list-error')).toBeNull();
+  });
+
+  it('P2-5 普通 400/500（无 code）→ 仍走错误条 + 重试', async () => {
+    mockFetch(jsonResponse({ error: '其他失败' }, 500));
+    await renderPanel();
+    expect(el('infra-list-error')).not.toBeNull();
+    expect(el('infra-no-cluster')).toBeNull();
+  });
+
   it('enabled:false（开关没开）只禁用新建，列表照常可读', async () => {
     mockFetch(
       jsonResponse(listBody([makeService('svc-1', 'qwen-72b')], { enabled: false, reason: 'OPENLOG_K8S_INFRA 未开启，本页只读' })),
