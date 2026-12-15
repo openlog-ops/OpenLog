@@ -32,6 +32,16 @@ export default [
     },
   },
 
+  // e2e（Playwright）：脚本本身跑在 Node，但 page.evaluate 的回调跑在浏览器里（window/document）
+  {
+    files: ['e2e/**/*'],
+    languageOptions: {
+      ecmaVersion: 2023,
+      sourceType: 'module',
+      globals: { ...globals.browser, ...globals.node },
+    },
+  },
+
   js.configs.recommended,
 
   {

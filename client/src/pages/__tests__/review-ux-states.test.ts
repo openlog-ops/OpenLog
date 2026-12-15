@@ -31,9 +31,34 @@ describe('复核台 · stale 视觉反馈', () => {
 });
 
 describe('复核台 · 空态与错误态', () => {
-  it('待审为空时提供「看全部申请」的出口', () => {
-    expect(REVIEW).toMatch(/没有待审批的申请/);
-    expect(REVIEW).toMatch(/看全部申请/);
+  it('★ 页签：待审批 / 审批记录（不再是待审批 / 全部）', () => {
+    expect(REVIEW).toMatch(/tab-pending/);
+    expect(REVIEW).toMatch(/tab-handled/);
+    expect(REVIEW).not.toMatch(/setFilter\('all'\)/);
+  });
+
+  it('★ 空态明确「没有待审批申请 ≠ 没有审批记录」+ 查看审批记录入口', () => {
+    expect(REVIEW).toMatch(/当前没有待审批申请，并非没有审批记录/);
+    expect(REVIEW).toMatch(/查看审批记录/);
+  });
+
+  it('★ 待审批为空且存在已处理记录时自动落到审批记录（默认不停在空白）', () => {
+    expect(REVIEW).toMatch(/filter === 'pending' && list\.length === 0 && \(d\.counts\?\.handled \|\| 0\) > 0/);
+    expect(REVIEW).toMatch(/setFilter\('handled'\)/);
+  });
+
+  it('★ 历史记录只读（不再显示改规格/通过按钮）+ 展示审批人/时间/意见/workloadId + 动作流水', () => {
+    expect(REVIEW).toMatch(/review-history-detail/);
+    expect(REVIEW).toMatch(/审批动作流水/);
+    expect(REVIEW).toMatch(/review-events/);
+    expect(REVIEW).toMatch(/审批人/);
+    expect(REVIEW).toMatch(/workloadId/);
+    expect(REVIEW).toMatch(/hidden=\{selected\.status !== 'pending'\}/);
+  });
+
+  it('★ 地址栏/搜索：可按标题/申请人/workloadId 搜', () => {
+    expect(REVIEW).toMatch(/review-search/);
+    expect(REVIEW).toMatch(/qs\.set\('q', q\.trim\(\)\)/);
   });
 
   it('加载态用骨架而不是一行文字', () => {

@@ -10,6 +10,7 @@
  * 所以判定是「组织.canApply」而不是「权限点」。root 可以在组织页开关。
  */
 import crypto from 'node:crypto';
+import { appendRequestEvent } from './request-events.js';
 import { getDb, isDbReady, withTransaction } from '../db/index.js';
 import { findById } from './users.js';
 import {
@@ -126,6 +127,7 @@ export function publicRequest(row, extra = {}) {
     priority: Number(row.priority) === 1,
     status: ['pending', 'approved', 'rejected', 'expired'].includes(row.status) ? row.status : 'pending',
     reviewerId: row.reviewer_id || null,
+    reviewerName: extra.reviewerName || '',
     reviewNote: row.review_note || '',
     createdAt: Number(row.created_at) || null,
     reviewedAt: Number(row.reviewed_at) || null,
@@ -348,11 +350,17 @@ export async function createRequest(user, input = {}) {
     priorityLevel,
   );
   const rows = await getDb().all('SELECT * FROM app_requests WHERE id = ?', id);
+  {
+    await appendRequestEvent({
+      requestId: id, action: 'submit', actorId: user.id, actorName: user.displayName || user.username || '',
+      fromStatus: '', toStatus: 'pending',
+    });
+  }
   return publicRequest(rows?.[0], { userName: user.username, orgName: verdict.org?.name || '' });
 }
 
 /** 列表：本人看自己的；root 看全部 */
-export async function listRequests(user, { status = '' } = {}) {
+export async function listRequests(user, { status = '', q = '' } = {}) {
   if (!isDbReady()) return [];
   const where = [];
   const params = [];
@@ -363,15 +371,49 @@ export async function listRequests(user, { status = '' } = {}) {
   if (['pending', 'approved', 'rejected', 'expired'].includes(status)) {
     where.push('r.status = ?');
     params.push(status);
+  } else if (status === 'handled') {
+    // 审批记录 = 所有已处理（approved / rejected / expired）
+    where.push("r.status <> 'pending'");
   }
-  const sql = `SELECT r.*, u.username AS user_name, o.name AS org_name
+  const kw = String(q || '').trim();
+  if (kw) {
+    where.push('(r.title LIKE ? OR r.workload_id LIKE ? OR u.username LIKE ? OR u.display_name LIKE ?)');
+    const like = `%${kw}%`;
+    params.push(like, like, like, like);
+  }
+  const sql = `SELECT r.*, u.username AS user_name, u.display_name AS user_display, o.name AS org_name,
+      rv.username AS reviewer_username, rv.display_name AS reviewer_display
     FROM app_requests r
     LEFT JOIN app_users u ON u.id = r.user_id
     LEFT JOIN app_orgs o ON o.id = r.org_id
+    LEFT JOIN app_users rv ON rv.id = r.reviewer_id
     ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
-    ORDER BY r.created_at DESC LIMIT 200`;
+    ORDER BY COALESCE(r.reviewed_at, r.created_at) DESC LIMIT 200`;
   const rows = await getDb().all(sql, ...params);
-  return (rows || []).map((r) => publicRequest(r, { userName: r.user_name, orgName: r.org_name }));
+  return (rows || []).map((r) => publicRequest(r, {
+    userName: r.user_display || r.user_name, orgName: r.org_name,
+    reviewerName: r.reviewer_display || r.reviewer_username || '',
+  }));
+}
+
+/** 各状态计数（与 listRequests 同一可见范围：root 全部；其它人只看自己） */
+export async function requestCounts(user) {
+  if (!isDbReady()) return { pending: 0, approved: 0, rejected: 0, expired: 0, handled: 0, total: 0 };
+  const params = [];
+  let where = '';
+  if (user.role !== 'root') { where = 'WHERE user_id = ?'; params.push(String(user.id)); }
+  const rows = await getDb().all(`SELECT status AS s, COUNT(*) AS n FROM app_requests ${where} GROUP BY status`, ...params);
+  const counts = { pending: 0, approved: 0, rejected: 0, expired: 0, handled: 0, total: 0 };
+  for (const r of rows || []) {
+    const n = Number(r.n) || 0;
+    counts.total += n;
+    if (r.s === 'pending') counts.pending += n;
+    else if (r.s === 'approved') counts.approved += n;
+    else if (r.s === 'rejected') counts.rejected += n;
+    else if (r.s === 'expired') counts.expired += n;
+  }
+  counts.handled = counts.total - counts.pending;
+  return counts;
 }
 
 /**
@@ -512,6 +554,11 @@ export async function expireApprovals(nowSeconds = Math.floor(Date.now() / 1000)
       computeExpiresAt((await getDb().all('SELECT reviewed_at FROM app_requests WHERE id = ?', id))?.[0]?.reviewed_at) || nowSeconds,
       id,
     );
+    {
+      await appendRequestEvent({
+        requestId: String(id), action: 'expire', actorName: '系统', fromStatus: 'approved', toStatus: 'expired',
+      });
+    }
   }
   return { scanned: rows.length, expired: targets.length, ids: targets };
 }
@@ -695,6 +742,14 @@ export async function reviewRequest(reviewer, id, { status, note = '', createSco
           status, String(reviewer.id), String(note || "").slice(0, 300), reviewedAt, expiresAt,
           approvalSnapshot ? JSON.stringify(approvalSnapshot) : null, String(id),
         );
+        {
+              await appendRequestEvent({
+            requestId: String(id), action: status === 'approved' ? 'approve' : 'reject',
+            actorId: reviewer.id, actorName: reviewer.displayName || reviewer.username || reviewer.name || '',
+            note: String(note || ''), fromStatus: 'pending', toStatus: status,
+            db,
+          });
+        }
         if (willCreate) {
           const { claimSubmission } = await import("./submissions.js");
           claimedSubmission = await claimSubmission({
@@ -828,11 +883,25 @@ export async function reviewRequest(reviewer, id, { status, note = '', createSco
           'UPDATE app_requests SET workload_id = ?, create_error = NULL WHERE id = ?',
           String(settled.workloadId || workloadId), String(id),
         );
+        {
+              await appendRequestEvent({
+            requestId: String(id), action: 'create_ok', actorId: reviewer?.id || null,
+            actorName: reviewer?.displayName || reviewer?.username || '系统',
+            toStatus: 'approved', workloadId: String(settled.workloadId || workloadId),
+          });
+        }
       } else {
         await getDb().run(
           'UPDATE app_requests SET create_error = ? WHERE id = ?',
           '云端返回成功但没有 JobId，已转待确认，需对账', String(id),
         );
+        {
+              await appendRequestEvent({
+            requestId: String(id), action: 'create_fail', actorId: reviewer?.id || null,
+            actorName: reviewer?.displayName || reviewer?.username || '系统',
+            note: '云端返回成功但没有 JobId，已转待确认，需对账', errorCode: 'UNCONFIRMED',
+          });
+        }
       }
     } else {
       /**
@@ -870,6 +939,14 @@ export async function reviewRequest(reviewer, id, { status, note = '', createSco
         + " approved_spec = NULL, expires_at = NULL, create_error = ? WHERE id = ?",
         reason, String(id),
       );
+      {
+          await appendRequestEvent({
+          requestId: String(id), action: 'rollback', actorId: reviewer?.id || null,
+          actorName: reviewer?.displayName || reviewer?.username || '系统',
+          note: reason, fromStatus: 'approved', toStatus: 'pending',
+          errorCode: String(created?.code || ''), errorMessage: reason,
+        });
+      }
       const failed = await getDb().all('SELECT * FROM app_requests WHERE id = ?', String(id));
       return {
         ...publicRequest(failed?.[0]),
@@ -912,6 +989,12 @@ export async function withdrawRequest(user, id) {
   if (!row) throw new RequestError(404, '申请不存在', 'NOT_FOUND');
   if (row.user_id !== String(user.id)) throw new RequestError(403, '只能撤回自己的申请', 'FORBIDDEN');
   if (row.status !== 'pending') throw new RequestError(409, '已处理的申请不能撤回', 'ALREADY_REVIEWED');
+  {
+    await appendRequestEvent({
+      requestId: String(id), action: 'withdraw', actorId: user.id,
+      actorName: user.displayName || user.username || '', fromStatus: 'pending', toStatus: 'withdrawn',
+    });
+  }
   await getDb().run('DELETE FROM app_requests WHERE id = ?', String(id));
   return true;
 }

@@ -177,16 +177,16 @@ describe('非默认配额（A100/L20）· 第 3 步', () => {
     expect(el.querySelector('[data-testid="report-history-uncollected"]')).toBeNull();
   });
 
-  it('★ 非 GP7V：显示「v0.4 规则仅适用于 GP7V」空态，治理/调度区块隐藏', async () => {
+  it('★ 非 GP7V：显示「v0.4 规则仅适用于 GP7V」内联只读文案（区块常驻、内容 hidden，避免高度塌缩）', async () => {
     window.history.replaceState({}, '', '/cloud?quota=q-b');
     const el = await renderPage();
-    const notice = el.querySelector('[data-testid="v04-notice-govern"]') as HTMLElement | null;
+    const notice = el.querySelector('[data-testid="v04-inline-gov-auto-culler"]') as HTMLElement | null;
     expect(notice).toBeTruthy();
-    expect(notice!.hidden).toBe(false);
     expect(notice!.textContent).toContain('v0.4 规则仅适用于 GP7V');
-    expect((el.querySelector('[data-testid="gov-auto-culler"]') as HTMLElement).hidden).toBe(true);
-    expect((el.querySelector('[data-testid="gov-schedule"]') as HTMLElement).hidden).toBe(true);
-    expect((el.querySelector('[data-testid="gov-forecast"]') as HTMLElement).hidden).toBe(true);
+    expect(el.querySelector('[data-testid="v04-inline-gov-schedule"]')).toBeTruthy();
+    // 区块本身常驻（不再整块 hidden 导致页面高度塌缩），隐藏的是里面的 GP7V 内容
+    expect((el.querySelector('[data-testid="gov-auto-culler"]') as HTMLElement).hidden).toBe(false);
+    expect((el.querySelector('[data-testid="gov-schedule"]') as HTMLElement).hidden).toBe(false);
   });
 
   it('GP7V 默认配额：无 v0.4 空态，治理/调度区块可见', async () => {

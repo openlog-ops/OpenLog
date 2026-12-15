@@ -15,6 +15,8 @@ export default defineConfig({
     environment: 'node',
     testTimeout: 10000,
     hookTimeout: 10000,
+    // e2e 是 Playwright 的（需要真实浏览器），不是 vitest 的单元/组件测试
+    exclude: ['**/node_modules/**', '**/dist/**', 'e2e/**'],
     env: {
       PORT: '30999',
       OPENLOG_DATA_DIR: path.join(TEST_TMP, 'data'),

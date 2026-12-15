@@ -30,7 +30,7 @@ import {
 } from '../auth/orgs.js';
 import { PERMISSIONS, PERMISSION_GROUPS, BUILTIN_ROLES, resolvePermissions } from '../auth/permissions.js';
 import {
-  canApply, createRequest, listRequests, reviewRequest, withdrawRequest, markSeen,
+  canApply, createRequest, listRequests, requestCounts, reviewRequest, withdrawRequest, markSeen,
   expireApprovals, RequestError,
 } from '../auth/requests.js';
 import { checkSpec, nearestPreset, modelFacts, adviseWithModel, PRESETS } from '../auth/advise.js';
@@ -301,7 +301,26 @@ export default function createAuthRouter({ ensureSettings }) {
     if (!auth) return res.status(401).json({ error: '未认证', code: 'UNAUTHENTICATED' });
     const row = await findById(auth.user.id);
     const user = row ? publicUser(row) : auth.user;
-    res.json({ requests: await listRequests(user, { status: req.query.status }) });
+    // status: pending / approved / rejected / expired / handled（已处理 = 非 pending）；q 搜标题/申请人/workloadId
+    res.json({
+      requests: await listRequests(user, { status: String(req.query.status || ''), q: String(req.query.q || '') }),
+      counts: await requestCounts(user),
+    });
+  });
+
+  /** 审批动作流水：submit / approve / reject / expire / withdraw / create_ok / create_fail / rollback */
+  router.get('/api/requests/:id/events', async (req, res) => {
+    const auth = req.auth;
+    if (!auth) return res.status(401).json({ error: '未认证', code: 'UNAUTHENTICATED' });
+    const id = String(req.params.id || '');
+    const row = await getDb().get('SELECT id, user_id FROM app_requests WHERE id = ?', id);
+    if (!row) return res.status(404).json({ error: '申请不存在', code: 'NOT_FOUND' });
+    // 可见范围与列表一致：root 看全部，其他人只能看自己的
+    if (auth.user?.role !== 'root' && String(row.user_id) !== String(auth.user.id)) {
+      return res.status(403).json({ error: '无权查看该申请的审批记录', code: 'FORBIDDEN' });
+    }
+    const { listRequestEvents } = await import('./request-events.js');
+    res.json({ events: await listRequestEvents(id) });
   });
 
   /**

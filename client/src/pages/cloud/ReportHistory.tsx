@@ -54,10 +54,12 @@ export default function ReportHistory({ pending = false, quotaId }: { pending?: 
     }
   }, [kind, quotaId]);
 
+  // 切配额：先清旧配额的日报列表
+  useEffect(() => { setItems([]); setTotal(0); setError(null); setOpenId(null); }, [quotaId]);
   useEffect(() => { if (!pending) void load(); }, [load, pending]);
 
   return (
-    <section className="glass rounded-xl p-5" data-testid="report-history">
+    <section className="glass rounded-xl p-5 min-h-[220px]" data-testid="report-history">
       <div className="flex items-center justify-between mb-3">
         <div className="flex items-center gap-2">
           <h2 className="text-sm font-semibold text-dark-200">日报历史</h2>

@@ -65,6 +65,7 @@ interface LiveNode {
 }
 interface LiveSnapshot {
   ok: boolean;
+  quotaId?: string;
   source?: string;
   credential?: { accessKeyIdMasked: string; isSts: boolean };
   allocatedCards: number | null;
@@ -242,6 +243,8 @@ export default function CloudPage() {
   const defaultQuotaId = quotaOptions.find((q) => q.isDefault)?.id || quotaOptions[0]?.id || '';
   /** 非默认配额：第 1 步只接了 live/归因，趋势/日报显示「尚未接入」空态（不显示 0） */
   const quotaUncollected = Boolean(quota && defaultQuotaId && quota !== defaultQuotaId);
+  /** 只展示属于当前选中配额的 live（旧配额数据不能当新配额的显示） */
+  const liveFresh = Boolean(live?.ok && (!live.quotaId || live.quotaId === quota));
   /** 非默认配额的查询参数（治理/调度/预测/日报请求都用它） */
   const quotaQS = quota ? `quotaId=${encodeURIComponent(quota)}` : '';
   const selectedQuotaOption = quotaOptions.find((q) => q.id === quota) || null;
@@ -706,7 +709,8 @@ export default function CloudPage() {
     setLive(null);
     setAttr(null);
     // 治理 / 调度 / 预测：不能残留上一配额的数据；加载过的用新配额重取
-    const was = govLoadedRef.current;
+    const was = pendingGovReloadRef.current || govLoadedRef.current;
+    pendingGovReloadRef.current = null;
     setDigest(null);
     setCullerStatus(null);
     setForecast(null);
@@ -720,8 +724,25 @@ export default function CloudPage() {
     if (was.schedule) void genSchedule();
   }, [quota, activeTab, loadAttribution, genDigest, loadCullerStatus, loadForecast, genSchedule]);
 
+  const scrollRestoreRef = useRef<number | null>(null);
+  /** changeQuota 里同步清空状态会让 effect 读到的「已加载」变 false —— 先在这里快照 */
+  const pendingGovReloadRef = useRef<{ digest: boolean; culler: boolean; forecast: boolean; schedule: boolean } | null>(null);
   const changeQuota = useCallback((id: string) => {
     if (id === quota) return;
+    // 记录当前滚动位置（切换后内容稳定时恢复）
+    scrollRestoreRef.current = typeof window !== 'undefined' ? window.scrollY : null;
+    pendingGovReloadRef.current = { ...govLoadedRef.current };
+    // 同步清空旧配额数据：与 setQuota 同一批渲染 —— 避免「新配额标签 + 旧配额数字」的一帧
+    setQuotaError('');
+    setLive(null);
+    setLiveLoading(true);
+    setAttr(null);
+    setDigest(null);
+    setCullerStatus(null);
+    setForecast(null);
+    setSchedule(null);
+    setExecMsg(null);
+    setCullerMsg(null);
     setQuota(id);
     try { window.localStorage.setItem(QUOTA_STORAGE_KEY, id); } catch { /* ignore */ }
     try {
@@ -730,6 +751,16 @@ export default function CloudPage() {
       window.history.replaceState({}, '', `${u.pathname}${u.search}${u.hash}`);
     } catch { /* ignore */ }
   }, [quota]);
+
+  // 新配额数据落地后：恢复切换前的滚动位置（不超过新文档高度）
+  useEffect(() => {
+    const target = scrollRestoreRef.current;
+    if (target == null) return;
+    if (!liveFresh && !quotaError) return;
+    const max = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+    window.scrollTo(0, Math.min(target, max));
+    scrollRestoreRef.current = null;
+  }, [liveFresh, quota, quotaError]);
 
   // 包 useMemo：这三个派生数组进到下面的 useMemo 依赖里，
   // 每次都新建引用会让依赖永不相等（exhaustive-deps 警告的根因）。
@@ -828,16 +859,19 @@ export default function CloudPage() {
           {quotaError}
         </div>
       )}
-      {quotaUncollected && !quotaError && (
-        <div data-testid="quota-partial-notice" className="rounded-lg border border-dark-700/60 bg-dark-800/40 px-3 py-2 text-[11px] text-dark-400">
-          当前查看「{quotaOptions.find((q) => q.id === quota)?.name || quota}」—— 实时利用率、归因、每日趋势与日报均跟随所选配额；v0.4 规则仅适用于 GP7V（自动治理 / 智能调度 / 资源需求预估只读，不展示 GP7V 结论）；节点表的停调度/恢复/清空是 PAI 节点级操作，按当前选中的配额节点执行。
+      {!quotaError && (
+        <div data-testid="quota-partial-notice" className="min-h-[52px] rounded-lg border border-dark-700/60 bg-dark-800/40 px-3 py-2 text-[11px] text-dark-400">
+          当前查看「{quotaOptions.find((q) => q.id === quota)?.name || quota}」—— 实时利用率、归因、每日趋势与日报均跟随所选配额。
+            {quotaUncollected
+              ? 'v0.4 规则仅适用于 GP7V（自动治理 / 智能调度 / 资源需求预估只读，不展示 GP7V 结论）；节点表的停调度/恢复/清空是 PAI 节点级操作，按当前选中的配额节点执行。'
+              : 'v0.4 规则适用于 GP7V；节点表的停调度/恢复/清空是 PAI 节点级操作，按当前选中的配额节点执行。'}
         </div>
       )}
 
 
 
       {/* 没有数据时的引导：live 有数据时不该说「什么都没有」 */}
-      {!loading && (!state || !state.available) && !live?.ok && (
+      {!loading && !liveLoading && (!state || !state.available) && !live?.ok && (
         <section className="glass rounded-xl p-5">
           <div className="rounded-lg border border-dark-700/60 bg-dark-800/40 px-4 py-6 text-center">
             <Plug className="w-6 h-6 mx-auto text-dark-600 mb-2" />
@@ -904,7 +938,8 @@ export default function CloudPage() {
         之前这里是 `{live?.ok && ...}` —— 没数据整块不渲染，
         数据回来才突然出现，用户看到的是布局跳一下 + 内容闪一下。
       */}
-      {!live?.ok && liveLoading && (
+        <div className="min-h-[320px]" data-testid="live-slot">
+        {!liveFresh && (
         <section className="glass rounded-xl p-5">
           <div className="flex items-center justify-between mb-3">
             <div className="flex items-center gap-2">
@@ -917,10 +952,11 @@ export default function CloudPage() {
             {Array.from({ length: 4 }).map((_, i) => <MetricCardSkeleton key={i} />)}
           </div>
           <TableSkeleton rows={6} cols={4} />
+        {!liveLoading && <p className="mt-2 text-[11px] text-dark-500">暂无实时数据（采集失败或未配置凭证）</p>}
         </section>
       )}
 
-      {live?.ok && (
+      {live?.ok && liveFresh && (
         <section className="glass rounded-xl p-5">
           <div className="flex items-center justify-between mb-3">
             <div className="flex items-center gap-2">
@@ -1004,6 +1040,7 @@ export default function CloudPage() {
           )}
         </section>
       )}
+        </div>
 
       {/* 每日使用趋势（TSDB 日聚合） */}
       <DailyUsageTrend quotaId={quota} pending={quotaLoading} />
@@ -1029,15 +1066,12 @@ export default function CloudPage() {
 
       <div hidden={activeTab !== 'govern'}><AllocationPlan /></div>
 
-      {!quotaIsGp7v && (
-        <section hidden={activeTab !== 'govern'} data-testid="v04-notice-govern" className="glass rounded-xl p-5">
-          <p className="text-xs text-dark-300">
-            v0.4 规则仅适用于 GP7V —— 当前配额（{selectedQuotaLabel}）不适用；自动治理 / 智能调度 / 资源需求预估只读，不展示 GP7V 结论。节点表的停调度/恢复/清空是 PAI 节点级操作，按当前选中的配额节点执行。
-          </p>
-        </section>
-      )}
       {/* 自动治理：闲置自动停止 */}
-      <section data-testid="gov-auto-culler" hidden={activeTab !== 'govern' || !quotaIsGp7v} className="glass rounded-xl p-5">
+      <section data-testid="gov-auto-culler" hidden={activeTab !== 'govern'} className="glass rounded-xl p-5 min-h-[120px]">
+        {!quotaIsGp7v && (
+          <p data-testid="v04-inline-gov-auto-culler" className="text-xs text-dark-300">v0.4 规则仅适用于 GP7V —— 当前配额（{selectedQuotaLabel}）不适用；自动治理只读，不展示 GP7V 结论。节点表的停调度/恢复/清空是 PAI 节点级操作，按当前选中的配额节点执行。</p>
+        )}
+        <div hidden={!quotaIsGp7v}>
         <div className="flex items-start justify-between mb-3">
           <div className="min-w-0">
             <h2 className="text-sm font-semibold text-dark-200">自动治理</h2>
@@ -1116,15 +1150,15 @@ export default function CloudPage() {
             ))}
           </div>
         )}
+        </div>
       </section>
 
-      {!quotaIsGp7v && (
-        <section hidden={activeTab !== 'attrib'} data-testid="v04-notice-forecast" className="glass rounded-xl p-5">
-          <p className="text-xs text-dark-300">v0.4 规则仅适用于 GP7V —— 当前配额（{selectedQuotaLabel}）不适用；自动治理 / 智能调度 / 资源需求预估只读，不展示 GP7V 结论。节点表的停调度/恢复/清空是 PAI 节点级操作，按当前选中的配额节点执行。</p>
-        </section>
-      )}
       {/* 资源需求预估 */}
-      <section data-testid="gov-forecast" hidden={activeTab !== 'attrib' || !quotaIsGp7v} className="glass rounded-xl p-5">
+      <section data-testid="gov-forecast" hidden={activeTab !== 'attrib'} className="glass rounded-xl p-5 min-h-[120px]">
+        {!quotaIsGp7v && (
+          <p data-testid="v04-inline-gov-forecast" className="text-xs text-dark-300">v0.4 规则仅适用于 GP7V —— 当前配额（{selectedQuotaLabel}）不适用；资源需求预估只读，不展示 GP7V 结论。节点表的停调度/恢复/清空是 PAI 节点级操作，按当前选中的配额节点执行。</p>
+        )}
+        <div hidden={!quotaIsGp7v}>
         <div className="flex items-start justify-between mb-3">
           <div className="min-w-0">
             <h2 className="text-sm font-semibold text-dark-200">资源需求预估</h2>
@@ -1215,10 +1249,15 @@ export default function CloudPage() {
             )}
           </>
         )}
+        </div>
       </section>
 
       {/* 智能调度 */}
-      <section data-testid="gov-schedule" hidden={activeTab !== 'govern' || !quotaIsGp7v} className="glass rounded-xl p-5">
+      <section data-testid="gov-schedule" hidden={activeTab !== 'govern'} className="glass rounded-xl p-5 min-h-[120px]">
+        {!quotaIsGp7v && (
+          <p data-testid="v04-inline-gov-schedule" className="text-xs text-dark-300">v0.4 规则仅适用于 GP7V —— 当前配额（{selectedQuotaLabel}）不适用；智能调度只读，不展示 GP7V 结论。节点表的停调度/恢复/清空是 PAI 节点级操作，按当前选中的配额节点执行。</p>
+        )}
+        <div hidden={!quotaIsGp7v}>
         <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-2">
             <h2 className="text-sm font-semibold text-dark-200">智能调度</h2>
@@ -1347,6 +1386,7 @@ export default function CloudPage() {
             })}
           </div>
         )}
+        </div>
       </section>
 
       {/* 管控策略 + 日报 */}
@@ -1752,8 +1792,10 @@ export default function CloudPage() {
       )}
 
       {/* ② 节点表：优先用导入的 state（含 CPU/内存明细），没有就用实时采集的节点数据 */}
-      {nodes.length === 0 && live?.ok && (live.nodes?.length ?? 0) > 0 && (
-        <section className="glass rounded-xl p-5">
+      {nodes.length === 0 && (
+        <div className="min-h-[360px]" data-testid="live-nodes-slot">
+          {live?.ok && liveFresh && (live.nodes?.length ?? 0) > 0 ? (
+        <section className="glass rounded-xl p-5 min-h-[340px]">
           <div className="flex items-center justify-between mb-3">
             <h2 className="text-sm font-semibold text-dark-200">节点（{live.nodes?.length} 台）</h2>
             <span className="text-[11px] text-dark-600">来自云监控 —— 只有卡数与利用率，CPU/内存明细需导入控制台表格</span>
@@ -1821,6 +1863,15 @@ export default function CloudPage() {
             </table>
           </div>
         </section>
+          ) : (
+            <section className="glass rounded-xl p-5 min-h-[340px]">
+              <div className="flex items-center justify-between mb-3">
+                <h2 className="text-sm font-semibold text-dark-200">节点</h2>
+              </div>
+              {liveLoading ? <TableSkeleton rows={3} cols={5} /> : <p className="text-[11px] text-dark-500">暂无节点数据</p>}
+            </section>
+          )}
+        </div>
       )}
 
       {nodes.length > 0 && (

@@ -35,6 +35,9 @@ interface Row {
   hours: number | null;
   outputPath?: string;
   status: 'pending' | 'approved' | 'rejected' | 'expired';
+  reviewerName?: string;
+  priorityLevel?: string;
+  priority?: boolean;
   reviewNote: string;
   createdAt: number | null;
   reviewedAt: number | null;
@@ -113,7 +116,7 @@ const draftOf = (r: Row): Draft => ({
 
 export default function Review() {
   const [rows, setRows] = useState<Row[]>([]);
-  const [filter, setFilter] = useState<'pending' | 'all'>('pending');
+  const [filter, setFilter] = useState<'pending' | 'handled'>('pending');
   const [selectedId, setSelectedId] = useState('');
   const [draft, setDraft] = useState<Draft | null>(null);
   const [advice, setAdvice] = useState<Advice | null>(null);
@@ -125,20 +128,54 @@ export default function Review() {
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [note, setNote] = useState('');
 
+  interface RequestCounts { pending: number; approved: number; rejected: number; expired: number; handled: number; total: number }
+  interface RequestEvent { id: string; action: string; actorName: string; at: number; note?: string; fromStatus?: string; toStatus?: string; workloadId?: string | null; errorCode?: string; errorMessage?: string }
+  const [counts, setCounts] = useState<RequestCounts | null>(null);
+  const [q, setQ] = useState('');
+  const [events, setEvents] = useState<RequestEvent[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const d = await apiFetch<{ requests: Row[] }>(`/api/requests${filter === 'pending' ? '?status=pending' : ''}`);
+      const qs = new URLSearchParams();
+      qs.set('status', filter === 'pending' ? 'pending' : 'handled');
+      if (q.trim()) qs.set('q', q.trim());
+      const d = await apiFetch<{ requests: Row[]; counts?: RequestCounts }>(`/api/requests?${qs.toString()}`);
       const list = d.requests || [];
+      setCounts(d.counts || null);
+      setLoadError(null);
+      /**
+       * 默认落点：待审批为空但存在已处理记录 → 自动切到「审批记录」。
+       * 「当前没有待审批」不等于「没有任何审批记录」—— 默认不能停在空白上。
+       */
+      if (filter === 'pending' && list.length === 0 && (d.counts?.handled || 0) > 0) {
+        setFilter('handled');
+        return;
+      }
       setRows(list);
       // 选中的单子如果不在列表里了（刚被处理），清掉选择
       setSelectedId((prev) => (list.some((r) => r.id === prev) ? prev : (list[0]?.id || '')));
     } catch (err) {
-      setMsg({ ok: false, text: err instanceof Error ? err.message : String(err) });
+      setLoadError(err instanceof Error ? err.message : String(err));
+      setRows([]);
     } finally { setLoading(false); }
-  }, [filter]);
+  }, [filter, q]);
 
   useEffect(() => { void load(); }, [load]);
+
+  /** 选中「审批记录」时拉动作流水（谁在什么时候批/驳） */
+  useEffect(() => {
+    let alive = true;
+    if (!selectedId || filter !== 'handled') { setEvents([]); return; }
+    void (async () => {
+      try {
+        const r = await apiFetch<{ events?: RequestEvent[] }>(`/api/requests/${encodeURIComponent(selectedId)}/events`);
+        if (alive) setEvents(r.events || []);
+      } catch { if (alive) setEvents([]); }
+    })();
+    return () => { alive = false; };
+  }, [selectedId, filter]);
 
   const selected = useMemo(() => rows.find((r) => r.id === selectedId) || null, [rows, selectedId]);
 
@@ -267,9 +304,20 @@ export default function Review() {
             复核大模型意见、准入校验与资源预检，通过后才会真实创建任务。
           </p>
         </div>
-        <div className="flex gap-1">
-          <button type="button" className={btn} disabled={filter === 'pending'} onClick={() => setFilter('pending')}>待审批</button>
-          <button type="button" className={btn} disabled={filter === 'all'} onClick={() => setFilter('all')}>全部</button>
+        <div className="flex flex-wrap items-center gap-1">
+          <button type="button" className={btn} disabled={filter === 'pending'} onClick={() => setFilter('pending')} data-testid="tab-pending">
+            待审批{counts ? `(${counts.pending})` : ''}
+          </button>
+          <button type="button" className={btn} disabled={filter === 'handled'} onClick={() => setFilter('handled')} data-testid="tab-handled">
+            审批记录{counts ? `(${counts.handled})` : ''}
+          </button>
+          <input
+            className={`${input} w-40`}
+            placeholder="搜标题/申请人/workloadId"
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            data-testid="review-search"
+          />
           <button type="button" className={btn} onClick={() => void load()} disabled={loading}>
             <RefreshCw className="mr-1 inline h-3 w-3" />刷新
           </button>
@@ -290,7 +338,9 @@ export default function Review() {
       <div className="grid gap-4 lg:grid-cols-[300px_1fr]">
         {/* 待审列表 */}
         <section className="glass max-h-[70vh] space-y-1 overflow-y-auto rounded-xl p-3">
-          <h2 className="mb-2 text-xs font-semibold text-dark-300">申请（{rows.length}）</h2>
+          <h2 className="mb-2 text-xs font-semibold text-dark-300">
+            {filter === 'pending' ? `待审批（${counts?.pending ?? rows.length}）` : `审批记录（${counts?.handled ?? rows.length}）`}
+          </h2>
           {loading && (
             <div className="space-y-1.5" aria-label="加载中">
               {[0, 1, 2].map((i) => (
@@ -299,14 +349,26 @@ export default function Review() {
             </div>
           )}
           {/* 空态要区分「筛选后为空」与「真的没有」—— 否则管理员会以为系统没数据 */}
-          {!loading && rows.length === 0 && (
-            <div className="py-2 text-xs text-dark-500">
+          {!loading && !loadError && rows.length === 0 && (
+            <div className="py-2 text-xs text-dark-500" data-testid="review-empty">
               {filter === 'pending' ? (
                 <>
-                  <p>没有待审批的申请。</p>
-                  <button type="button" className={`${btn} mt-1.5`} onClick={() => setFilter('all')}>看全部申请</button>
+                  <p>当前没有待审批申请，并非没有审批记录。</p>
+                  {counts && counts.handled > 0 ? (
+                    <button type="button" className={`${btn} mt-1.5`} onClick={() => setFilter('handled')}>
+                      查看审批记录（{counts.handled}）
+                    </button>
+                  ) : (
+                    <p className="mt-1 text-dark-600">还没有已处理的审批记录。</p>
+                  )}
                 </>
-              ) : <p>还没有任何申请。</p>}
+              ) : <p>还没有已处理的审批记录。</p>}
+            </div>
+          )}
+          {!loading && loadError && (
+            <div className="py-2 text-xs text-amber-300" data-testid="review-load-error">
+              <p>加载失败：{loadError}（记录是否存在待确认）</p>
+              <button type="button" className={`${btn} mt-1.5`} onClick={() => void load()}>重试</button>
             </div>
           )}
           {rows.map((r) => (
@@ -320,11 +382,17 @@ export default function Review() {
             >
               <span className="block truncate text-dark-100">{r.title}</span>
               <span className="mt-0.5 block text-[10px] text-dark-500">
-                {r.userName} · {r.totalCards} 卡 · {r.status === 'pending' ? '待审批'
+                {r.userName} · {r.orgName || '无组织'} · {r.totalCards} 卡 · {r.priorityLevel || 'P1'} · {r.status === 'pending' ? '待审批'
                   : r.status === 'approved' ? '已批准'
                     : r.status === 'expired' ? '已过期'
-                      : '未通过'}
+                      : '已驳回'}
+                  {r.reviewerName ? ` · 审批人 ${r.reviewerName}` : ''}
               </span>
+                {r.status !== 'pending' && (
+                  <span className="mt-0.5 block text-[10px] text-dark-600">
+                    {fmt(r.reviewedAt)} · {r.workloadId ? `已创建 ${r.workloadId}` : (r.createError ? '创建失败' : '未创建')}
+                  </span>
+                )}
             </button>
           ))}
         </section>
@@ -340,6 +408,42 @@ export default function Review() {
           )}
           {selected && (
             <>
+              {selected.status !== 'pending' && (
+                <div data-testid="review-history-detail" className="space-y-2 text-xs">
+                  <div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h2 className="text-sm font-semibold text-dark-100">{selected.title}</h2>
+                      <span className="text-[10px] text-dark-500">提交 {fmt(selected.createdAt)}</span>
+                    </div>
+                    <p className="mt-1 text-xs text-dark-400">
+                      {selected.userName} · {selected.orgName || '无组织'} · 申请 {selected.replicas} × {selected.gpu} 卡 = {selected.totalCards} 卡 · 优先级 {selected.priorityLevel || 'P1'}
+                    </p>
+                  </div>
+                  <dl className="grid grid-cols-2 gap-x-4 gap-y-1">
+                    <div><dt className="text-dark-500">结论</dt><dd>{selected.status === 'approved' ? '已批准' : selected.status === 'expired' ? '已过期' : '已驳回'}</dd></div>
+                    <div><dt className="text-dark-500">审批时间</dt><dd>{fmt(selected.reviewedAt)}</dd></div>
+                    <div><dt className="text-dark-500">审批人</dt><dd>{selected.reviewerName || '—'}</dd></div>
+                    <div><dt className="text-dark-500">{selected.status === 'rejected' ? '驳回理由' : '审批意见'}</dt><dd>{selected.reviewNote || '—'}</dd></div>
+                    <div><dt className="text-dark-500">创建结果</dt><dd>{selected.workloadId ? '已创建' : (selected.createError ? '创建失败' : '未创建')}</dd></div>
+                    <div><dt className="text-dark-500">workloadId</dt><dd className="font-mono">{selected.workloadId || '—'}</dd></div>
+                  </dl>
+                  {selected.createError && <p className="text-red-300">创建失败：{selected.createError}</p>}
+                  <div className="border-t border-dark-700/60 pt-2">
+                    <p className="mb-1 text-dark-400">审批动作流水</p>
+                    {events.length === 0 ? <p className="text-[11px] text-dark-500">暂无动作记录</p> : (
+                      <ul className="space-y-1" data-testid="review-events">
+                        {events.map((ev) => (
+                          <li key={ev.id} className="text-[11px] text-dark-300">
+                            <span className="font-mono text-dark-500">{fmt(ev.at)}</span> · {ev.action} · {ev.actorName || '—'}
+                            {ev.note ? ` · ${ev.note}` : ''}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                </div>
+              )}
+              <div hidden={selected.status !== 'pending'}>
               <div>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h2 className="text-sm font-semibold text-dark-100">{selected.title}</h2>
@@ -579,6 +683,7 @@ export default function Review() {
                 {selected.createError && (
                   <p className="text-[11px] text-red-300">上次创建失败（状态已回滚）：{selected.createError}</p>
                 )}
+              </div>
               </div>
             </>
           )}

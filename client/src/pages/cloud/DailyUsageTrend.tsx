@@ -150,6 +150,8 @@ export default function DailyUsageTrend({ notCollected = false, pending = false,
     }
   }, [days, quotaId]);
 
+  // 切配额：先清旧配额的数据（不能把上一配额的折线当新配额的显示）
+  useEffect(() => { setData(null); setError(null); }, [quotaId]);
   useEffect(() => { if (!notCollected && !pending) void load(); }, [load, notCollected, pending]);
 
   const items: DailyUsageItem[] = Array.isArray(data?.items) ? (data!.items as DailyUsageItem[]) : [];
@@ -159,7 +161,7 @@ export default function DailyUsageTrend({ notCollected = false, pending = false,
 
   if (notCollected) {
     return (
-      <section className="glass rounded-xl p-5" data-testid="daily-usage-trend">
+      <section className="glass rounded-xl p-5 min-h-[300px]" data-testid="daily-usage-trend">
         <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-2">
             <h2 className="text-sm font-semibold text-dark-200">每日使用趋势</h2>
@@ -173,7 +175,7 @@ export default function DailyUsageTrend({ notCollected = false, pending = false,
   }
 
   return (
-    <section className="glass rounded-xl p-5" data-testid="daily-usage-trend">
+    <section className="glass rounded-xl p-5 min-h-[300px]" data-testid="daily-usage-trend">
       <div className="flex items-center justify-between mb-3">
         <div className="flex items-center gap-2">
           <h2 className="text-sm font-semibold text-dark-200">每日使用趋势</h2>

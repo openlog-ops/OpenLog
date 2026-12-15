@@ -932,6 +932,32 @@ export function buildSchemaSql(type) {
   `);
 
   /**
+   * 审批动作流水（P0 产品意见）：只追加、不改写。
+   *
+   * app_requests 只存「当前态」；审批被驳回后重提、创建失败回滚、撤回都
+   * 会覆盖/删除当前态，历史动作就丢了。这张表记「谁在什么时候做了什么」：
+   *   submit / approve / reject / expire / withdraw / create_ok / create_fail / rollback
+   * actor_name 存当时的姓名快照（用户改名也不影响历史）。
+   */
+  statements.push(`
+    CREATE TABLE IF NOT EXISTS app_request_events (
+      id ${d.id} PRIMARY KEY,
+      request_id ${d.id} NOT NULL,
+      action ${d.key} NOT NULL,
+      seq INTEGER NOT NULL DEFAULT 0,
+      actor_id ${d.id},
+      actor_name ${d.text} DEFAULT '',
+      at ${d.epoch} DEFAULT (${d.now}),
+      note ${d.text} DEFAULT '',
+      from_status ${d.text} DEFAULT '',
+      to_status ${d.text} DEFAULT '',
+      workload_id ${d.text},
+      error_code ${d.text} DEFAULT '',
+      error_message ${d.text} DEFAULT ''
+    )
+  `);
+
+  /**
    * 内置角色的权限覆盖。
    *
    * 内置角色（admin/operator/viewer/applicant）的默认权限写在代码里，
@@ -1097,6 +1123,7 @@ const CREATE_INDEXES = [
   `CREATE INDEX IF NOT EXISTS idx_app_users_org ON app_users(org_id)`,
   `CREATE INDEX IF NOT EXISTS idx_app_requests_status ON app_requests(status)`,
   `CREATE INDEX IF NOT EXISTS idx_app_requests_user ON app_requests(user_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_app_request_events_request ON app_request_events(request_id, at)`,
 ];
 
 // ─── 幂等补列（先探测，绝不盲改）──────────────────────────────────────────────

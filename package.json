@@ -12,6 +12,7 @@
     "build": "npm run build --prefix client",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
+    "test:stability:cloud": "playwright test -c playwright.config.mjs",
     "lint": "eslint .",
     "lint:client": "npm run lint --prefix client",
     "lint:all": "npm run lint && npm run lint:client",
@@ -46,6 +47,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.39.1",
+    "@playwright/test": "^1.66.0",
     "@vitest/coverage-v8": "^3.1.1",
     "concurrently": "^8.2.2",
     "eslint": "^9.39.1",
