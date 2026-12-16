@@ -80,12 +80,65 @@ describe('AllWorkloadsSection', () => {
         rows: [], loading: false, error: '', onRefresh: vi.fn(), onOpenJob: vi.fn(), onOpenDsw: vi.fn(),
       }));
     });
-    expect(container.textContent).toContain('当前配额没有工作负载');
+    expect(container.textContent).toContain('当前配额没有活跃工作负载');
     await act(async () => {
       root!.render(createElement(AllWorkloadsSection, {
         rows: null, loading: false, error: 'boom', onRefresh: vi.fn(), onOpenJob: vi.fn(), onOpenDsw: vi.fn(),
       }));
     });
     expect(container.textContent).toContain('读取失败：boom');
+  });
+});
+
+describe('AllWorkloadsSection（B 文案 + C 最近作业）', () => {
+  it('标题为「活跃工作负载」+ 说明；最近作业单独一块（含已结束），行详情 → onOpenJob', async () => {
+    const onOpenJob = vi.fn();
+    const recent = [
+      { id: 'dlc36osuj7pashve', name: 'mfu-probe-1card', status: 'Succeeded', gpuCards: 1, createdAt: '2026-12-16T14:51:56Z', finishedAt: '2026-12-16T14:52:47Z' },
+      { id: 'dlc-stopped', name: 'old job', status: 'Stopped', gpuCards: 2, createdAt: '2026-12-14T00:00:00Z', finishedAt: null },
+    ];
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(createElement(AllWorkloadsSection, {
+        rows: [], loading: false, error: '', onRefresh: vi.fn(), onOpenJob, onOpenDsw: vi.fn(),
+        recentJobs: recent, recentLoading: false, recentError: '', onRefreshRecent: vi.fn(), recentTotalCount: 2,
+      }));
+    });
+    expect(container.textContent).toContain('活跃工作负载（0）');
+    expect(container.textContent).toContain('已结束作业见下方「最近作业」');
+    expect(container.querySelector('[data-testid="recent-jobs"]')?.textContent).toContain('最近作业（含已结束，当前工作空间');
+    expect(container.textContent).toContain('不含其它 workspace 的（如 dlcm9）');
+    expect(container.querySelector('[data-testid="recent-job-dlc36osuj7pashve"]')?.textContent).toContain('Succeeded');
+    expect(container.querySelector('[data-testid="all-workload-dlc36osuj7pashve"]')).toBeNull();
+    await act(async () => {
+      (container!.querySelector('[data-testid="recent-job-detail-dlc36osuj7pashve"]') as HTMLButtonElement).dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(onOpenJob).toHaveBeenCalledWith('dlc36osuj7pashve');
+    await act(async () => {
+      (container!.querySelector('[data-testid="recent-job-detail-dlc-stopped"]') as HTMLButtonElement).dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(onOpenJob).toHaveBeenCalledWith('dlc-stopped');
+  });
+
+  it('最近作业空/失败文案', async () => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(createElement(AllWorkloadsSection, {
+        rows: [], loading: false, error: '', onRefresh: vi.fn(), onOpenJob: vi.fn(), onOpenDsw: vi.fn(),
+        recentJobs: [], recentLoading: false, recentError: '', onRefreshRecent: vi.fn(), recentTotalCount: 0,
+      }));
+    });
+    expect(container.querySelector('[data-testid="recent-jobs"]')?.textContent).toContain('当前工作空间没有最近作业');
+    await act(async () => {
+      root!.render(createElement(AllWorkloadsSection, {
+        rows: [], loading: false, error: '', onRefresh: vi.fn(), onOpenJob: vi.fn(), onOpenDsw: vi.fn(),
+        recentJobs: null, recentLoading: false, recentError: 'boom', onRefreshRecent: vi.fn(),
+      }));
+    });
+    expect(container.querySelector('[data-testid="recent-jobs"]')?.textContent).toContain('读取失败：boom');
   });
 });

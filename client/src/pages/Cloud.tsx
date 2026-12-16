@@ -27,7 +27,7 @@ import ReportHistory from './cloud/ReportHistory';
 import { renderMarkdownToHtml } from '../utils/markdown';
 import InstanceDrawer from './cloud/InstanceDrawer';
 import JobDrawer from './cloud/JobDrawer';
-import AllWorkloadsSection, { type WorkloadRow } from './cloud/AllWorkloadsSection';
+import AllWorkloadsSection, { type WorkloadRow, type RecentJobRow } from './cloud/AllWorkloadsSection';
 import AllocationPlan from './cloud/AllocationPlan';
 import { useRole } from '../hooks/useRole';
 import { Bar, MetricCardSkeleton, TableSkeleton, SectionSkeleton } from './cloud/Skeleton';
@@ -311,6 +311,29 @@ export default function CloudPage() {
   }, [quota, quotaQS]);
 
   useEffect(() => { void loadAllWorkloads(); }, [loadAllWorkloads]);
+
+  /** 最近作业（含已结束，当前工作空间；DLC ListJobs）—— 与活跃工作负载分开显示 */
+  const [recentJobs, setRecentJobs] = useState<RecentJobRow[] | null>(null);
+  const [recentJobsLoading, setRecentJobsLoading] = useState(false);
+  const [recentJobsErr, setRecentJobsErr] = useState('');
+  const [recentJobsTotal, setRecentJobsTotal] = useState<number | null>(null);
+
+  const loadRecentJobs = useCallback(async () => {
+    setRecentJobsLoading(true); setRecentJobsErr('');
+    try {
+      const r = await apiFetch<{ ok?: boolean; jobs?: RecentJobRow[]; totalCount?: number | null }>('/api/cloud/aliyun/recent-jobs?pageSize=20');
+      setRecentJobs(r.jobs || []);
+      setRecentJobsTotal(r.totalCount ?? null);
+    } catch (e) {
+      setRecentJobsErr(e instanceof Error ? e.message : String(e));
+      setRecentJobs(null);
+      setRecentJobsTotal(null);
+    } finally {
+      setRecentJobsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { void loadRecentJobs(); }, [loadRecentJobs]);
 
   /**
    * 拉集群状态。
@@ -1086,7 +1109,7 @@ export default function CloudPage() {
         ))}
       </div>
 
-      {/* 全部工作负载（Running + 排队，与空转无关）：DLC 的 JobDrawer 稳定入口，不依赖归因表「有空转卡」 */}
+      {/* 活跃工作负载 + 最近作业（含已结束）：DLC 的 JobDrawer 稳定入口，不依赖归因表「有空转卡」 */}
       <AllWorkloadsSection
         rows={allWorkloads}
         loading={allWorkloadsLoading}
@@ -1094,6 +1117,11 @@ export default function CloudPage() {
         onRefresh={() => { void loadAllWorkloads(); }}
         onOpenJob={setJobFor}
         onOpenDsw={setDetailFor}
+        recentJobs={recentJobs}
+        recentLoading={recentJobsLoading}
+        recentError={recentJobsErr}
+        onRefreshRecent={() => { void loadRecentJobs(); }}
+        recentTotalCount={recentJobsTotal}
       />
 
       <div hidden={activeTab !== 'govern'}><AllocationPlan /></div>

@@ -33,7 +33,7 @@ import { allocationNode, allocationSpecs, estimateAllocation } from '../pai/allo
 import { randomUUID } from 'node:crypto';
 import { EMPTY_RESERVE, reserveScope, readReservePolicy, saveReservePolicy, isReserveNode, sendReserveError } from '../pai/reserve-policy.js';
 import { compareAllocations, modelFacts, explainAllocation } from '../pai/allocation-assistant.js';
-import { getJob, getJobEvents, getJobMetrics, stopJob, getJobPagedLogs, getPodLogs } from '../pai/dlc.js';
+import { getJob, getJobEvents, getJobMetrics, stopJob, getJobPagedLogs, getPodLogs, listJobs } from '../pai/dlc.js';
 import { evaluateTrainingMfu } from '../pai/training-mfu.js';
 import { resolveQuotaGpuType } from '../pai/priority-rules.js';
 import { operateNode, NODE_OPERATIONS, explainNodeOpError } from '../pai/node-ops.js';
@@ -1858,6 +1858,49 @@ export default function createCloudRouter({ ensureSettings, saveSettings, getTsd
       }))
       .sort((a, b) => (a.type === 'dlc' ? 0 : 1) - (b.type === 'dlc' ? 0 : 1) || a.id.localeCompare(b.id));
     res.json({ ok: true, quotaId: rq.quotaId, workloads, complete: r.complete, fetchedAt: new Date().toISOString() });
+  });
+
+  /**
+   * 最近作业（含已结束）—— 当前工作空间的 DLC ListJobs。
+   *
+   * 为什么需要：`ListQuotaWorkloads` 只列活跃（Running/排队）→ 刚跑完的作业在「活跃工作负载」里看不到；
+   * DLC `ListJobs` 带 WorkspaceId 可用，返回含 Succeeded/Stopped 的近期作业（实测 200/totalCount），
+   * 供「最近作业」列表点「详情」→ JobDrawer（训练 MFU / 日志）。
+   * 范围：只覆盖当前工作空间（OPENLOG_PAI_JOB_WORKSPACE）的最近一页；其它 workspace 或更早的作业
+   * 仍用「按任务 ID 打开详情」。只读。
+   */
+  router.get('/api/cloud/aliyun/recent-jobs', async (req, res) => {
+    if (isDemoMode()) return res.status(409).json(DEMO_DISABLED);
+    const { credentials, error, code } = dswCredentials(String(req.query.account || ''));
+    if (error) return res.status(409).json({ error, code });
+    const workspaceId = String(process.env.OPENLOG_PAI_JOB_WORKSPACE || process.env.OPENLOG_PAI_WORKSPACE || '').trim();
+    if (!workspaceId) {
+      return res.status(409).json({ ok: false, code: 'NO_JOB_WORKSPACE', error: '未配置当前工作空间（需要 OPENLOG_PAI_JOB_WORKSPACE）' });
+    }
+    const regionId = String(process.env.OPENLOG_PAI_REGION || 'cn-wulanchabu');
+    const pageNumber = Math.max(1, Number(req.query.pageNumber) || 1);
+    const pageSize = Math.min(50, Math.max(1, Number(req.query.pageSize) || 20));
+    const r = await listJobs({ credentials, regionId, workspaceId, pageNumber, pageSize, timeoutMs: 20000 });
+    if (!r.ok) {
+      return res.status(502).json({
+        ok: false, code: r.code, error: r.error, hint: r.hint || null,
+        permission: explainPermission(r.error),
+      });
+    }
+    const jobs = (r.jobs || [])
+      .filter((j) => j && (j.JobId || j.id))
+      .map((j) => ({
+        id: String(j.JobId || j.id || ''),
+        name: String(j.DisplayName || ''),
+        status: String(j.Status || ''),
+        gpuCards: Number(j.RequestGPU) || 0,
+        createdAt: j.GmtCreateTime || null,
+        startedAt: j.GmtRunningTime || null,
+        finishedAt: j.GmtFinishTime || null,
+      }))
+      .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')) || a.id.localeCompare(b.id));
+    const totalCount = Number.isFinite(Number(r.totalCount)) ? Number(r.totalCount) : jobs.length;
+    res.json({ ok: true, workspaceId, pageNumber, pageSize, totalCount, complete: pageNumber * pageSize >= totalCount, jobs });
   });
 
   // ── 导入控制台文本 ──

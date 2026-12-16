@@ -12,10 +12,12 @@ const mocks = vi.hoisted(() => ({
   stopJob: vi.fn(), getJobEvents: vi.fn(), getJobMetrics: vi.fn(),
   resolveQuotaGpuType: vi.fn(),
   listQuotaWorkloads: vi.fn(), getQuota: vi.fn(), listNodes: vi.fn(), listNodePods: vi.fn(), listQuotas: vi.fn(),
+  listJobs: vi.fn(),
 }));
 vi.mock('../pai/dlc.js', () => ({
   getJob: mocks.getJob, getJobEvents: mocks.getJobEvents, getJobMetrics: mocks.getJobMetrics,
   stopJob: mocks.stopJob, getJobPagedLogs: mocks.getJobPagedLogs, getPodLogs: mocks.getPodLogs,
+  listJobs: mocks.listJobs,
 }));
 vi.mock('../pai/priority-rules.js', () => ({ resolveQuotaGpuType: mocks.resolveQuotaGpuType }));
 vi.mock('../pai/quota.js', () => ({
@@ -46,6 +48,7 @@ beforeEach(() => {
   process.env.ALIBABA_CLOUD_ACCESS_KEY_SECRET = 'test-sk';
   process.env.OPENLOG_PAI_QUOTA = 'q-gp7v';
   process.env.OPENLOG_PAI_REGION = 'cn-wulanchabu';
+  process.env.OPENLOG_PAI_JOB_WORKSPACE = 'ws-test';
   for (const m of Object.values(mocks)) m.mockReset();
 });
 
@@ -158,6 +161,42 @@ describe('GET /api/cloud/aliyun/workloads（全部工作负载；DLC 详情入�
       expect(b.workloads.find((w) => w.id === 'dlc-running')).toMatchObject({ type: 'dlc', status: 'Running', gpuCards: 16 });
       expect(b.workloads.find((w) => w.id === 'dlc-queued').queuePosition).toBe(1);
       expect(mocks.listQuotaWorkloads).toHaveBeenCalled();
+    } finally { await h.close(); }
+  });
+});
+
+describe('GET /api/cloud/aliyun/recent-jobs（最近作业，含已结束）', () => {
+  it('ListJobs(workspace) → 按 createdAt 倒序、字段齐全、totalCount/complete', async () => {
+    mocks.listJobs.mockResolvedValue({ ok: true, totalCount: 3, jobs: [
+      { JobId: 'dlc-old', DisplayName: 'old', Status: 'Stopped', RequestGPU: 1, GmtCreateTime: '2026-12-14T00:00:00Z', GmtFinishTime: '2026-12-14T00:01:00Z' },
+      { JobId: 'dlc-new', DisplayName: 'new', Status: 'Succeeded', RequestGPU: 2, GmtCreateTime: '2026-12-16T00:00:00Z', GmtRunningTime: '2026-12-16T00:00:30Z', GmtFinishTime: '2026-12-16T00:01:00Z' },
+      { JobId: 'dlc-run', DisplayName: 'run', Status: 'Running', RequestGPU: 4, GmtCreateTime: '2026-12-15T00:00:00Z' },
+    ] });
+    const h = await start();
+    try {
+      const r = await fetch(`${h.base}/api/cloud/aliyun/recent-jobs?pageSize=2`);
+      const b = await r.json();
+      expect(r.status).toBe(200);
+      expect(b.ok).toBe(true);
+      expect(b.totalCount).toBe(3);
+      expect(b.complete).toBe(false); // 1*2 < 3
+      expect(b.jobs.map((j) => j.id)).toEqual(['dlc-new', 'dlc-run', 'dlc-old']);
+      expect(b.jobs[0]).toMatchObject({ name: 'new', status: 'Succeeded', gpuCards: 2, startedAt: '2026-12-16T00:00:30Z', finishedAt: '2026-12-16T00:01:00Z' });
+      expect(b.jobs[2]).toMatchObject({ status: 'Stopped', createdAt: '2026-12-14T00:00:00Z' });
+      expect(mocks.listJobs).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: 'ws-test', pageSize: 2, pageNumber: 1 }));
+    } finally { await h.close(); }
+  });
+
+  it('ListJobs 失败 → 502 带 error/code/permission', async () => {
+    mocks.listJobs.mockResolvedValue({ ok: false, code: 'OperationForbidden', error: 'No permission paidlc:ListJobs for resource: ws', hint: 'hint' });
+    const h = await start();
+    try {
+      const r = await fetch(`${h.base}/api/cloud/aliyun/recent-jobs`);
+      const b = await r.json();
+      expect(r.status).toBe(502);
+      expect(b.ok).toBe(false);
+      expect(b.code).toBe('OperationForbidden');
+      expect(b.permission).toBeTruthy();
     } finally { await h.close(); }
   });
 });

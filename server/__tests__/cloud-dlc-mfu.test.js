@@ -82,3 +82,22 @@ describe('DLC 的 JobDrawer 入口不依赖空转（2026-12-16 阻塞修复）',
     expect(DRAWER).toContain("mfu.dtype ? mfu.dtype : '未知（按 bf16 峰值算）'");
   });
 });
+
+describe('B+C：活跃工作负载 vs 最近作业（含已结束）', () => {
+  it('后端 GET /api/cloud/aliyun/recent-jobs：ListJobs(workspace) → jobs（只读、cloud.view）', () => {
+    expect(CLOUD).toContain("router.get('/api/cloud/aliyun/recent-jobs'");
+    expect(CLOUD).toMatch(/listJobs\(\{[^}]*workspaceId/);
+    const r = requiredPermission('GET', '/api/cloud/aliyun/recent-jobs');
+    expect(r.permission).toBe('cloud.view');
+  });
+  it('Cloud 加载 /recent-jobs 并传 props；组件分两块、标题改「活跃工作负载」+「最近作业（含已结束，当前工作空间）」', () => {
+    expect(CLOUD_PAGE).toContain('/api/cloud/aliyun/recent-jobs');
+    expect(CLOUD_PAGE).toContain('recentJobs={recentJobs}');
+    expect(ALL_WL).toContain('活跃工作负载（');
+    expect(ALL_WL).toContain('最近作业（含已结束，当前工作空间');
+    expect(ALL_WL).toContain('data-testid="recent-jobs"');
+    expect(ALL_WL).toContain('recent-job-detail-');
+    expect(ALL_WL).toContain('不含其它 workspace 的（如 dlcm9）');
+    expect(ALL_WL).toContain('只列 Running/排队（PAI 不返回已结束）');
+  });
+});
