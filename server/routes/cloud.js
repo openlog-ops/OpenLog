@@ -34,6 +34,8 @@ import { randomUUID } from 'node:crypto';
 import { EMPTY_RESERVE, reserveScope, readReservePolicy, saveReservePolicy, isReserveNode, sendReserveError } from '../pai/reserve-policy.js';
 import { compareAllocations, modelFacts, explainAllocation } from '../pai/allocation-assistant.js';
 import { getJob, getJobEvents, getJobMetrics, stopJob, getJobPagedLogs, getPodLogs } from '../pai/dlc.js';
+import { evaluateTrainingMfu } from '../pai/training-mfu.js';
+import { resolveQuotaGpuType } from '../pai/priority-rules.js';
 import { operateNode, NODE_OPERATIONS, explainNodeOpError } from '../pai/node-ops.js';
 import { buildSchedulePlans, expandPlanSteps, PLAN_RISK, observeQueue } from '../pai/orchestrator.js';
 import { suggestCards, profileByUser, estimateHeadroom } from '../pai/forecast.js';
@@ -1767,6 +1769,60 @@ export default function createCloudRouter({ ensureSettings, saveSettings, getTsd
       pageNumber, pageSize,
       warning: '训练日志可能包含数据路径与凭证，请勿外传。',
     });
+  });
+
+  /**
+   * DLC 训练任务作业级 MFU / tokens/s（第 1 批，2026-12-16）。
+   *
+   * 只读：getJob（拿 PodId / RequestGPU / ResourceId）→ getPodLogs（最近 2000 行）→
+   * training-mfu 通用解析 `<PREFIX> {json}`（兼容 QWEN4_PERF）→
+   * MFU = 6×P_active(B)×1e9×tok/s ÷(cards×peak_TFLOPS×1e12)×100%。
+   * 缺卡数/缺 P/缺峰值 → available:false + reason（tokens/s 仍给，mfu 为 null，不写 0）。
+   */
+  router.get('/api/cloud/aliyun/jobs/:id/mfu', async (req, res) => {
+    if (isDemoMode()) return res.status(409).json(DEMO_DISABLED);
+    const { credentials, error, code } = dswCredentials(String(req.query.account || ''));
+    if (error) return res.status(409).json({ error, code });
+    const jobId = String(req.params.id || '');
+    const regionId = String(process.env.OPENLOG_PAI_REGION || 'cn-wulanchabu');
+    const workspaceId = resolveWorkspace(req);
+    const g = await getJob({ credentials, regionId, workspaceId, jobId });
+    if (!g.ok) {
+      return res.status(502).json({
+        ok: false, jobId, code: g.code, error: g.error,
+        permission: explainPermission(g.error),
+      });
+    }
+    const body = g.body || {};
+    const podId = body.Pods?.[0]?.PodId || '';
+    const base = { ok: true, jobId, fetchedAt: new Date().toISOString() };
+    if (!podId) {
+      return res.json({
+        ...base, available: false, code: 'NO_POD',
+        reason: '任务还没有 Pod（排队/启动中），读不到日志', tokensPerSec: null, mfu: null, samples: 0,
+      });
+    }
+    const pl = await getPodLogs({ credentials, regionId, workspaceId, jobId, podId, line: 2000 });
+    if (!pl.ok) {
+      return res.status(502).json({
+        ok: false, jobId, podId, code: pl.code, error: pl.error,
+        permission: explainPermission(pl.error),
+      });
+    }
+    const raw = pl.body || {};
+    const src = raw.Logs || raw.LogLines || raw.LogsContent || raw.Content || [];
+    const list = Array.isArray(src) ? src : [src];
+    const text = list.map((x) => (typeof x === 'string' ? x : String(x?.Content ?? x?.content ?? x?.Message ?? ''))).join('\n');
+    const quotaId = String(body.ResourceId || req.query.quotaId || process.env.OPENLOG_PAI_QUOTA || '');
+    let gpuName = '';
+    try { gpuName = await resolveQuotaGpuType({ quotaId }); } catch { gpuName = ''; }
+    const ev = evaluateTrainingMfu({
+      text,
+      cardsFallback: Number(body.RequestGPU) || null,
+      modelFallback: String(body.DisplayName || ''),
+      gpuName,
+    });
+    res.json({ ...base, podId, quotaId, gpuName, ...ev });
   });
 
   // ── 导入控制台文本 ──

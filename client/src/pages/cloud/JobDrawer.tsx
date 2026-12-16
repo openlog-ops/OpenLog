@@ -22,6 +22,32 @@ interface JobLogs {
   pageNumber?: number; pageSize?: number; warning?: string;
   code?: string; error?: string; permission?: { hint: string } | null;
 }
+interface JobMfu {
+  ok: boolean;
+  jobId?: string;
+  available?: boolean;
+  code?: string | null;
+  reason?: string | null;
+  tokensPerSec?: number | null;
+  mfu?: number | null;
+  samples?: number;
+  step?: number | null;
+  firstStep?: number | null;
+  lastStep?: number | null;
+  cards?: number | null;
+  model?: string | null;
+  dtype?: string;
+  paramsActiveB?: number | null;
+  paramsSource?: 'line' | 'table' | 'name' | null;
+  peakTflops?: number | null;
+  fetchedAt?: string;
+  gpuName?: string;
+  runs?: number;
+  totalParsed?: number;
+  missing?: string[];
+  error?: string;
+}
+
 interface JobDetail {
   ok: boolean;
   jobId: string;
@@ -52,6 +78,9 @@ export default function JobDrawer({ jobId, onClose }: { jobId: string; onClose: 
   const [logs, setLogs] = useState<JobLogs | null>(null);
   const [logsLoading, setLogsLoading] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
+  const [mfu, setMfu] = useState<JobMfu | null>(null);
+  const [mfuLoading, setMfuLoading] = useState(true);
+  const [mfuErr, setMfuErr] = useState('');
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -67,6 +96,20 @@ export default function JobDrawer({ jobId, onClose }: { jobId: string; onClose: 
   }, [jobId]);
 
   useEffect(() => { void load(); }, [load]);
+
+  const loadMfu = useCallback(async () => {
+    setMfuLoading(true); setMfuErr('');
+    try {
+      const r = await apiFetch<JobMfu>(`/api/cloud/aliyun/jobs/${encodeURIComponent(jobId)}/mfu`);
+      setMfu(r);
+    } catch (e) {
+      setMfuErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setMfuLoading(false);
+    }
+  }, [jobId]);
+
+  useEffect(() => { void loadMfu(); }, [loadMfu]);
 
   /** 任务级日志（一次拉一页，默认 200 行） */
   const loadLogs = async () => {
@@ -160,6 +203,44 @@ export default function JobDrawer({ jobId, onClose }: { jobId: string; onClose: 
                 <p className="text-[11px] text-dark-500">读不到任务配置（见下方权限缺口）</p>
               )}
             </section>
+
+      {/* 训练 MFU（第 1 批 2026-12-16）：通用 PERF 行解析；缺 P/峰值显示缺 X，不写 0 */}
+      <section data-testid="job-mfu-section">
+        <h3 className="text-[11px] text-dark-500 mb-1.5">训练 MFU</h3>
+        {mfuLoading ? (
+          <p className="text-[11px] text-dark-500">读取中…</p>
+        ) : mfuErr ? (
+          <p className="text-[11px] text-amber-300/80">MFU 读取失败：{mfuErr}</p>
+        ) : mfu ? (
+          <div data-testid="job-mfu" className="rounded-lg border border-dark-700/60 bg-dark-800/40 px-3 py-2 text-[11px] text-dark-300 space-y-0.5">
+            <div className="flex justify-between">
+              <span>tokens/s</span>
+              <span className="font-mono text-dark-200">{mfu.tokensPerSec != null ? mfu.tokensPerSec : '—'}</span>
+            </div>
+            <div className="flex justify-between gap-2">
+              <span className="shrink-0">MFU</span>
+              {mfu.available && mfu.mfu != null ? (
+                <span data-testid="job-mfu-value" className="font-mono text-emerald-300">{mfu.mfu}%</span>
+              ) : (
+                <span data-testid="job-mfu-unavailable" className="text-right text-amber-300/80">MFU 暂不可用：{mfu.reason || mfu.code || '缺输入'}</span>
+              )}
+            </div>
+            {mfu.available && mfu.mfu != null && (
+              <p className="text-[10px] text-dark-500">
+                训练 6× 公式 · 峰值 {mfu.peakTflops ?? '—'} TFLOPS · P {mfu.paramsActiveB ?? '—'} B（
+                {mfu.paramsSource === 'line' ? '日志行内 params_active' : mfu.paramsSource === 'table' ? '模型参数表' : mfu.paramsSource === 'name' ? '模型名解析' : '未知来源'}）
+              </p>
+            )}
+            {mfu.paramsSource === 'name' && (
+              <p data-testid="job-mfu-p-hint" className="text-[10px] text-amber-300/60">P 来自模型名推断，数值待确认</p>
+            )}
+            <p className="text-[10px] text-dark-500">
+              样本 {mfu.samples ?? 0} · step {mfu.firstStep ?? '—'}–{mfu.lastStep ?? '—'} · 数据新鲜度 {mfu.fetchedAt ? mfu.fetchedAt.slice(11, 19) : '—'}
+              {mfu.cards ? ` · ${mfu.cards} 卡` : ''}
+            </p>
+          </div>
+        ) : null}
+      </section>
 
             {j?.UserCommand && (
               <section>

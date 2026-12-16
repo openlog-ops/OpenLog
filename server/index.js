@@ -57,6 +57,7 @@ import { createDswDailyReporter } from './pai/dsw-daily-report.js';
 import { createZombieWatcher } from './pai/zombie-watcher.js';
 import { createDswGuard } from './pai/dsw-guard.js';
 import { createMetricsCollector } from './pai/metrics-collector.js';
+import { createDlcMfuCollector } from './pai/dlc-mfu-collector.js';
 import { credentialsFromEnv } from './pai/live.js';
 import { getLiveSnapshot } from './pai/live.js';
 import { getAttribution } from './pai/attribution-live.js';
@@ -1185,6 +1186,8 @@ let paiZombieWatcher = null;
 let paiDswGuard = null;
 /** PAI 指标采集器（节点卡 / DSW 单实例 → TSDB）；默认开，OPENLOG_PAI_METRICS_COLLECTOR=0 可关 */
 let paiMetricsCollector = null;
+/** DLC 训练 MFU 采集器（getPodLogs → PERF 行 → TSDB）；默认开，OPENLOG_PAI_DLC_MFU_COLLECTOR=0 可关 */
+let paiDlcMfuCollector = null;
 const paiZombieState = new Map();
 try {
   paiCullerScheduler = createCullerScheduler({
@@ -4306,6 +4309,69 @@ function startMaintenance() {
     paiMetricsCollector.start();
   } catch (err) {
     console.warn('[PAI 指标采集] 初始化失败：', errorMessage(err));
+  }
+
+  /**
+   * DLC 训练 MFU 采集（通用 `<PREFIX> {json}` 解析 → TSDB 作业级 tokens/s + MFU）。
+   * 只读 PAI 日志 + 只写本地 TSDB；默认开（OPENLOG_PAI_DLC_MFU_COLLECTOR=0 关），
+   * 间隔默认 300s（OPENLOG_PAI_DLC_MFU_INTERVAL_MS）。
+   */
+  try {
+    if (paiDlcMfuCollector) paiDlcMfuCollector.stop();
+    const mfuIntervalMs = envPositiveInt(process.env.OPENLOG_PAI_DLC_MFU_INTERVAL_MS, 300_000);
+    paiDlcMfuCollector = createDlcMfuCollector({
+      enabled: process.env.OPENLOG_PAI_DLC_MFU_COLLECTOR !== '0',
+      intervalMs: mfuIntervalMs,
+      listJobs: async () => {
+        const { readQuotaConfig } = await import('./pai/quota-resolve.js');
+        const { listQuotaWorkloads } = await import('./pai/quota.js');
+        const { resolveQuotaGpuType } = await import('./pai/priority-rules.js');
+        const cred = credentialsFromEnv();
+        if (!cred) return [];
+        const regionId = process.env.OPENLOG_PAI_REGION || 'cn-wulanchabu';
+        const workspaceId = process.env.OPENLOG_PAI_JOB_WORKSPACE || process.env.OPENLOG_PAI_WORKSPACE || '';
+        const quotas = readQuotaConfig(process.env).list || [];
+        const out = [];
+        for (const quotaId of quotas) {
+          try {
+            const r = await listQuotaWorkloads({ credentials: cred, regionId, workspaceId, quotaId, pageSize: 100, timeoutMs: 20_000 });
+            if (!r || r.ok === false) continue;
+            let gpuName = '';
+            try { gpuName = await resolveQuotaGpuType({ quotaId }); } catch { gpuName = ''; }
+            for (const w of (r.workloads || [])) {
+              const wType = String(w.type || w.workloadType || '');
+              const isDlc = /^dlc[-_]/i.test(String(w.id || '')) || /dlc/i.test(wType);
+              if (!isDlc) continue;
+              if (!/^running$/i.test(String(w.status || ''))) continue;
+              out.push({ id: String(w.id || ''), name: String(w.name || ''), gpuCards: Number(w.gpuCards) || 0, quotaId, gpuName: gpuName || '' });
+            }
+          } catch { /* 单配额失败跳过 */ }
+        }
+        return out;
+      },
+      getJobText: async (job) => {
+        const cred = credentialsFromEnv();
+        if (!cred) return { ok: false, error: 'NO_CREDENTIALS' };
+        const regionId = process.env.OPENLOG_PAI_REGION || 'cn-wulanchabu';
+        const workspaceId = process.env.OPENLOG_PAI_JOB_WORKSPACE || process.env.OPENLOG_PAI_WORKSPACE || '';
+        const dlc = await import('./pai/dlc.js');
+        const g = await dlc.getJob({ credentials: cred, regionId, jobId: job.id, workspaceId });
+        const b = g?.body || {};
+        const podId = b.Pods?.[0]?.PodId || '';
+        if (!podId) return { ok: false, error: 'NO_POD' };
+        const pl = await dlc.getPodLogs({ credentials: cred, regionId, jobId: job.id, podId, line: 2000 });
+        if (!pl?.ok) return { ok: false, error: pl?.error || pl?.code || 'GET_LOGS_FAILED' };
+        const raw = pl?.body?.Logs;
+        const text = Array.isArray(raw)
+          ? raw.map((x) => (typeof x === 'string' ? x : (x?.Content ?? x?.content ?? ''))).join('\n')
+          : String(raw || '');
+        return { ok: true, text };
+      },
+      writeSamples: (samples) => tsdb.store.writeSamples(samples),
+    });
+    paiDlcMfuCollector.start();
+  } catch (err) {
+    console.warn('[DLC MFU 采集] 初始化失败：', errorMessage(err));
   }
 
 

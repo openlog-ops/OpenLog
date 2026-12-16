@@ -1,0 +1,343 @@
+/**
+ * 训练任务 MFU（通用解析 + 计算）—— 第 1 批（2026-12-16，管理员/验收方确认）。
+ *
+ * ## 输入契约（训练侧最小义务）
+ * 任意一行：`<PREFIX> {json}`（前缀不绑模型/框架，如 `PERF` / `QWEN4_PERF`）；
+ * JSON 最小字段 `tokens`（本段 token 数，>0）、`seconds`（同一段墙钟秒，>0）；
+ * 建议带 `step`（用于去重/重启分段）、`cards`、`model`、`dtype`（缺省 fp16/bf16 口径）、
+ * 可选 `params_active` / `params_total`（单位 B=十亿参数；兼容直接给参数个数的写法）。
+ *
+ * ## 与现有 `gpu-mfu.js` 的关系
+ * - 这里只做「DLC 训练日志 → tok/s + 训练 6× 公式」；
+ * - `gpu-mfu.js` 的 SSH + 推理 /metrics（2× 公式）路径保持不动；
+ * - 峰值/激活参数表复用 `gpu-mfu.js`（`lookupPeakTflops` / 模型表 / `parseModelParamsB`），
+ *   单一口径，不在两处各写一份。
+ *
+ * ## 口径（管理员 2026-12-16 确认）
+ * - 训练 MFU = 6 × P_active（B）× 1e9 × tokens/s ÷ (cards × peak_TFLOPS × 1e12) × 100%
+ * - P 来源优先级：日志行内 `params_active` → MODEL_ACTIVE_PARAMS_B 表 → 解析模型名 → 缺 P
+ *   （来源会标记为 line/table/name；name 仅由名字推断，UI 应提示待确认）
+ * - 缺卡数 / 缺 P / 缺峰值 → 不给 mfu（不写 0）；tokens/s 仍照常给（它不需要峰值/P）
+ * - 去重：同一 run 内同一 step 后到覆盖（同一批日志可能重复行）；step 回退视为重启，开新 run；
+ *   MFU/tok/s 只按**最新 run** 计算，不混合重启前的数据。
+ * - 「按 (jobId, step) 去重」在调用方按窗口计算时由本函数的 step 去重保证；
+ *   TSDB 的作业级 gauge（tokens/s、mfu）每个采集周期写一个点（用采集时间），不把 step 做成标签。
+ */
+import { lookupPeakTflops, parseModelParamsB, lookupModelActiveParamsBTable } from '../gpu-mfu.js';
+
+export const DLC_TOKENS_METRIC = 'pai_dlc_tokens_per_second';
+export const DLC_MFU_METRIC = 'pai_dlc_mfu';
+
+function num(v) {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  if (typeof v === 'string' && v.trim() !== '') {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
+function median(values) {
+  const arr = (values || []).filter((x) => Number.isFinite(x)).slice().sort((a, b) => a - b);
+  if (arr.length === 0) return null;
+  const mid = Math.floor(arr.length / 2);
+  return arr.length % 2 === 1 ? arr[mid] : (arr[mid - 1] + arr[mid]) / 2;
+}
+
+function round2(v) {
+  return Number.isFinite(v) ? Math.round(v * 100) / 100 : null;
+}
+
+/** `params_active` 字段单位：约定 B（十亿参数）；>1000 视为直接给了参数个数 → /1e9 */
+function normalizeParamsB(v) {
+  const n = num(v);
+  if (n == null || n <= 0) return null;
+  return n > 1000 ? n / 1e9 : n;
+}
+
+/** 单个 JSON 对象 → 规范化 PERF 样本；缺 tokens/seconds 或 seconds<=0 → null */
+function normalizePerfObject(obj, prefix = '') {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
+  const tokens = num(obj.tokens);
+  const seconds = num(obj.seconds);
+  if (tokens == null || seconds == null || tokens < 0 || seconds <= 0) return null;
+  const stepRaw = num(obj.step);
+  const cardsRaw = num(obj.cards);
+  const paramsRaw = num(obj.params_active ?? obj.paramsActive ?? obj.paramsActiveB);
+  const totalRaw = num(obj.params_total ?? obj.paramsTotal ?? obj.paramsTotalB);
+  return {
+    prefix: String(obj.prefix ?? prefix ?? ''),
+    step: stepRaw == null ? null : Math.trunc(stepRaw),
+    tokens,
+    seconds,
+    cards: cardsRaw == null || cardsRaw <= 0 ? null : Math.trunc(cardsRaw),
+    model: String(obj.model ?? '').trim(),
+    dtype: String(obj.dtype ?? '').trim().toLowerCase(),
+    paramsActiveB: normalizeParamsB(paramsRaw),
+    paramsTotalB: normalizeParamsB(totalRaw),
+  };
+}
+
+/** 从日志文本里抽 `<PREFIX> {json}` 样本（要求 JSON 有数值 tokens 与 seconds>0；其余可选） */
+export function parsePerfSamples(text) {
+  const src = String(text ?? '');
+  const out = [];
+  // 前缀（字母开头、可带数字/下划线/点/横线）+ 可选空白 + JSON 对象起始 `{`
+  const re = /\b([A-Za-z][A-Za-z0-9_.-]*)\s*\{/g;
+  let m;
+  while ((m = re.exec(src))) {
+    const prefix = m[1];
+    const braceStart = src.indexOf('{', m.index + prefix.length);
+    if (braceStart < 0) break;
+    // 花括号配对（跳过字符串里的引号/转义），找 JSON 结尾
+    let depth = 0; let inStr = false; let esc = false; let end = -1;
+    for (let i = braceStart; i < src.length; i += 1) {
+      const ch = src[i];
+      if (inStr) {
+        if (esc) esc = false;
+        else if (ch === '\\') esc = true;
+        else if (ch === '"') inStr = false;
+      } else if (ch === '"') inStr = true;
+      else if (ch === '{') depth += 1;
+      else if (ch === '}') { depth -= 1; if (depth === 0) { end = i; break; } }
+    }
+    if (end < 0) {
+      // 未闭合的 JSON：跳过这个 `{`，继续往后找后续 PERF 行（不能整段放弃）
+      re.lastIndex = Math.max(re.lastIndex, braceStart + 1);
+      continue;
+    }
+    re.lastIndex = end + 1;
+    let obj;
+    try { obj = JSON.parse(src.slice(braceStart, end + 1)); } catch { continue; }
+    const norm = normalizePerfObject(obj, prefix);
+    if (norm) out.push(norm);
+  }
+  return out;
+}
+
+/**
+ * 分段 + 去重：
+ *  - 同一 run 内同一 step 重复出现 → 后到覆盖（日志里同一行可能出现多次/轮询窗口重叠）；
+ *  - step 回退（如重启后 step 归 0）→ 视为新 run；
+ *  - 没有 step 的样本不去重，直接保留（无法判断同不同步）。
+ * @returns {Array<{run:number, samples:Array}>}
+ */
+export function segmentPerfSamples(samples) {
+  const runs = [];
+  let cur = null;
+  let lastStep = null;
+  for (const s of Array.isArray(samples) ? samples : []) {
+    if (!s || typeof s !== 'object') continue;
+    const step = Number.isFinite(Number(s.step)) && s.step !== null ? Number(s.step) : null;
+    if (cur && step != null && lastStep != null && step < lastStep) cur = null; // 回退 → 重启
+    if (!cur) {
+      cur = { samples: [], byStep: new Map() };
+      runs.push(cur);
+      lastStep = null;
+    }
+    if (step != null) {
+      if (cur.byStep.has(step)) {
+        cur.samples[cur.byStep.get(step)] = s; // 同 step 去重（后到覆盖）
+      } else {
+        cur.byStep.set(step, cur.samples.length);
+        cur.samples.push(s);
+      }
+      lastStep = step;
+    } else {
+      cur.samples.push(s);
+    }
+  }
+  return runs.map((r, i) => ({ run: i, samples: r.samples }));
+}
+
+/**
+ * 激活参数量（B）解析：日志行内 params_active → MODEL_ACTIVE_PARAMS_B 表 → 解析模型名 → 缺。
+ * 返回 { value:number|null, source:'line'|'table'|'name'|null }
+ */
+export function resolveActiveParamsB({ paramsActiveB = null, model = '' } = {}) {
+  const lineVal = normalizeParamsB(paramsActiveB);
+  if (lineVal != null) return { value: lineVal, source: 'line' };
+  const fromTable = lookupModelActiveParamsBTable(model);
+  if (fromTable && fromTable.activeB > 0) return { value: fromTable.activeB, source: 'table' };
+  const fromName = parseModelParamsB(model);
+  if (fromName != null && fromName > 0) return { value: fromName, source: 'name' };
+  return { value: null, source: null };
+}
+
+/** 日志行 dtype → 峰值表查询用 dtype：缺省/bf16/fp16 → fp16 列；fp8 → fp8 列；其它原样（查不到即缺峰值） */
+function peakDtypeFor(dtype) {
+  const d = String(dtype || '').trim().toLowerCase();
+  if (!d) return 'fp16';
+  if (d.includes('fp8')) return 'fp8';
+  if (d.includes('bf16') || d.includes('bfloat16') || d.includes('fp16') || d.includes('float16') || d === 'half') return 'fp16';
+  return d; // fp32/fp4 等表里没有峰值列 → lookupPeakTflops 返回 null（缺峰值）
+}
+
+const REASON_TEXT = {
+  cards: '缺卡数（cards：日志未写且作业 RequestGPU 取不到）',
+  p: '缺 P（日志未写 params_active，模型表与模型名也解析不出激活参数量）',
+  peak: '缺峰值（当前 GPU 型号或精度在峰值表无值，不猜）',
+};
+
+/**
+ * 用日志/样本评估一个作业的训练 tok/s 与 MFU。
+ *
+ * @param {object} opts
+ * @param {string} [opts.text]            日志文本
+ * @param {Array}  [opts.samples]         已解析样本（给这个则不再 parse text）
+ * @param {number|null} [opts.cardsFallback] 日志无 cards 时的作业卡数（GetJob.RequestGPU）
+ * @param {string} [opts.modelFallback]   日志无 model 时的作业名（可解析激活参数）
+ * @param {string} [opts.gpuName]         GPU 型号（如 GP7V / PPU-ZW810E / A100-80G / L20）
+ *
+ * @returns 可用: { available:true, code:null, reason:null, tokensPerSec, mfu, samples, emblems... }
+ *          不可用: { available:false, code, reason, tokensPerSec(有样本时仍给), mfu:null, ... }
+ */
+export function evaluateTrainingMfu(opts = {}) {
+  const parsed = Array.isArray(opts.samples)
+    ? opts.samples.map((s) => normalizePerfObject(s)).filter(Boolean)
+    : parsePerfSamples(opts.text);
+  const base = {
+    available: false,
+    code: 'NO_PERF_LINES',
+    reason: '缺 tokens/seconds 结构化行（未发现 <PREFIX> {json} 日志）；训练侧尚未打点或日志窗口内没有',
+    tokensPerSec: null,
+    mfu: null,
+    samples: 0,
+    totalParsed: parsed.length,
+    runs: 0,
+    missing: [],
+    step: null,
+    firstStep: null,
+    lastStep: null,
+    cards: null,
+    model: opts.modelFallback || null,
+    dtype: '',
+    paramsActiveB: null,
+    paramsSource: null,
+    peakTflops: null,
+    gpuName: opts.gpuName || '',
+  };
+  if (parsed.length === 0) return base;
+
+  const runs = segmentPerfSamples(parsed);
+  const latest = runs[runs.length - 1];
+  const list = latest?.samples || [];
+  const tpsList = [];
+  const mfuList = [];
+  const miss = { cards: 0, p: 0, peak: 0 };
+  const missSet = new Set();
+  const meta = { cards: null, model: null, dtype: '', params: null, peakTflops: null };
+  let firstStep = null;
+  let lastStep = null;
+
+  for (const s of list) {
+    const tokens = num(s.tokens);
+    const seconds = num(s.seconds);
+    if (tokens == null || seconds == null || seconds <= 0 || tokens < 0) continue;
+    const tps = tokens / seconds;
+    tpsList.push(tps);
+
+    const stepNum = s.step == null ? null : num(s.step);
+    if (stepNum != null) {
+      if (firstStep == null || stepNum < firstStep) firstStep = stepNum;
+      if (lastStep == null || stepNum > lastStep) lastStep = stepNum;
+      if (meta.step == null || stepNum > meta.step) meta.step = stepNum;
+    }
+
+    const cards = s.cards != null && Number(s.cards) > 0
+      ? Number(s.cards)
+      : (Number.isFinite(Number(opts.cardsFallback)) && Number(opts.cardsFallback) > 0 ? Number(opts.cardsFallback) : null);
+    const model = (s.model || opts.modelFallback || '').trim();
+    const p = resolveActiveParamsB({ paramsActiveB: s.paramsActiveB, model });
+    const peakDt = peakDtypeFor(s.dtype);
+    const peak = opts.gpuName ? lookupPeakTflops(String(opts.gpuName), peakDt) : null;
+
+    const missingHere = [];
+    if (cards == null) { miss.cards += 1; missingHere.push('cards'); missSet.add('cards'); }
+    if (p.value == null) { miss.p += 1; missingHere.push('p'); missSet.add('p'); }
+    if (!peak) { miss.peak += 1; missingHere.push('peak'); missSet.add('peak'); }
+
+    if (missingHere.length === 0) {
+      const mfu = (6 * p.value * 1e9 * tps) / (cards * peak * 1e12) * 100;
+      mfuList.push(mfu);
+      // 取一个「成功样本」的元数据（同作业通常一致；其它样本差异见 samples 计数）
+      if (meta.cards == null) meta.cards = cards;
+      if (meta.model == null) meta.model = model || null;
+      if (meta.params == null) meta.params = p;
+      if (meta.peakTflops == null) meta.peakTflops = peak;
+      meta.dtype = meta.dtype || String(s.dtype || '');
+    }
+  }
+
+  if (tpsList.length === 0) {
+    return {
+      ...base,
+      code: 'NO_VALID_SAMPLES',
+      reason: '日志里有 PERF 行，但没有有效的 tokens/seconds（seconds 必须 >0）',
+      totalParsed: parsed.length,
+      runs: runs.length,
+    };
+  }
+
+  const out = {
+    ...base,
+    tokensPerSec: round2(median(tpsList)),
+    samples: tpsList.length,
+    totalParsed: parsed.length,
+    runs: runs.length,
+    step: meta.step ?? null,
+    firstStep,
+    lastStep,
+    cards: meta.cards,
+    model: meta.model ?? (opts.modelFallback || null),
+    dtype: meta.dtype,
+    paramsActiveB: meta.params ? meta.params.value : null,
+    paramsSource: meta.params ? meta.params.source : null,
+    peakTflops: meta.peakTflops,
+  };
+
+  if (mfuList.length === 0) {
+    const missing = [...missSet];
+    const code = missing.length === 1 ? `MISSING_${missing[0].toUpperCase()}` : 'MISSING_INPUTS';
+    const reasonParts = missing.map((k) => REASON_TEXT[k] || k);
+    return {
+      ...out,
+      available: false,
+      code,
+      reason: reasonParts.join('；'),
+      mfu: null,
+      missing,
+    };
+  }
+
+  return {
+    ...out,
+    available: true,
+    code: null,
+    reason: null,
+    mfu: round2(median(mfuList)),
+    missing: [],
+  };
+}
+
+/**
+ * 评估结果 → TSDB 样本（作业级 gauge）。
+ * - 仅当有有限数值时写；缺 P/峰值 → 不写 mfu（由 API/UI 显示缺 X，不写 0）；
+ * - labels: jobId / quotaId / model（TSDB 标签是序列级的，step 不进标签，避免每个 step 新建序列）。
+ */
+export function tsdbSamplesFromEvaluation({ jobId, quotaId = '', model = '', evaluation, timestamp = Date.now() } = {}) {
+  const ev = evaluation || {};
+  const labels = {
+    jobId: String(jobId || ''),
+    quotaId: String(quotaId || ''),
+    model: String(model || ev.model || ''),
+  };
+  const out = [];
+  if (ev.tokensPerSec != null && Number.isFinite(ev.tokensPerSec)) {
+    out.push({ name: DLC_TOKENS_METRIC, labels, value: ev.tokensPerSec, timestamp });
+  }
+  if (ev.available && ev.mfu != null && Number.isFinite(ev.mfu)) {
+    out.push({ name: DLC_MFU_METRIC, labels, value: ev.mfu, timestamp });
+  }
+  return out;
+}

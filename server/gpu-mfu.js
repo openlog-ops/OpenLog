@@ -90,23 +90,47 @@ const sampleCache = new Map();
 /** serverId → Promise（并发去重） */
 const inFlight = new Map();
 
+/**
+ * 按 GPU 型号 + dtype 查峰值（TFLOPS）。
+ * 语义（2026-12-16 修订）：
+ *   · dtype 缺省 / fp16 / bf16 → 用表里的 fp16 列（该列就是 FP16/BF16 稠密峰值）
+ *   · dtype=fp8 → 只用 fp8 列；没有就是 null（缺峰值）——**不再静默回退到 fp16 峰值**
+ *     （fp16 与 fp8 峰值差约 2 倍，回退会把 MFU 算错一半）
+ *   · 其它 dtype（fp4/fp32 等表里没有对应峰值列）→ null
+ *   · 未知 GPU 型号 → null（不猜）
+ */
 export function lookupPeakTflops(gpuName, dtype = 'fp16') {
   if (typeof gpuName !== 'string' || !gpuName) return null;
+  const dt = String(dtype || 'fp16').trim().toLowerCase();
   for (const e of GPU_PEAK_FLOPS) {
-    if (e.pattern.test(gpuName)) return e[dtype] ?? e.fp16;
+    if (!e.pattern.test(gpuName)) continue;
+    if (dt === 'fp8') return e.fp8 ?? null;
+    if (dt === '' || dt === 'fp16' || dt === 'bf16' || dt === 'bfloat16' || dt === 'float16' || dt === 'half') {
+      return e.fp16 ?? null;
+    }
+    return null;
   }
   return null;
 }
 
-/** 模型名 → 激活参数量（B） */
+/** 模型参数表（MODEL_ACTIVE_PARAMS_B）按名字查；返回 {activeB,totalB} 或 null（不猜） */
+export function lookupModelActiveParamsBTable(modelName) {
+  if (typeof modelName !== 'string' || !modelName) return null;
+  for (const e of MODEL_ACTIVE_PARAMS_B) {
+    if (e.pattern.test(modelName)) return { activeB: e.activeB, totalB: e.totalB };
+  }
+  return null;
+}
+
+/** 模型名 → 激活参数量（B）：-A(\d+)B（MoE 激活）→ 表 → 通用 (\d+)B（大小写不敏感） */
 export function parseModelParamsB(modelName) {
   if (typeof modelName !== 'string' || !modelName) return null;
   const moe = modelName.match(/-A(\d+(?:\.\d+)?)B/i);
   if (moe) return Number.parseFloat(moe[1]) || null;
-  for (const e of MODEL_ACTIVE_PARAMS_B) {
-    if (e.pattern.test(modelName)) return e.activeB;
-  }
-  const m = modelName.match(/(?:^|[^\dA-Za-z])(\d+(?:\.\d+)?)B(?![A-Za-z0-9])/);
+  const t = lookupModelActiveParamsBTable(modelName);
+  if (t) return t.activeB;
+  // i 标志：qwen3.5-4b（小写 b）也要能解析（2026-12-16 修）
+  const m = modelName.match(/(?:^|[^\dA-Za-z])(\d+(?:\.\d+)?)B(?![A-Za-z0-9])/i);
   return m ? Number.parseFloat(m[1]) : null;
 }
 
