@@ -33,7 +33,8 @@ import {
   canApply, createRequest, listRequests, requestCounts, reviewRequest, withdrawRequest, markSeen,
   expireApprovals, RequestError,
 } from '../auth/requests.js';
-import { checkSpec, nearestPreset, modelFacts, adviseWithModel, PRESETS } from '../auth/advise.js';
+import { checkSpec, nearestPreset, modelFacts, adviseWithModel, PRESETS, ADVISE_PROMPT_VERSION } from '../auth/advise.js';
+import { appendAdviceRun, listAdviceRuns, getAdviceRun, referencedAdviceIdOf, adviceInputHash } from './advice-runs.js';
 import { checkAdmission } from '../pai/admission.js';
 import { buildPriorityRules, resolveRequestQuotaSnapshot } from '../pai/priority-rules.js';
 import { listVisibleMounts } from './mounts.js';
@@ -452,27 +453,95 @@ export default function createAuthRouter({ ensureSettings }) {
 
     const base = { verdict, reason, checks, admission, wait: null, model: null };
 
-    if (body.explain !== true) return res.json(base);
-    if (isDemoMode()) return res.json({ ...base, model: '演示模式不请求模型。' });
-
-    try {
-      const facts = modelFacts(body, checks);
-      const model = await adviseWithModel(ensureSettings(), facts);
-      return res.json({ ...base, model });
-    } catch {
-      /**
-       * 模型不可用时**仍然返回 200**，只是 model 为空 + 带一句 modelError。
-       *
-       * 原来这里返回 502，结果前端的 apiJson 抛错，连 checks 和 admission
-       * 也一起丢了 —— 管理员看到一个空面板，明明规则结论是能用的。
-       * 规则结论与模型意见是两件事，不该被后者拖垮。
-       */
-      return res.json({
-        ...base,
-        model: null,
-        modelError: '模型未配置、超时或未返回复核意见。下面的规则结论与资源预检仍然有效。',
-      });
+    // E：可选 requestId → 只对 pending 申请写 AI 意见快照（apply.review 由 RBAC 保证）
+    const requestId = String(body.requestId || '').trim();
+    let snapRow = null;
+    if (requestId) {
+      snapRow = (await getDb().get(
+        'SELECT id, status, spec_version FROM app_requests WHERE id = ?', requestId,
+      )) || null;
+      if (!snapRow) return res.status(404).json({ error: '申请不存在', code: 'REQUEST_NOT_FOUND' });
+      if (snapRow.status !== 'pending') {
+        return res.status(409).json({ error: '该申请已处理，不能写入 AI 意见快照', code: 'NOT_REVIEWABLE' });
+      }
     }
+
+    let model = null;
+    let modelError = '';
+    if (body.explain === true && !isDemoMode()) {
+      try {
+        const facts = modelFacts(body, checks);
+        model = await adviseWithModel(ensureSettings(), facts);
+      } catch {
+        /**
+         * 模型不可用时仍然返回 200（规则结论照常可用）；但快照要记录 model_error，不伪造 verdict。
+         */
+        modelError = '模型未配置、超时或未返回复核意见。下面的规则结论与资源预检仍然有效。';
+      }
+    }
+
+    let adviceId = null;
+    let snapshotSaved = false;
+    if (snapRow && !isDemoMode()) {
+      const settings = ensureSettings() || {};
+      const u = req.auth?.user || {};
+      const saved = await appendAdviceRun({
+        requestId,
+        stage: 'review',
+        actorId: u.id || null,
+        actorName: u.displayName || u.username || '',
+        provider: String(settings.provider || ''),
+        model: String(settings.model || ''),
+        promptVersion: ADVISE_PROMPT_VERSION,
+        inputHash: adviceInputHash(body),
+        specVersion: Number(snapRow.spec_version) || 0,
+        verdict, reason, checks, admission,
+        adviceText: model || '',
+        modelError,
+      });
+      if (saved?.ok) { adviceId = saved.id; snapshotSaved = true; }
+    }
+
+    const payload = { ...base, model };
+    if (modelError) payload.modelError = modelError;
+    if (body.explain === true && isDemoMode()) payload.model = '演示模式不请求模型。';
+    if (snapRow) {
+      payload.snapshotSaved = snapshotSaved;
+      // 落库失败不返回可用 adviceId（UI 不得引用）
+      if (adviceId) payload.adviceId = adviceId;
+    }
+    res.json(payload);
+  });
+
+  /**
+   * E：某申请的 AI 意见快照。权限：root / 本人（自己的申请）/ 有 apply.review 的审批人。
+   * ?adviceId= 精确取（已处理记录引用快照）；默认返回最新 limit 条（≤50）。
+   */
+  router.get('/api/requests/:id/advice-runs', async (req, res) => {
+    const auth = req.auth;
+    if (!auth) return res.status(401).json({ error: '未认证', code: 'UNAUTHENTICATED' });
+    const id = String(req.params.id || '');
+    const row = await getDb().get('SELECT id, user_id FROM app_requests WHERE id = ?', id);
+    if (!row) return res.status(404).json({ error: '申请不存在', code: 'NOT_FOUND' });
+    const custom = await listCustomRoles();
+    const customMap = Object.fromEntries(custom.map((r) => [r.id, r]));
+    const overrides = await listBuiltinOverrides();
+    const perms = resolvePermissions({ role: auth.user?.role || auth.role || '' }, customMap, overrides);
+    if (!perms.isRoot && String(row.user_id) !== String(auth.user?.id) && !perms.permissions.has('apply.review')) {
+      return res.status(403).json({ error: '无权查看该申请的 AI 意见快照', code: 'FORBIDDEN' });
+    }
+    const wantId = String(req.query.adviceId || '').trim();
+    let runs;
+    if (wantId) {
+      const run = await getAdviceRun(wantId);
+      if (!run || String(run.requestId) !== id) {
+        return res.status(404).json({ error: 'AI 意见快照不存在', code: 'ADVICE_NOT_FOUND' });
+      }
+      runs = [run];
+    } else {
+      runs = await listAdviceRuns(id, { limit: req.query.limit });
+    }
+    res.json({ runs, referencedAdviceId: await referencedAdviceIdOf(id) });
   });
 
   /** 把已处理的结果标记为已读（前端看完提示后调用） */
@@ -536,6 +605,7 @@ export default function createAuthRouter({ ensureSettings }) {
         createScope,
         override: req.body?.override || null,
         specVersion: req.body?.specVersion ?? null,
+        adviceId: req.body?.adviceId ?? null,
       }) });
     } catch (err) { sendOrgError(res, err); }
   });

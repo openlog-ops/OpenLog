@@ -145,3 +145,22 @@ describe('P0/P1 档位前端（Apply / Review / Cloud）', () => {
     expect(REVIEW).toMatch(/levelZoneLabel/);
   });
 });
+
+describe('E · AI 意见快照（Review.tsx）', () => {
+  it('待审批：最新快照卡（时间/模型/规则结论/建议文本截断/非审批结论）；无快照显示「尚未运行 AI 复核」', () => {
+    expect(REVIEW).toMatch(/advice-snapshot-card/);
+    expect(REVIEW).toMatch(/AI 建议，非审批结论/);
+    expect(REVIEW).toMatch(/尚未运行 AI 复核/);
+    expect(REVIEW).toMatch(/建议文本已截断/);
+    expect(REVIEW).toMatch(/规格已修改，旧 AI 意见已失效/);
+  });
+  it('已处理：只显示引用的快照，无 → 「未记录 AI 意见」不重算', () => {
+    expect(REVIEW).toMatch(/未记录 AI 意见/);
+    expect(REVIEW).toMatch(/referencedAdviceId/);
+    expect(REVIEW).toMatch(/advice-runs/);
+  });
+  it('runPrecheck 带 requestId；approve/reject 带 adviceId', () => {
+    expect(REVIEW).toMatch(/requestId: selected\.id/);
+    expect(REVIEW).toMatch(/adviceId: advice\?\.adviceId \|\| undefined/);
+  });
+});

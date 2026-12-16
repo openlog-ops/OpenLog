@@ -71,6 +71,22 @@ interface Advice {
   admission: { ok: boolean; blockers: Array<{ field: string; reason: string }> };
   model: string | null;
   modelError?: string;
+  adviceId?: string;
+}
+
+interface AdviceRun {
+  id: string;
+  requestId: string;
+  seq: number;
+  at: number;
+  provider?: string;
+  model?: string;
+  promptVersion?: string;
+  verdict: string;
+  reason?: string;
+  adviceText?: string;
+  adviceTextTruncated?: boolean;
+  modelError?: string;
 }
 
 interface Precheck {
@@ -146,6 +162,10 @@ export default function Review() {
   const [eventPage, setEventPage] = useState(1);
   /** 档位规则（后端能力接口；徽章/预检卡/快照摘要共用，不写死数字） */
   const [rules, setRules] = useState<PriorityRules | null>(null);
+  /** E：AI 意见快照（当前申请）；referencedAdviceId 是审批事件引用的快照 id */
+  const [adviceRuns, setAdviceRuns] = useState<AdviceRun[]>([]);
+  const [referencedAdviceId, setReferencedAdviceId] = useState<string | null>(null);
+  const [adviceTick, setAdviceTick] = useState(0);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -177,6 +197,29 @@ export default function Review() {
 
   useEffect(() => { void load(); }, [load]);
   useEffect(() => { let alive = true; fetchPriorityRules().then((r) => { if (alive) setRules(r); }).catch(() => {}); return () => { alive = false; }; }, []);
+  useEffect(() => {
+    let alive = true;
+    if (!selectedId) { setAdviceRuns([]); setReferencedAdviceId(null); return () => { alive = false; }; }
+    void (async () => {
+      try {
+        const r = await apiFetch<{ runs?: AdviceRun[]; referencedAdviceId?: string | null }>(
+          `/api/requests/${encodeURIComponent(selectedId)}/advice-runs`,
+        );
+        let runs = r.runs || [];
+        const ref = r.referencedAdviceId || null;
+        if (ref && !runs.some((x) => x.id === ref)) {
+          try {
+            const ex = await apiFetch<{ runs?: AdviceRun[] }>(
+              `/api/requests/${encodeURIComponent(selectedId)}/advice-runs?adviceId=${encodeURIComponent(ref)}`,
+            );
+            runs = [...(ex.runs || []), ...runs];
+          } catch { /* ignore */ }
+        }
+        if (alive) { setAdviceRuns(runs); setReferencedAdviceId(ref); }
+      } catch { if (alive) { setAdviceRuns([]); setReferencedAdviceId(null); } }
+    })();
+    return () => { alive = false; };
+  }, [selectedId, adviceTick]);
 
   /** 选中「审批记录」时拉动作流水（谁在什么时候批/驳）—— 区分加载中 / 失败 / 真实为空 */
   useEffect(() => {
@@ -231,6 +274,7 @@ export default function Review() {
         cpu: Number(draft.cpu), memory: Number(draft.memory),
         hours: draft.hours ? Number(draft.hours) : null,
         outputPath: draft.outputPath,
+        requestId: selected.id,
         explain: true,
       };
       const [a, p] = await Promise.all([
@@ -252,6 +296,7 @@ export default function Review() {
         }).catch(() => null),
       ]);
       setAdvice(a);
+      setAdviceTick((t) => t + 1);
       setPrecheck(p?.draft?.plan ? {
         plan: p.draft.plan,
         sampledAt: p.sampledAt || null,
@@ -280,6 +325,7 @@ export default function Review() {
           specVersion: selected.specVersion ?? null,
           note,
           create: true,
+          adviceId: advice?.adviceId || undefined,
           // 改过规格就把新规格带上（服务端按这个创建，不是按原申请）
           ...(stale ? {
             override: {
@@ -298,6 +344,7 @@ export default function Review() {
         setMsg({ ok: true, text: `已批准并创建成功，workloadId = ${r.workloadId || '（未返回）'}` });
       }
       await load();
+      setAdviceTick((t) => t + 1);
     } catch (err) {
       setMsg({ ok: false, text: err instanceof Error ? err.message : String(err) });
     } finally { setBusy(''); }
@@ -309,9 +356,10 @@ export default function Review() {
     setBusy('reject');
     setMsg(null);
     try {
-      await apiJson(`/api/requests/${selected.id}/review`, 'POST', { status: 'rejected', note });
+      await apiJson(`/api/requests/${selected.id}/review`, 'POST', { status: 'rejected', note, adviceId: advice?.adviceId || undefined });
       setMsg({ ok: true, text: '已驳回，理由已回传给申请人。' });
       await load();
+      setAdviceTick((t) => t + 1);
     } catch (err) {
       setMsg({ ok: false, text: err instanceof Error ? err.message : String(err) });
     } finally { setBusy(''); }
@@ -466,6 +514,28 @@ export default function Review() {
                       </p>
                     );
                   })()}
+                  {(() => {
+                    const run = adviceRuns.find((r) => r.id === referencedAdviceId) || null;
+                    return (
+                      <div data-testid="advice-snapshot-card" className="text-[11px] text-dark-400">
+                        <span className="text-dark-500">AI 意见快照：</span>
+                        {run ? (
+                          <>
+                            <span>引用快照 {fmt(run.at)} · 模型 {run.model || '未配置'} · 规则结论 {run.verdict}</span>
+                            {run.adviceText ? (
+                              <span className="block whitespace-pre-wrap text-dark-300">
+                                {run.adviceText}{run.adviceTextTruncated ? '（建议文本已截断）' : ''}
+                              </span>
+                            ) : null}
+                            {run.modelError ? <span className="block text-amber-300">{run.modelError}</span> : null}
+                            <span className="block text-dark-500">AI 建议，非审批结论</span>
+                          </>
+                        ) : (
+                          <span className="text-dark-500">未记录 AI 意见</span>
+                        )}
+                      </div>
+                    );
+                  })()}
                   {selected.createError && <p className="text-red-300">创建失败：{selected.createError}</p>}
                   <div className="border-t border-dark-700/60 pt-2">
                       <p className="mb-1 text-dark-400">审批动作流水</p>
@@ -561,7 +631,28 @@ export default function Review() {
                     <p className="mt-0.5 text-dark-500">审批通过时仍会按实时占用复核（fail-closed）；不抢占、不插队。</p>
                   </div>
                 ) : null}
-              </div>
+              <div data-testid="advice-snapshot-card" className="mt-2 rounded border border-sky-500/30 bg-sky-500/5 p-2 text-[11px] text-dark-300">
+                      <p className="mb-1 text-sky-300">AI 意见快照（AI 建议，非审批结论）</p>
+                      {stale ? (
+                        <p className="text-amber-300">规格已修改，旧 AI 意见已失效；请重新运行 AI 复核。</p>
+                      ) : (() => {
+                        const run = adviceRuns[0] || null;
+                        if (!run) return <p className="text-dark-500">尚未运行 AI 复核</p>;
+                        return (
+                          <>
+                            <p className="text-dark-400">{fmt(run.at)} · 模型 {run.model || '未配置'} · 规则结论 {run.verdict}</p>
+                            {run.reason ? <p className="mt-0.5 text-dark-400">规则理由：{run.reason}</p> : null}
+                            {run.adviceText ? (
+                              <p className="mt-0.5 whitespace-pre-wrap text-dark-300">
+                                {run.adviceText}{run.adviceTextTruncated ? '（建议文本已截断）' : ''}
+                              </p>
+                            ) : null}
+                            {run.modelError ? <p className="mt-0.5 text-amber-300">{run.modelError}</p> : null}
+                          </>
+                        );
+                      })()}
+                    </div>
+                    </div>
 
               {/* 改规格 */}
               <div className="rounded border border-dark-700/60 p-2">

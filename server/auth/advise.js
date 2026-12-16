@@ -14,6 +14,9 @@
  */
 import { memoryGiB } from '../pai/allocation-plan.js';
 
+/** AI 复核提示词版本（快照记录；改提示词时递增） */
+export const ADVISE_PROMPT_VERSION = 'advise-v1';
+
 /** 已知的档位（与任务规格助手一致，避免两处各说一套） */
 const PRESETS = [
   { id: 'cpu', label: '数据预处理', replicas: 1, gpu: 0, cpu: 8, memory: 32 },

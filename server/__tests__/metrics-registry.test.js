@@ -257,19 +257,44 @@ describe('createRegistry —— maxRoutes 兜底', () => {
 });
 
 describe('createRegistry —— 吞吐/退化', () => {
-  it('10 万次 record < 200ms（O(1)，不是 O(n) 遍历）', () => {
-    const reg = createRegistry({ windowMs: 60_000, maxRoutes: 50 });
-    // 预热：让 JIT 和 TypedArray 首次分配稳定下来，再测真实稳态耗时
-    for (let i = 0; i < 2_000; i += 1) reg.record('/api/warmup', 'GET', 200, 15);
+  it('10 万次 record：O(1)（5 次取中位数 + 20k/100k 相对对照，不依赖绝对毫秒阈值）', () => {
+    /**
+     * 原断言「100k record < 200ms」在并行全量时有偶发（实测 277ms）——
+     * 绝对毫秒受机器负载/并行影响，不能用来判 O(1)。
+     * 改为：
+     *   ① 预热后测 20k 与 100k 各 5 次取中位数（抗偶发抖动）；
+     *   ② 相对断言：100k 耗时 / 20k 耗时 < 15（O(1) 期望约 5；O(n) 遍历期望约 25）；
+     *      并行负载对两者同比例放大，比值稳定。
+     *   ③ 仍然断言调用计数正确（功能不被性能断言替代）。
+     */
+    const measure = (n) => {
+      const reg = createRegistry({ windowMs: 60_000, maxRoutes: 50 });
+      for (let i = 0; i < 2_000; i += 1) reg.record('/api/warmup', 'GET', 200, 15);
+      const t0 = performance.now();
+      for (let i = 0; i < n; i += 1) {
+        reg.record('/api/logs', 'GET', i % 500 === 0 ? 500 : 200, (i % 700) + 1);
+      }
+      const ms = performance.now() - t0;
+      return { ms, reg };
+    };
+    const median = (arr) => [...arr].sort((a, b) => a - b)[Math.floor(arr.length / 2)];
 
-    const startedAt = performance.now();
-    for (let i = 0; i < 100_000; i += 1) {
-      reg.record('/api/logs', 'GET', i % 500 === 0 ? 500 : 200, (i % 700) + 1);
+    const small = [];
+    const large = [];
+    let largeReg = null;
+    for (let r = 0; r < 5; r += 1) {
+      small.push(measure(20_000).ms);
+      const out = measure(100_000);
+      large.push(out.ms);
+      largeReg = out.reg;
     }
-    const elapsedMs = performance.now() - startedAt;
-    const snap = reg.snapshot(); // 顺带确认快照仍然可用
-    console.log(`[registry] 100k record 实测耗时 ${elapsedMs.toFixed(1)}ms`);
+    const smallMed = median(small);
+    const largeMed = median(large);
+    const ratio = largeMed / Math.max(smallMed, 0.5);
+    console.log(`[registry] 20k 中位 ${smallMed.toFixed(1)}ms · 100k 中位 ${largeMed.toFixed(1)}ms · 比值 ${ratio.toFixed(1)}`);
+
+    const snap = largeReg.snapshot(); // 顺带确认快照仍然可用
     expect(snap.routes.find((r) => r.route === '/api/logs').calls).toBe(100_000);
-    expect(elapsedMs).toBeLessThan(200);
+    expect(ratio).toBeLessThan(15);
   });
 });

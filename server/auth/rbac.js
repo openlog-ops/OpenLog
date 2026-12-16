@@ -95,6 +95,10 @@ export function requiredPermission(method, pathname) {
     // 档位规则：申请者、审批人、云服务观测面都要读（前端不写死数字）
     return { permission: 'apply.request', anyOf: ['apply.request', 'apply.review', 'cloud.view'], rootOnly: false, note: '档位规则' };
   }
+  if (/^\/api\/requests\/[^/]+\/advice-runs$/.test(path)) {
+    // 申请者本人 + 审批人（apply.review）都可读 AI 意见快照
+    return { permission: 'apply.request', anyOf: ['apply.request', 'apply.review'], rootOnly: false, note: 'AI 意见快照' };
+  }
   if (/^\/api\/requests(\/|$)/.test(path)) {
     // 审批与全量列表是 root 的动作；其余（提交、看自己的、撤回）要 apply.request
     // 审批：按权限点判定，不再绑 root 身份（任务 C）

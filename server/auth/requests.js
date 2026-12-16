@@ -23,6 +23,7 @@ import {
 } from '../pai/priority-rules.js';
 import { resolveZoneUsage, formatZoneBlock, formatZoneUnverified } from '../pai/zone-usage.js';
 import { resolveMounts, checkOutputOwnership, normalizeIds, MountError } from './mounts.js';
+import { adviceInputHash } from './advice-runs.js';
 
 /** 创建阶段的串行链：保证「分区占用复核 + 创建 + 占用回写」在并发审批间原子（8+8 成功 / 9+8 拒一张） */
 let creationZoneChain = Promise.resolve();
@@ -583,7 +584,7 @@ export async function expireApprovals(nowSeconds = Math.floor(Date.now() / 1000)
   return { scanned: rows.length, expired: targets.length, ids: targets };
 }
 
-export async function reviewRequest(reviewer, id, { status, note = '', createScope = null, override = null, specVersion: expectedSpecVersion = null } = {}) {
+export async function reviewRequest(reviewer, id, { status, note = '', createScope = null, override = null, specVersion: expectedSpecVersion = null, adviceId = null } = {}) {
   /**
    * 审批权限（复审门槛 2）：**root 或有 `apply.review` 的审批员**。
    *
@@ -755,6 +756,28 @@ export async function reviewRequest(reviewer, id, { status, note = '', createSco
           });
         }
         /**
+         * AI 意见引用校验（E）：存在 + 属于本申请 + spec_version 一致 + 最终规格 input_hash 一致。
+         * 必须放在 override 应用之后（比较的是最终审批快照的输入）。
+         */
+        let validatedAdviceId = null;
+        if (adviceId) {
+          const runRow = await db.get('SELECT * FROM app_request_advice_runs WHERE id = ?', String(adviceId));
+          if (!runRow || String(runRow.request_id) !== String(id)) {
+            throw new RequestError(400, 'AI 意见快照不存在或不属于该申请，不能引用。', 'ADVICE_INVALID');
+          }
+          if (Number(runRow.spec_version) !== Number(cur.spec_version || 0)) {
+            throw new RequestError(409, 'AI 意见对应旧规格，已失效，请重新运行 AI 复核后再审批。', 'ADVICE_SPEC_MISMATCH');
+          }
+          const finalHash = adviceInputHash({
+            title: cur.title, purpose: cur.purpose, replicas: cur.replicas, gpu: cur.gpu,
+            cpu: cur.cpu, memory: cur.memory, hours: cur.hours, outputPath: cur.output_path,
+          });
+          if (String(runRow.input_hash || '') !== finalHash) {
+            throw new RequestError(409, 'AI 意见对应的规格输入与本次审批规格不一致（可能改过 draft/override），请重新运行 AI 复核。', 'ADVICE_INPUT_MISMATCH');
+          }
+          validatedAdviceId = String(runRow.id);
+        }
+        /**
          * 快照必须基于 **`cur`**（override 已应用的值），不是 `row`（原始申请）。
          * 用 `row` 就会出现「申请 8 卡、改成 1 卡通过，快照仍记 8 卡」——
          * 复审发现的就是这个。
@@ -780,6 +803,8 @@ export async function reviewRequest(reviewer, id, { status, note = '', createSco
            */
           priorityLevel: PRIORITY_LEVELS.includes(cur.priority_level)
             ? cur.priority_level : DEFAULT_PRIORITY_LEVEL,
+          /** 审批时引用的 AI 意见快照 id（未引用为 null） */
+          adviceId: validatedAdviceId,
           /** 档位策略机器字段（D8：不存中文文案，展示层映射） */
           priorityPolicy: snapApplicable ? 'GP7V' : 'none',
           quotaId: snapQuotaId || null,
@@ -804,6 +829,7 @@ export async function reviewRequest(reviewer, id, { status, note = '', createSco
             requestId: String(id), action: status === 'approved' ? 'approve' : 'reject',
             actorId: reviewer.id, actorName: reviewer.displayName || reviewer.username || reviewer.name || '',
             note: String(note || ''), fromStatus: 'pending', toStatus: status,
+            adviceId: validatedAdviceId,
             db,
           });
         }

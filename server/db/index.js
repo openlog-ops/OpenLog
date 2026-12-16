@@ -955,7 +955,37 @@ export function buildSchemaSql(type) {
       to_status ${d.text} DEFAULT '',
       workload_id ${d.text},
       error_code ${d.text} DEFAULT '',
-      error_message ${d.text} DEFAULT ''
+      error_message ${d.text} DEFAULT '',
+      advice_id ${d.text}
+    )
+  `);
+
+  /**
+   * AI 意见快照（E）：只追加，不覆盖旧记录。
+   * id 是每条 run 的 UUID（PK）；request_id 指向申请；seq 为每申请内单调序号（同秒多次也稳定选最新）。
+   * input_hash 由服务端用 canonicalAdviceInput 计算（不接受客户端自报），审批时与最终快照比对。
+   */
+  statements.push(`
+    CREATE TABLE IF NOT EXISTS app_request_advice_runs (
+      id ${d.id} PRIMARY KEY,
+      request_id ${d.id} NOT NULL,
+      seq INTEGER NOT NULL DEFAULT 0,
+      stage ${d.text} NOT NULL DEFAULT 'review',
+      actor_id ${d.id},
+      actor_name ${d.text} DEFAULT '',
+      at ${d.epoch} DEFAULT (${d.now}),
+      provider ${d.text} DEFAULT '',
+      model ${d.text} DEFAULT '',
+      prompt_version ${d.text} DEFAULT '',
+      input_hash ${d.text} DEFAULT '',
+      spec_version INTEGER NOT NULL DEFAULT 0,
+      verdict ${d.text} DEFAULT '',
+      reason ${d.text} DEFAULT '',
+      checks ${d.json},
+      admission ${d.json},
+      advice_text ${d.text} DEFAULT '',
+      advice_text_truncated INTEGER NOT NULL DEFAULT 0,
+      model_error ${d.text} DEFAULT ''
     )
   `);
 
@@ -1126,6 +1156,7 @@ const CREATE_INDEXES = [
   `CREATE INDEX IF NOT EXISTS idx_app_requests_status ON app_requests(status)`,
   `CREATE INDEX IF NOT EXISTS idx_app_requests_user ON app_requests(user_id)`,
   `CREATE INDEX IF NOT EXISTS idx_app_request_events_request ON app_request_events(request_id, at)`,
+  `CREATE INDEX IF NOT EXISTS idx_app_request_advice_runs_request ON app_request_advice_runs(request_id, seq)`,
 ];
 
 // ─── 幂等补列（先探测，绝不盲改）──────────────────────────────────────────────
@@ -1447,6 +1478,11 @@ async function runMigrations() {
       { name: 'quota_id', definition: d.text },
       { name: 'gpu_type', definition: d.text },
     ],
+  });
+
+  await ensureColumns({
+    db, dbType, table: 'app_request_events',
+    specs: [{ name: 'advice_id', definition: d.text }],
   });
 
   // 播种默认 machines 行：machines 表刚建好时是空的，而 log_records 的

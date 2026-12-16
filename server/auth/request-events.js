@@ -18,7 +18,7 @@ import { getDb } from '../db/index.js';
 export async function appendRequestEvent({
   requestId, action, actorId = null, actorName = '', at = null,
   note = '', fromStatus = '', toStatus = '', workloadId = null,
-  errorCode = '', errorMessage = '',
+  errorCode = '', errorMessage = '', adviceId = null,
   db: dbOverride = null,
 } = {}) {
   if (!requestId || !action) return { ok: false };
@@ -36,11 +36,12 @@ export async function appendRequestEvent({
     } catch { /* 探测失败就用 1 */ }
     await db.run(
       `INSERT INTO app_request_events
-        (id, request_id, action, seq, actor_id, actor_name, at, note, from_status, to_status, workload_id, error_code, error_message)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        (id, request_id, action, seq, actor_id, actor_name, at, note, from_status, to_status, workload_id, error_code, error_message, advice_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id, String(requestId), String(action), seq, actorId ? String(actorId) : null, String(actorName || ''),
       ts, String(note || '').slice(0, 1000), String(fromStatus || ''), String(toStatus || ''),
       workloadId ? String(workloadId) : null, String(errorCode || '').slice(0, 120), String(errorMessage || '').slice(0, 500),
+      adviceId ? String(adviceId) : null,
     );
     return { ok: true, id };
   } catch {
@@ -70,5 +71,6 @@ export async function listRequestEvents(requestId) {
     workloadId: r.workload_id || null,
     errorCode: r.error_code || '',
     errorMessage: r.error_message || '',
+    adviceId: r.advice_id || null,
   }));
 }
