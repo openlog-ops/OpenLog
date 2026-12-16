@@ -927,7 +927,9 @@ export function buildSchemaSql(type) {
       mount_ids ${d.text} DEFAULT '',
       spec_version INTEGER NOT NULL DEFAULT 0,
       approved_spec ${d.text} DEFAULT '',
-      priority_level ${d.text} DEFAULT 'P1'
+      priority_level ${d.text} DEFAULT 'P1',
+      quota_id ${d.text},
+      gpu_type ${d.text}
     )
   `);
 
@@ -1441,6 +1443,9 @@ async function runMigrations() {
        * 若管理员日后确认当年勾选过的人应视为 P0，那是一次显式的数据迁移，单独做、单独审计。
        */
       { name: 'priority_level', definition: `${d.text} DEFAULT 'P1'` },
+      /** 申请时的作业配额快照（多配额守卫）：新请求提交时写入；旧请求可空 */
+      { name: 'quota_id', definition: d.text },
+      { name: 'gpu_type', definition: d.text },
     ],
   });
 

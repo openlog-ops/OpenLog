@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { Check, ClipboardList, Loader2, Send, X } from 'lucide-react';
 import { apiFetch, apiJson } from '../api/client';
 import { clearUnseen, refreshUnseen } from '../hooks/useUnseenResults';
+import PriorityBadge from '../components/PriorityBadge';
+import { fetchPriorityRules, type PriorityRules } from '../utils/priority';
 
 /**
  * 算力申请端。
@@ -29,6 +31,7 @@ interface Row {
   memory: number;
   hours: number | null;
   priority: boolean;
+  priorityLevel?: string;
   status: 'pending' | 'approved' | 'rejected' | 'expired' | 'withdrawn';
   reviewNote: string;
   createdAt: number | null;
@@ -111,6 +114,11 @@ export default function ApplyPage() {
   const [withdrawingId, setWithdrawingId] = useState<string | null>(null);
   /** 应用内撤回确认弹层（不用浏览器原生确认框） */
   const [confirmWithdrawId, setConfirmWithdrawId] = useState<string | null>(null);
+  /** 档位规则（能力接口）与当前选择：P0 紧急 / P1 常规（P2 不出现在新申请） */
+  const [rules, setRules] = useState<PriorityRules | null>(null);
+  const [rulesError, setRulesError] = useState<string | null>(null);
+  const [priorityLevel, setPriorityLevel] = useState<'P0' | 'P1'>('P1');
+  const [p0ConfirmOpen, setP0ConfirmOpen] = useState(false);
   const [form, setForm] = useState({
     title: '', purpose: '', replicas: '1', gpu: '8', cpu: '64', memory: '512', hours: '',
     // P1-2：DLC 训练必须声明输出路径，否则产物随容器销毁
@@ -167,7 +175,16 @@ export default function ApplyPage() {
     }
   }, []);
 
-  useEffect(() => { void load(); void loadMounts(); }, [load, loadMounts]);
+  const loadRules = useCallback(async () => {
+    setRulesError(null);
+    try {
+      setRules(await fetchPriorityRules());
+    } catch (err) {
+      setRulesError(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
+
+  useEffect(() => { void load(); void loadMounts(); void loadRules(); }, [load, loadMounts, loadRules]);
 
   /** 规则检查：不调模型，立即返回 */
   const runCheck = async (explain = false) => {
@@ -183,6 +200,7 @@ export default function ApplyPage() {
         command: form.command.trim() || undefined,
         inputPath: form.inputPath.trim() || undefined,
         mountIds: form.mountIds,
+      priorityLevel,
       explain,
     };
     setLastPayload(JSON.stringify(payload));
@@ -197,8 +215,7 @@ export default function ApplyPage() {
     } finally { setAdvising(false); setExplaining(false); }
   };
 
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const doSubmit = async () => {
     setBusy(true); setMsg(null);
     try {
       await apiJson('/api/requests', 'POST', {
@@ -213,6 +230,7 @@ export default function ApplyPage() {
         command: form.command.trim() || undefined,
         inputPath: form.inputPath.trim() || undefined,
         mountIds: form.mountIds,
+        priorityLevel,
       });
       setForm({ ...form, title: '', purpose: '', hours: '' });
       setMsg({ ok: true, text: '申请已提交，等待平台审批。批准后会通知你。' });
@@ -220,6 +238,19 @@ export default function ApplyPage() {
     } catch (err) {
       setMsg({ ok: false, text: err instanceof Error ? err.message : String(err) });
     } finally { setBusy(false); }
+  };
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (overLimit) {
+      setMsg({ ok: false, text: `本次合计 ${totalCards} 卡超过所选档位单次上限 ${selectedCap} 卡，请调整卡数或改选档位。` });
+      return;
+    }
+    if (priorityLevel === 'P0' && rules?.applicable) {
+      setP0ConfirmOpen(true);
+      return;
+    }
+    await doSubmit();
   };
 
   const withdraw = async (id: string) => {
@@ -239,6 +270,10 @@ export default function ApplyPage() {
   };
 
   const totalCards = Number(form.replicas) * Number(form.gpu) || 0;
+  /** 所选档位定义（来自能力接口；非 GP7V 时无 levels） */
+  const selectedLevelDef = rules?.levels?.find((l) => l.key === priorityLevel) || null;
+  const selectedCap = selectedLevelDef?.singleCap ?? null;
+  const overLimit = Boolean(rules?.applicable && selectedLevelDef && selectedCap != null && totalCards > selectedCap);
   const pending = rows.filter((r) => r.status === 'pending');
   /** 表单是否有用户填写的内容（用于「表单内容已保留」提示，避免空表也提示） */
   const formHasContent = Boolean(
@@ -473,10 +508,48 @@ export default function ApplyPage() {
           </label>
 
 
+          {/* 算力档位：规则来自 /api/requests/priority-rules（不写死 16/72/96/8） */}
+          {rulesError ? (
+            <p role="alert" data-testid="priority-rules-error" className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+              档位规则加载失败：{rulesError}
+              <button type="button" onClick={() => void loadRules()} className="ml-2 underline">重试</button>
+            </p>
+          ) : rules && !rules.applicable ? (
+            <p data-testid="priority-not-applicable" className="rounded-lg border border-dark-700/60 px-3 py-2 text-[11px] text-dark-400">
+              优先级：不适用（仅 GP7V 配额支持 P0/P1/P2 分级）
+            </p>
+          ) : rules && rules.applicable ? (
+            <div data-testid="priority-selector">
+              <p className="mb-1 text-xs text-dark-400">算力档位（必选）</p>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {rules.levels.map((l) => (
+                  <label key={l.key} className={`cursor-pointer rounded-lg border p-2 text-xs ${priorityLevel === l.key ? 'border-accent-500/60 bg-accent-500/10' : 'border-dark-700/60 hover:bg-dark-800/40'}`}>
+                    <input type="radio" name="priorityLevel" value={l.key} checked={priorityLevel === l.key}
+                      data-testid={`priority-option-${l.key}`}
+                      onChange={() => setPriorityLevel(l.key === 'P0' ? 'P0' : 'P1')} className="mr-1.5" />
+                    <span className="font-medium text-dark-200">{l.title}</span>
+                    <span className="mt-1 block text-[11px] leading-relaxed text-dark-500">{l.description}</span>
+                  </label>
+                ))}
+              </div>
+              {rules.notes?.length ? <p className="mt-1 text-[11px] text-dark-500">{rules.notes.join('；')}</p> : null}
+              <p className="text-[11px] text-dark-500" data-testid="priority-quota">
+                当前档位规则适用配额：{rules.quotaId || '默认'}（{rules.gpuType || 'GP7V 兼容'}）
+              </p>
+            </div>
+          ) : null}
           <p className="text-xs text-dark-500">
             合计 <span className="text-dark-200">{totalCards}</span> 卡
-            （{form.replicas} × {form.gpu}）· 单次上限 32 卡 · 是否需要优先通道可在审批时沟通
+            （{form.replicas} × {form.gpu}）
+            {rules?.applicable && selectedCap != null ? (
+              <span data-testid="priority-cap"> · 当前档位上限 {selectedCap} 卡</span>
+            ) : null}
           </p>
+          {overLimit && (
+            <p role="alert" data-testid="priority-over-limit" className="text-xs text-red-300">
+              本次合计 {totalCards} 卡超过所选档位（{selectedLevelDef?.label}）单次上限 {selectedCap} 卡，请调整卡数或改选档位。
+            </p>
+          )}
 
           {/*
             提交前自查。刻意不阻止提交：规则能抓离谱组合，但抓不出「27B 全参 8 卡会 OOM」，
@@ -547,7 +620,7 @@ export default function ApplyPage() {
           </div>
 
           <div className="flex items-center gap-2">
-            <button type="submit" disabled={busy || pending.length > 0}
+            <button type="submit" disabled={busy || pending.length > 0 || overLimit}
               className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-emerald-500 disabled:opacity-40">
               <Send className="h-3.5 w-3.5" />{busy ? '提交中…' : '提交申请'}
             </button>
@@ -564,7 +637,10 @@ export default function ApplyPage() {
             <li key={r.id} className="rounded-lg border border-dark-700/60 p-3 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-sm text-dark-100">{r.title}</span>
-                <span className={`rounded border px-1.5 py-0.5 text-[10px] ${STATUS[r.status].cls}`}>{STATUS[r.status].label}</span>
+                <span className="flex items-center gap-1.5">
+                  <PriorityBadge level={r.priorityLevel} rules={rules} />
+                  <span className={`rounded border px-1.5 py-0.5 text-[10px] ${STATUS[r.status].cls}`}>{STATUS[r.status].label}</span>
+                </span>
               </div>
               <p className="mt-1 text-dark-400">
                 {r.replicas} × {r.gpu} 卡 = {r.totalCards} 卡 · {r.cpu} 核 / {r.memory} GiB
@@ -588,6 +664,22 @@ export default function ApplyPage() {
           ))}
         </ul>
       </section>
+      {p0ConfirmOpen && (
+        <div role="dialog" aria-modal="true" data-testid="p0-confirm-dialog" className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="glass w-full max-w-sm space-y-3 rounded-xl p-4">
+            <h3 className="text-sm font-semibold text-dark-100">确认申请 P0 紧急？</h3>
+            <p className="text-xs text-dark-400">
+              P0 紧急使用 {rules?.singleCap?.P0 ?? ''} 卡专属额度（单次 ≤{rules?.singleCap?.P0 ?? ''} 卡），
+              资源稀缺、需人工审批且不抢占；实际可用性以审批/创建时实时占用为准。
+            </p>
+            <div className="flex justify-end gap-2">
+              <button type="button" className={btn} disabled={busy} onClick={() => setP0ConfirmOpen(false)}>取消</button>
+              <button type="button" data-testid="p0-confirm-btn" className={btn} disabled={busy}
+                onClick={() => { setP0ConfirmOpen(false); void doSubmit(); }}>确认提交</button>
+            </div>
+          </div>
+        </div>
+      )}
       {confirmWithdrawId && (
         <div role="dialog" aria-modal="true" data-testid="withdraw-confirm-dialog" className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={() => { if (withdrawingId === null) setConfirmWithdrawId(null); }}>
           <div className="glass w-full max-w-sm space-y-3 rounded-xl p-4" onClick={(e) => e.stopPropagation()}>

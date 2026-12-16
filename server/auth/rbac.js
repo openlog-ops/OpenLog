@@ -91,6 +91,10 @@ export function requiredPermission(method, pathname) {
    * 平台组的运维即使权限更高也不该占用算法组的卡。
    * 组织判定在 server/auth/requests.js 的 canApply()，那里才是守门人。
    */
+  if (/^\/api\/requests\/priority-rules$/.test(path)) {
+    // 档位规则：申请者、审批人、云服务观测面都要读（前端不写死数字）
+    return { permission: 'apply.request', anyOf: ['apply.request', 'apply.review', 'cloud.view'], rootOnly: false, note: '档位规则' };
+  }
   if (/^\/api\/requests(\/|$)/.test(path)) {
     // 审批与全量列表是 root 的动作；其余（提交、看自己的、撤回）要 apply.request
     // 审批：按权限点判定，不再绑 root 身份（任务 C）

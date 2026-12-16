@@ -1,0 +1,128 @@
+/**
+ * 申请档位（priorityLevel）规则：后端唯一来源（2026-12 p0p1 定稿）。
+ *
+ * - P0/P1/P2 是 GP7V 的「申请准入等级」，不是 PAI 调度优先级。
+ * - 仅 GP7V 配额适用 96 / 8 DSW / 16 P0 / 72 常规 这套口径；非 GP7V（A100/L20 等）不适用，
+ *   显式 P0/P2 在提交时被 400 拒绝，审批/创建旁路 GP7V 的 96/16/72 校验。
+ * - P2 只作历史值兼容（与 P1 同池），新申请表单不展示 P2。
+ * - 前端不写死数字：一律读 buildPriorityRules() 的返回（或 /api/requests/priority-rules）。
+ * - 这里不做新表/不改业务数据；只产出规则、能力载荷与配额 gpuType 解析。
+ */
+import { QUOTA_TOTAL, DSW_CARDS, P0_CARDS, NORMAL_POOL_CARDS } from './admission.js';
+import { readQuotaConfig } from './quota-resolve.js';
+import { credentialsFromEnv } from './live.js';
+import { listQuotas } from './quota.js';
+
+export const PRIORITY_POLICY_VERSION = '2026-12-16.1';
+export const GP7V_GPU_TYPE = 'GP7V';
+export const PRIORITY_NOT_APPLICABLE_CODE = 'PRIORITY_NOT_APPLICABLE';
+
+/** 是否 GP7V 机型（仅 GP7V 适用 v0.4 分区准入） */
+export function isGp7vGpuType(gpuType) {
+  return String(gpuType || '').trim().toUpperCase() === GP7V_GPU_TYPE;
+}
+
+/**
+ * 档位是否适用：GP7V → true；明确的非 GP7V → false；
+ * 未知（''，例如旧部署/无配额配置/解析失败）→ 按旧行为 GP7V 兼容（true）。
+ * 调用方对「旧数据无 gpu_type」应先取当前默认配额的 gpuType 再判定，避免一律按 GP7V。
+ */
+export function priorityApplicable(gpuType) {
+  const t = String(gpuType || '').trim();
+  if (!t) return true;
+  return isGp7vGpuType(t);
+}
+
+/** 能力接口载荷：levels / zone / singleCap / poolCap / applicable / p0Available / policyVersion */
+export function buildPriorityRules({ quotaId = '', gpuType = '' } = {}) {
+  const applicable = priorityApplicable(gpuType);
+  const levels = applicable
+    ? [
+      {
+        key: 'P0', label: 'P0 紧急', title: 'P0 紧急 · 16 卡专属额度', zone: 'p0',
+        singleCap: P0_CARDS, poolCap: P0_CARDS,
+        description: '用于有明确时限、需要优先获得 GP7V 资源的任务；单次最多 16 卡，使用 P0 专属额度。额度占满时需等待释放，不会抢占其他任务。',
+      },
+      {
+        key: 'P1', label: 'P1 常规', title: 'P1 常规 · 72 卡共享池（默认）', zone: 'normal',
+        singleCap: NORMAL_POOL_CARDS, poolCap: NORMAL_POOL_CARDS,
+        description: '用于常规训练、评测、推理任务；单次最多 72 卡，与常规任务共用资源池。实际以审批时可用余量为准。',
+      },
+    ]
+    : [];
+  return {
+    policyVersion: PRIORITY_POLICY_VERSION,
+    quotaId: String(quotaId || ''),
+    gpuType: String(gpuType || ''),
+    applicable,
+    p0Available: applicable,
+    levels,
+    zone: applicable
+      ? { quotaTotal: QUOTA_TOTAL, dswCards: DSW_CARDS, p0Cards: P0_CARDS, normalPoolCards: NORMAL_POOL_CARDS }
+      : null,
+    singleCap: applicable ? { P0: P0_CARDS, P1: NORMAL_POOL_CARDS } : {},
+    poolCap: applicable ? { P0: P0_CARDS, P1: NORMAL_POOL_CARDS } : {},
+    defaultLevel: 'P1',
+    message: applicable ? null : '优先级：不适用（仅 GP7V 配额支持 P0/P1/P2 分级）',
+    notes: applicable
+      ? [
+        'P0/P1 均需人工审批、不抢占；P0 为 16 卡准入预留，非物理隔离',
+        'P0 区满时等释放，不挤占 DSW 与常规池；常规池不借用 P0 空闲额度',
+      ]
+      : [],
+  };
+}
+
+// ── 配额 gpuType 解析（提交/审批快照的「申请时作业配额」判定） ────────────────
+
+const GPU_TYPE_CACHE_TTL_MS = 60_000;
+const gpuTypeCache = new Map(); // quotaId -> { gpuType, at }
+
+export function _resetQuotaGpuTypeCacheForTests() {
+  gpuTypeCache.clear();
+}
+
+/**
+ * 解析某个配额的 gpuType。
+ * 优先级：显式 env 覆盖（测试/运维）→ 映射 env → PAI ListQuotas 缓存 → ''（未知）。
+ * 未知由 priorityApplicable 按旧行为 GP7V 兼容处理（不误伤旧部署）。
+ */
+export async function resolveQuotaGpuType({ quotaId, env = process.env, timeoutMs = 5000 } = {}) {
+  const id = String(quotaId || '').trim();
+  const mapRaw = String(env?.OPENLOG_PAI_QUOTA_GPU_TYPE_MAP || '').trim();
+  if (mapRaw) {
+    try {
+      const map = JSON.parse(mapRaw);
+      if (id && map && typeof map === 'object' && map[id]) return String(map[id]);
+    } catch { /* 非法 map 忽略 */ }
+  }
+  const explicit = String(env?.OPENLOG_PAI_QUOTA_GPU_TYPE || '').trim();
+  if (explicit) return explicit;
+  if (!id) return '';
+  const cached = gpuTypeCache.get(id);
+  if (cached && Date.now() - cached.at < GPU_TYPE_CACHE_TTL_MS) return cached.gpuType;
+  const cred = credentialsFromEnv();
+  if (!cred) return '';
+  try {
+    const r = await listQuotas({
+      credentials: cred,
+      regionId: env.OPENLOG_PAI_REGION || 'cn-wulanchabu',
+      pageSize: 100,
+      timeoutMs,
+    });
+    if (r?.ok && Array.isArray(r.quotas)) {
+      const q = r.quotas.find((x) => x && x.quotaId === id);
+      const gpuType = q?.gpuType || '';
+      gpuTypeCache.set(id, { gpuType, at: Date.now() });
+      return gpuType;
+    }
+  } catch { /* 查询失败 → 未知 */ }
+  return '';
+}
+
+/** 提交时解析「申请时实际作业配额」快照：默认配额 + 它的 gpuType。 */
+export async function resolveRequestQuotaSnapshot(env = process.env) {
+  const { defaultQuota } = readQuotaConfig(env);
+  const gpuType = await resolveQuotaGpuType({ quotaId: defaultQuota, env });
+  return { quotaId: defaultQuota, gpuType };
+}

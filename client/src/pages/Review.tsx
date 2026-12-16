@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Check, ClipboardCheck, Loader2, RefreshCw, X } from 'lucide-react';
 import { apiFetch, apiJson } from '../api/client';
+import PriorityBadge from '../components/PriorityBadge';
+import { fetchPriorityRules, levelZoneLabel, type PriorityRules } from '../utils/priority';
 import {
   EVENT_FILTERS, EVENT_PAGE_SIZE, eventActionLabel, filterEvents, paginateEvents, isLegacyRequest,
   type EventFilterKey,
@@ -142,6 +144,8 @@ export default function Review() {
   const [eventsRetryTick, setEventsRetryTick] = useState(0);
   const [eventFilter, setEventFilter] = useState<EventFilterKey>('all');
   const [eventPage, setEventPage] = useState(1);
+  /** 档位规则（后端能力接口；徽章/预检卡/快照摘要共用，不写死数字） */
+  const [rules, setRules] = useState<PriorityRules | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -172,6 +176,7 @@ export default function Review() {
   }, [filter, q]);
 
   useEffect(() => { void load(); }, [load]);
+  useEffect(() => { let alive = true; fetchPriorityRules().then((r) => { if (alive) setRules(r); }).catch(() => {}); return () => { alive = false; }; }, []);
 
   /** 选中「审批记录」时拉动作流水（谁在什么时候批/驳）—— 区分加载中 / 失败 / 真实为空 */
   useEffect(() => {
@@ -403,7 +408,7 @@ export default function Review() {
             >
               <span className="block truncate text-dark-100">{r.title}</span>
               <span className="mt-0.5 block text-[10px] text-dark-500">
-                {r.userName} · {r.orgName || '无组织'} · {r.totalCards} 卡 · {r.priorityLevel || 'P1'} · {r.status === 'pending' ? '待审批'
+                {r.userName} · {r.orgName || '无组织'} · {r.totalCards} 卡 · <PriorityBadge level={r.priorityLevel} rules={rules} /> · {r.status === 'pending' ? '待审批'
                   : r.status === 'approved' ? '已批准'
                     : r.status === 'expired' ? '已过期'
                       : r.status === 'withdrawn' ? '已撤回'
@@ -438,7 +443,7 @@ export default function Review() {
                       <span className="text-[10px] text-dark-500">提交 {fmt(selected.createdAt)}</span>
                     </div>
                     <p className="mt-1 text-xs text-dark-400">
-                      {selected.userName} · {selected.orgName || '无组织'} · 申请 {selected.replicas} × {selected.gpu} 卡 = {selected.totalCards} 卡 · 优先级 {selected.priorityLevel || 'P1'}
+                      {selected.userName} · {selected.orgName || '无组织'} · 申请 {selected.replicas} × {selected.gpu} 卡 = {selected.totalCards} 卡 · 档位 <PriorityBadge level={selected.priorityLevel || rules?.defaultLevel || 'P1'} rules={rules} />
                     </p>
                   </div>
                   <dl className="grid grid-cols-2 gap-x-4 gap-y-1">
@@ -449,6 +454,18 @@ export default function Review() {
                     <div><dt className="text-dark-500">创建结果</dt><dd>{selected.workloadId ? '已创建' : (selected.createError ? '创建失败' : '未创建')}</dd></div>
                     <div><dt className="text-dark-500">workloadId</dt><dd className="font-mono">{selected.workloadId || '—'}</dd></div>
                   </dl>
+                  {(() => {
+                    const sp = (selected.approvedSpec || {}) as Record<string, unknown>;
+                    const hasPolicy = ['priorityPolicy', 'quotaGpuType', 'zone', 'capCards'].some((k) => sp[k] != null);
+                    const lvl = String(sp.priorityLevel || selected.priorityLevel || rules?.defaultLevel || 'P1');
+                    return (
+                      <p data-testid="priority-snapshot-summary" className="text-[11px] text-dark-400">
+                        {hasPolicy
+                          ? <>档位快照：<PriorityBadge level={lvl} rules={rules} /> · {levelZoneLabel(lvl)}（上限 {String(sp.capCards ?? '—')} 卡）· 配额 {String(sp.quotaGpuType || '—')}（{String(sp.quotaId || '—')}）· 策略 {String(sp.priorityPolicy || '—')}</>
+                          : '历史快照（旧审批未记录档位策略，不回填）'}
+                      </p>
+                    );
+                  })()}
                   {selected.createError && <p className="text-red-300">创建失败：{selected.createError}</p>}
                   <div className="border-t border-dark-700/60 pt-2">
                       <p className="mb-1 text-dark-400">审批动作流水</p>
@@ -529,6 +546,21 @@ export default function Review() {
                   {selected.userName} · {selected.orgName || '无组织'} · 申请 {selected.replicas} × {selected.gpu} 卡 = {selected.totalCards} 卡
                 </p>
                 {selected.purpose && <p className="mt-1 whitespace-pre-wrap text-xs text-dark-400">{selected.purpose}</p>}
+                {rules?.applicable ? (
+                  <div data-testid="priority-precheck-card" className="mt-2 rounded border border-dark-700/60 bg-dark-900/40 p-2 text-[11px] text-dark-300">
+                    <p className="mb-1 text-dark-400">档位预检（只读 · 后端规则）</p>
+                    <p>
+                      档位 <PriorityBadge level={selected.priorityLevel || rules.defaultLevel || 'P1'} rules={rules} />
+                      {` · 合计 ${selected.totalCards} 卡 / 当前档位上限 ${rules.singleCap?.[String(selected.priorityLevel || rules.defaultLevel || 'P1')] ?? '—'} 卡 · 将占用 ${levelZoneLabel(selected.priorityLevel)}`}
+                    </p>
+                    {rules.zone && (
+                      <p className="mt-0.5 text-dark-500">
+                        {`配额 ${rules.zone.quotaTotal} 卡 = P0 ${rules.zone.p0Cards} + 常规 ${rules.zone.normalPoolCards} + DSW ${rules.zone.dswCards}；不跨区借用。`}
+                      </p>
+                    )}
+                    <p className="mt-0.5 text-dark-500">审批通过时仍会按实时占用复核（fail-closed）；不抢占、不插队。</p>
+                  </div>
+                ) : null}
               </div>
 
               {/* 改规格 */}
@@ -726,6 +758,13 @@ export default function Review() {
                   onChange={(e) => setNote(e.target.value)}
                 />
                 <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="reject-template-btn"
+                    className={btn}
+                    disabled={selected.status !== 'pending'}
+                    onClick={() => setNote('卡数/档位请改选常规池后重提（或调整卡数到所选档位上限以内）。')}
+                  >填入退回理由模板</button>
                   <button
                     type="button"
                     disabled={busy !== '' || !canApprove || selected.status !== 'pending'}

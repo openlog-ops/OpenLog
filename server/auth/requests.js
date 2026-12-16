@@ -15,10 +15,17 @@ import { getDb, isDbReady, withTransaction } from '../db/index.js';
 import { findById } from './users.js';
 import {
   checkAdmission, checkZoneAdmission,
-  PRIORITY_LEVELS, DEFAULT_PRIORITY_LEVEL,
+  PRIORITY_LEVELS, DEFAULT_PRIORITY_LEVEL, P0_CARDS, NORMAL_POOL_CARDS,
 } from '../pai/admission.js';
+import { readQuotaConfig } from '../pai/quota-resolve.js';
+import {
+  priorityApplicable, resolveQuotaGpuType, resolveRequestQuotaSnapshot, PRIORITY_NOT_APPLICABLE_CODE,
+} from '../pai/priority-rules.js';
 import { resolveZoneUsage, formatZoneBlock, formatZoneUnverified } from '../pai/zone-usage.js';
 import { resolveMounts, checkOutputOwnership, normalizeIds, MountError } from './mounts.js';
+
+/** 创建阶段的串行链：保证「分区占用复核 + 创建 + 占用回写」在并发审批间原子（8+8 成功 / 9+8 拒一张） */
+let creationZoneChain = Promise.resolve();
 
 export class RequestError extends Error {
   constructor(status, message, code) {
@@ -159,6 +166,8 @@ export function publicRequest(row, extra = {}) {
      * 与已弃用的 `priority`（boolean 复选框）不是一回事：那个字段没有任何行为语义，
      * 保留仅为兼容旧前端；判定一律用 `priorityLevel`。
      */
+    quotaId: row.quota_id || '',
+    quotaGpuType: row.gpu_type || '',
     priorityLevel: PRIORITY_LEVELS.includes(row.priority_level)
       ? row.priority_level : DEFAULT_PRIORITY_LEVEL,
     /** 批准时的规格快照 —— 提交以它为准，不是以当前字段为准 */
@@ -259,7 +268,15 @@ export async function createRequest(user, input = {}) {
    * 「在占用 + 本次 > 容量」需要查 PAI 实时状态，放在审批/创建链路里做
    * （fail-closed，见 Q2 定案）。两级配合才不会把 PAI 不可用变成「不能提交申请」。
    */
-  {
+  // 提交时解析「申请时实际作业配额」快照（默认配额 + its gpuType）；新请求必填
+  const quotaSnapshot = await resolveRequestQuotaSnapshot(process.env);
+  const priorityApplicableForQuota = priorityApplicable(quotaSnapshot.gpuType);
+  if (!priorityApplicableForQuota && priorityLevel !== DEFAULT_PRIORITY_LEVEL) {
+    throw new RequestError(400,
+      `优先级 ${priorityLevel} 不适用于当前作业配额（${quotaSnapshot.gpuType || '非 GP7V'}）：仅 GP7V 配额支持 P0/P1/P2 分级，请改选 P1 常规后重新提交。`,
+      PRIORITY_NOT_APPLICABLE_CODE);
+  }
+  if (priorityApplicableForQuota) {
     const zone = checkZoneAdmission({
       priorityLevel,
       requestedCards: replicas * gpu,
@@ -336,8 +353,8 @@ export async function createRequest(user, input = {}) {
   const id = crypto.randomUUID();
   await getDb().run(
     `INSERT INTO app_requests (id, user_id, org_id, title, purpose, replicas, gpu, cpu, memory, hours, priority, output_path,
-       image, template_id, command, input_path, mount_ids, spec_version, priority_level)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       image, template_id, command, input_path, mount_ids, spec_version, priority_level, quota_id, gpu_type)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     id, String(user.id), verdict.org ? verdict.org.id : null, title, purpose,
     replicas, gpu, cpu, memory, hours, input.priority ? 1 : 0,
     outputOwnership ? outputOwnership.normalized : (String(input.outputPath || '').trim() || null),
@@ -348,6 +365,8 @@ export async function createRequest(user, input = {}) {
     JSON.stringify(normalizeIds(input.mountIds)),
     1,   // 首次提交即版本 1
     priorityLevel,
+    quotaSnapshot.quotaId || null,
+    quotaSnapshot.gpuType || null,
   );
   const rows = await getDb().all('SELECT * FROM app_requests WHERE id = ?', id);
   {
@@ -673,6 +692,10 @@ export async function reviewRequest(reviewer, id, { status, note = '', createSco
   let claimedSubmission = null;
   /** 批准快照：在事务内按 override 之后的值构造，事务外创建时用它 */
   let approvalSnapshot = null;
+  /** 申请时/当次解析的作业配额快照（无 gpu_type 的旧单/旧待审批行用当次默认配额） */
+  let snapQuotaId = '';
+  let snapGpuType = '';
+  let snapApplicable = true;
   try {
     await withTransaction(async (db) => {
         /**
@@ -694,6 +717,29 @@ export async function reviewRequest(reviewer, id, { status, note = '', createSco
         if (expectedVersion != null && Number(cur.spec_version) !== Number(expectedVersion)) {
           throw new RequestError(409, "规格已被他人修改，请重新预检后再审批。", "SPEC_VERSION_CONFLICT");
         }
+
+        // ── 作业配额快照（多配额守卫；单配额恒等不误伤） ────────────────────
+        const currentDefaultQuota = readQuotaConfig(process.env).defaultQuota || '';
+        if (cur.quota_id && currentDefaultQuota && String(cur.quota_id) !== currentDefaultQuota) {
+          throw new RequestError(409,
+            `平台配额配置已变更，请重新提交申请（申请时配额 ${cur.quota_id}，当前默认配额 ${currentDefaultQuota}）`,
+            'QUOTA_CONFIG_CHANGED');
+        }
+        snapQuotaId = String(cur.quota_id || '').trim();
+        snapGpuType = String(cur.gpu_type || '').trim();
+        if (!snapQuotaId) {
+          // 旧待审批行：补写当次解析的默认配额（不是猜）；旧终态行不走这里
+          snapQuotaId = currentDefaultQuota;
+          snapGpuType = snapQuotaId ? await resolveQuotaGpuType({ quotaId: snapQuotaId }) : '';
+          await db.run(
+            'UPDATE app_requests SET quota_id = ?, gpu_type = ? WHERE id = ?',
+            snapQuotaId || null, snapGpuType || null, String(id),
+          );
+        } else if (!snapGpuType) {
+          snapGpuType = await resolveQuotaGpuType({ quotaId: snapQuotaId });
+          if (snapGpuType) await db.run('UPDATE app_requests SET gpu_type = ? WHERE id = ?', snapGpuType, String(id));
+        }
+        snapApplicable = priorityApplicable(snapGpuType);
         if (pendingOverride) {
           await db.run(
             "UPDATE app_requests SET replicas = ?, gpu = ?, cpu = ?, memory = ?, hours = ?, output_path = ?, image = ?, template_id = ?, command = ?, input_path = ? WHERE id = ?",
@@ -734,6 +780,16 @@ export async function reviewRequest(reviewer, id, { status, note = '', createSco
            */
           priorityLevel: PRIORITY_LEVELS.includes(cur.priority_level)
             ? cur.priority_level : DEFAULT_PRIORITY_LEVEL,
+          /** 档位策略机器字段（D8：不存中文文案，展示层映射） */
+          priorityPolicy: snapApplicable ? 'GP7V' : 'none',
+          quotaId: snapQuotaId || null,
+          quotaGpuType: snapGpuType || '',
+          zone: snapApplicable
+            ? (PRIORITY_LEVELS.includes(cur.priority_level) && cur.priority_level === 'P0' ? 'p0' : 'normal')
+            : null,
+          capCards: snapApplicable
+            ? (PRIORITY_LEVELS.includes(cur.priority_level) && cur.priority_level === 'P0' ? P0_CARDS : NORMAL_POOL_CARDS)
+            : null,
           /** 快照自身的口径标记，便于以后排查「这条是按哪版逻辑拍的」 */
           snapshotOf: 'approval',
           takenAt: reviewedAt,
@@ -778,6 +834,12 @@ export async function reviewRequest(reviewer, id, { status, note = '', createSco
    *     这样审批流程本身永远可用，不会因为创建能力没配好就整个卡住
    */
   if (willCreate && claimedSubmission) {
+    // 分区占用复核 + 创建 + 占用回写 串行化：并发审批只有一个能看到上一个的占用结果
+    const prevCreation = creationZoneChain;
+    let releaseCreation = () => {};
+    creationZoneChain = new Promise((resolve) => { releaseCreation = resolve; });
+    await prevCreation.catch(() => {});
+    try {
     /**
      * 创建前的过期防御检查。
      *
@@ -813,7 +875,23 @@ export async function reviewRequest(reviewer, id, { status, note = '', createSco
      * 校验点在创建而非提交，所以 fail 的代价是「这次创建被拒、稍后重试」，
      * 不是「提不了申请」。
      */
-    {
+    /** 动态分区校验失败时回滚审批（与创建失败回滚一致：不能留在 approved 无创建） */
+    const settleZoneFailure = async (code, message) => {
+      const { settleFailed } = await import('./submissions.js');
+      await settleFailed(claimedSubmission.id, { code, text: message });
+      await getDb().run(
+        "UPDATE app_requests SET status = 'pending', reviewer_id = NULL, reviewed_at = NULL,"
+        + " approved_spec = NULL, expires_at = NULL, create_error = ? WHERE id = ?",
+        message, String(id),
+      );
+      await appendRequestEvent({
+        requestId: String(id), action: 'rollback', actorId: reviewer?.id || null,
+        actorName: reviewer?.displayName || reviewer?.username || '系统',
+        note: message, fromStatus: 'approved', toStatus: 'pending',
+        errorCode: code, errorMessage: message,
+      });
+    };
+    if (snapApplicable) {
       const snapLevel = (approvalSnapshot && approvalSnapshot.priorityLevel)
         || DEFAULT_PRIORITY_LEVEL;
       const snapCards = ((approvalSnapshot && approvalSnapshot.replicas) || 1)
@@ -843,9 +921,10 @@ export async function reviewRequest(reviewer, id, { status, note = '', createSco
       });
 
       if (!usage.ok) {
-        // fail-closed：核实不了就不建
-        throw new RequestError(409,
-          formatZoneUnverified(snapLevel, usage.error), 'ZONE_USAGE_UNVERIFIED');
+        // fail-closed：核实不了就不建；失败要回滚审批（不能留在 approved 无创建）
+        const msg = formatZoneUnverified(snapLevel, usage.error);
+        await settleZoneFailure('ZONE_USAGE_UNVERIFIED', msg);
+        throw new RequestError(409, msg, 'ZONE_USAGE_UNVERIFIED');
       }
 
       const zoneCheck = checkZoneAdmission({
@@ -855,11 +934,12 @@ export async function reviewRequest(reviewer, id, { status, note = '', createSco
         normalInUseCards: usage.normalInUseCards,
       });
       if (!zoneCheck.ok) {
-        throw new RequestError(409,
-          formatZoneBlock(zoneCheck.blockers[0], {
-            priorityLevel: snapLevel, requestedCards: snapCards, usage,
-          }),
-          snapLevel === 'P0' ? 'P0_ZONE_FULL' : 'NORMAL_POOL_FULL');
+        const code = snapLevel === 'P0' ? 'P0_ZONE_FULL' : 'NORMAL_POOL_FULL';
+        const msg = formatZoneBlock(zoneCheck.blockers[0], {
+          priorityLevel: snapLevel, requestedCards: snapCards, usage,
+        });
+        await settleZoneFailure(code, msg);
+        throw new RequestError(409, msg, code);
       }
     }
 
@@ -954,6 +1034,9 @@ export async function reviewRequest(reviewer, id, { status, note = '', createSco
         createFailed: true,
         createError: reason,
       };
+      }
+    } finally {
+      releaseCreation();
     }
   }
 

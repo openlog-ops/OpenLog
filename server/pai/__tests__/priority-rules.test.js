@@ -1,0 +1,91 @@
+/**
+ * 档位规则模块（后端唯一来源）：能力载荷、适用性、配额 gpuType 解析（env 覆盖，不联网）。
+ */
+import { describe, it, expect, beforeEach } from 'vitest';
+import {
+  buildPriorityRules, priorityApplicable, isGp7vGpuType,
+  resolveQuotaGpuType, resolveRequestQuotaSnapshot, _resetQuotaGpuTypeCacheForTests,
+} from '../priority-rules.js';
+
+beforeEach(() => {
+  _resetQuotaGpuTypeCacheForTests();
+  delete process.env.OPENLOG_PAI_QUOTA;
+  delete process.env.OPENLOG_PAI_QUOTA_IDS;
+  delete process.env.OPENLOG_PAI_QUOTA_GPU_TYPE;
+  delete process.env.OPENLOG_PAI_QUOTA_GPU_TYPE_MAP;
+});
+
+describe('★ 能力载荷 buildPriorityRules（GP7V）', () => {
+  it('GP7V：applicable=true / p0Available=true / 只有 P0·P1 两档 / 16 与 72 / 96-8 分区', () => {
+    const r = buildPriorityRules({ quotaId: 'q-gp7v', gpuType: 'GP7V' });
+    expect(r.applicable).toBe(true);
+    expect(r.p0Available).toBe(true);
+    expect(r.levels.map((l) => l.key)).toEqual(['P0', 'P1']);
+    expect(r.levels[0]).toMatchObject({ label: 'P0 紧急', zone: 'p0', singleCap: 16, poolCap: 16 });
+    expect(r.levels[1]).toMatchObject({ label: 'P1 常规', zone: 'normal', singleCap: 72, poolCap: 72 });
+    expect(r.zone).toEqual({ quotaTotal: 96, dswCards: 8, p0Cards: 16, normalPoolCards: 72 });
+    expect(r.singleCap).toEqual({ P0: 16, P1: 72 });
+    expect(r.poolCap).toEqual({ P0: 16, P1: 72 });
+    expect(r.policyVersion).toBeTruthy();
+    expect(r.message).toBeNull();
+    // P2 不展示（新申请）
+    expect(r.levels.some((l) => l.key === 'P2')).toBe(false);
+  });
+
+  it('非 GP7V（A100/L20）：applicable=false / p0Available=false / levels 空 / 不适用文案', () => {
+    const r = buildPriorityRules({ quotaId: 'q-a100', gpuType: 'A100-80G' });
+    expect(r.applicable).toBe(false);
+    expect(r.p0Available).toBe(false);
+    expect(r.levels).toEqual([]);
+    expect(r.zone).toBeNull();
+    expect(r.singleCap).toEqual({});
+    expect(r.message).toContain('不适用');
+    expect(r.message).toContain('GP7V');
+  });
+
+  it('未知 gpuType（空）：按旧行为 GP7V 兼容（applicable=true）', () => {
+    const r = buildPriorityRules({ quotaId: '', gpuType: '' });
+    expect(r.applicable).toBe(true);
+    expect(r.p0Available).toBe(true);
+  });
+});
+
+describe('★ priorityApplicable / isGp7vGpuType', () => {
+  it('GP7V → true；A100/L20 → false；空 → true（旧兼容）', () => {
+    expect(isGp7vGpuType('GP7V')).toBe(true);
+    expect(isGp7vGpuType('gp7v')).toBe(true);
+    expect(priorityApplicable('GP7V')).toBe(true);
+    expect(priorityApplicable('A100-80G')).toBe(false);
+    expect(priorityApplicable('L20')).toBe(false);
+    expect(priorityApplicable('')).toBe(true);
+  });
+});
+
+describe('★ resolveQuotaGpuType（env 覆盖，不联网）', () => {
+  it('OPENLOG_PAI_QUOTA_GPU_TYPE 覆盖单配额 gpuType', async () => {
+    process.env.OPENLOG_PAI_QUOTA = 'q-a100';
+    process.env.OPENLOG_PAI_QUOTA_GPU_TYPE = 'A100-80G';
+    expect(await resolveQuotaGpuType({ quotaId: 'q-a100' })).toBe('A100-80G');
+  });
+
+  it('OPENLOG_PAI_QUOTA_GPU_TYPE_MAP 按配额 id 映射', async () => {
+    process.env.OPENLOG_PAI_QUOTA_GPU_TYPE_MAP = JSON.stringify({ 'q-gp7v': 'GP7V', 'q-a100': 'A100-80G' });
+    expect(await resolveQuotaGpuType({ quotaId: 'q-gp7v' })).toBe('GP7V');
+    expect(await resolveQuotaGpuType({ quotaId: 'q-a100' })).toBe('A100-80G');
+  });
+
+  it('无配置/无凭据 → 返回空（未知；不猜）', async () => {
+    expect(await resolveQuotaGpuType({ quotaId: '' })).toBe('');
+    process.env.OPENLOG_PAI_QUOTA = 'q-xx';
+    expect(await resolveQuotaGpuType({ quotaId: 'q-xx' })).toBe('');
+  });
+
+  it('resolveRequestQuotaSnapshot 取 readQuotaConfig 的默认配额', async () => {
+    process.env.OPENLOG_PAI_QUOTA_IDS = 'q-gp7v,q-a100';
+    process.env.OPENLOG_PAI_QUOTA = 'q-a100';
+    process.env.OPENLOG_PAI_QUOTA_GPU_TYPE_MAP = JSON.stringify({ 'q-gp7v': 'GP7V', 'q-a100': 'A100-80G' });
+    const snap = await resolveRequestQuotaSnapshot(process.env);
+    expect(snap.quotaId).toBe('q-a100');
+    expect(snap.gpuType).toBe('A100-80G');
+  });
+});

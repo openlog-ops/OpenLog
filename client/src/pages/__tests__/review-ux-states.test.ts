@@ -124,3 +124,24 @@ describe('P3 A/C/D/F（Apply / Review）', () => {
     expect(REVIEW).toMatch(/isLegacyRequest\(selected\.createdAt\)/);
   });
 });
+
+describe('P0/P1 档位前端（Apply / Review / Cloud）', () => {
+  it('Apply：档位单选（能力驱动）、P0 确认弹窗、行内超限、不再有旧 32 卡句', () => {
+    expect(APPLY).toMatch(/priority-selector/);
+    expect(APPLY).toMatch(/priority-option-/);
+    expect(APPLY).toMatch(/p0-confirm-dialog/);
+    expect(APPLY).toMatch(/priority-over-limit/);
+    expect(APPLY).toMatch(/priority-not-applicable/);
+    expect(APPLY).toMatch(/fetchPriorityRules/);
+    expect(APPLY).not.toMatch(/单次上限 32 卡/);
+    expect(APPLY).toMatch(/priorityLevel,/);
+  });
+
+  it('Review：PriorityBadge、只读档位预检卡、快照摘要、退回理由模板', () => {
+    expect(REVIEW).toMatch(/PriorityBadge/);
+    expect(REVIEW).toMatch(/priority-precheck-card/);
+    expect(REVIEW).toMatch(/priority-snapshot-summary/);
+    expect(REVIEW).toMatch(/reject-template-btn/);
+    expect(REVIEW).toMatch(/levelZoneLabel/);
+  });
+});

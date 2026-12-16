@@ -22,6 +22,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Cloud, FileText, Plug, RefreshCw, Send, Settings2, TrendingDown } from 'lucide-react';
 import { apiFetch, ApiError } from '../api/client';
 import DailyUsageTrend from './cloud/DailyUsageTrend';
+import PriorityRulesCard from './cloud/PriorityRulesCard';
 import ReportHistory from './cloud/ReportHistory';
 import { renderMarkdownToHtml } from '../utils/markdown';
 import InstanceDrawer from './cloud/InstanceDrawer';
@@ -1065,6 +1066,7 @@ export default function CloudPage() {
       </div>
 
       <div hidden={activeTab !== 'govern'}><AllocationPlan /></div>
+      <div hidden={activeTab !== 'govern'}><PriorityRulesCard /></div>
 
       {/* 自动治理：闲置自动停止 */}
       <section data-testid="gov-auto-culler" hidden={activeTab !== 'govern'} className="glass rounded-xl p-5 min-h-[120px]">
