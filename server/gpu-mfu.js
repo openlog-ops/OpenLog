@@ -53,6 +53,15 @@ const GPU_PEAK_FLOPS = [
   { pattern: /V100/i, fp16: 125, fp8: null },
   { pattern: /H20/i, fp16: 148, fp8: 296 },
   /**
+   * NVIDIA L20（管理员 2026-12-16 提供官方规格表；只填**稠密 Dense** 值）：
+   *   INT4 478 TOPS（稀疏 956）、INT8 239 TOPS（稀疏 478）、**FP8 239 TFLOPS（稀疏 478）**、
+   *   **FP16/BF16 119.5 TFLOPS（Tensor Core；稀疏 239；CUDA 矢量 FP16 59.8 不算）**、
+   *   TF32 59.8、FP32 59.8、FP64 ~0.93。
+   * 注意：不填稀疏值、不填 INT8，别把 239（FP8/INT8）当 BF16；BF16 稠密=119.5。
+   * pattern 用词边界防止匹配 L200 等其它型号。
+   */
+  { pattern: /NVIDIA\s*L20\b|(?:^|[^A-Za-z0-9])L20\b/i, fp16: 119.5, fp8: 239 },
+  /**
    * 真武 810E（平台字段 gpuType=GP7V；作业日志里的设备名是 PPU-ZW810E）
    * = 阿里云 **PPU 1.1**（管理员 2026-12-16 确认）。
    *

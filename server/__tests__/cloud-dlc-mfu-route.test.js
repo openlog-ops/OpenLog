@@ -1,5 +1,5 @@
 /**
- * DLC MFU 路由级测试（express + mock PAI）：正常出数 / 缺峰值(L20) / 无 Pod / PAI 失败。
+ * DLC MFU 路由级测试（express + mock PAI）：正常出数 / L20 有峰值 / 未知型号缺峰值 / 无 Pod / PAI 失败。
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import express from 'express';
@@ -78,13 +78,29 @@ describe('GET /api/cloud/aliyun/jobs/:id/mfu', () => {
     } finally { await h.close(); }
   });
 
-  it('L20（缺峰值）：available:false / MISSING_PEAK、tokens/s 仍给、mfu:null（不写 0）', async () => {
-    mocks.getJob.mockResolvedValue({ ok: true, body: { Pods: [{ PodId: 'pod-2' }], RequestGPU: 1, DisplayName: 'probe-mlp', ResourceId: 'q-l20' } });
-    mocks.getPodLogs.mockResolvedValue({ ok: true, body: { Logs: probeLines } });
-    mocks.resolveQuotaGpuType.mockResolvedValue('L20');
+  it('NVIDIA L20 有峰值（稠密 119.5）：available:true、MFU 3.47（dlcm9 fixture，8 卡）', async () => {
+    mocks.getJob.mockResolvedValue({ ok: true, body: { Pods: [{ PodId: 'pod-l20' }], RequestGPU: 8, DisplayName: dlcm9.job.displayName, ResourceId: 'q-l20' } });
+    mocks.getPodLogs.mockResolvedValue({ ok: true, body: { Logs: dlLines } });
+    mocks.resolveQuotaGpuType.mockResolvedValue('NVIDIA L20');
     const h = await start();
     try {
       const r = await fetch(`${h.base}/api/cloud/aliyun/jobs/dlc-l20/mfu`);
+      const b = await r.json();
+      expect(r.status).toBe(200);
+      expect(b.available).toBe(true);
+      expect(b.peakTflops).toBe(119.5);
+      expect(b.tokensPerSec).toBe(1843.68);
+      expect(b.mfu).toBe(3.47);
+    } finally { await h.close(); }
+  });
+
+  it('未知型号（NVIDIA L200）仍缺峰值：available:false / MISSING_PEAK、tokens/s 仍给、mfu:null（不写 0）', async () => {
+    mocks.getJob.mockResolvedValue({ ok: true, body: { Pods: [{ PodId: 'pod-2' }], RequestGPU: 1, DisplayName: 'probe-mlp', ResourceId: 'q-l200' } });
+    mocks.getPodLogs.mockResolvedValue({ ok: true, body: { Logs: probeLines } });
+    mocks.resolveQuotaGpuType.mockResolvedValue('NVIDIA L200');
+    const h = await start();
+    try {
+      const r = await fetch(`${h.base}/api/cloud/aliyun/jobs/dlc-l200/mfu`);
       const b = await r.json();
       expect(r.status).toBe(200);
       expect(b.available).toBe(false);

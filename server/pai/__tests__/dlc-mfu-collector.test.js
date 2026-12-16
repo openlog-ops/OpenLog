@@ -39,10 +39,10 @@ describe('dlc-mfu-collector', () => {
     expect(mfu.timestamp).toBe(1000);
   });
 
-  it('缺峰值（L20）只写 tokens/s、不写 mfu（也不写 0）；全部失败不写 TSDB', async () => {
+  it('缺峰值（未知型号 NVIDIA L200）只写 tokens/s、不写 mfu（也不写 0）；全部失败不写 TSDB', async () => {
     const writes = [];
     const c = createDlcMfuCollector({
-      listJobs: async () => [{ id: 'dlc-3', name: 'probe-mlp', gpuCards: 1, quotaId: 'q', gpuName: 'L20' }],
+      listJobs: async () => [{ id: 'dlc-3', name: 'probe-mlp', gpuCards: 1, quotaId: 'q', gpuName: 'NVIDIA L200' }],
       getJobText: async () => ({ ok: true, text: perfText }),
       writeSamples: async (s) => { writes.push(...s); return { written: s.length }; },
       logger: quiet, now: () => 1,
@@ -63,6 +63,21 @@ describe('dlc-mfu-collector', () => {
     expect(called).toBe(false);
     expect(r2.errors).toBe(1);
     expect(r2.written).toBe(0);
+  });
+
+  it('NVIDIA L20 有峰值 → 写 tokens/s + mfu（不再缺峰值）', async () => {
+    const text = 'QWEN4_PERF ' + JSON.stringify({ step: 1, tokens: 1000, seconds: 2, cards: 1, model: 'qwen3.6-35b-a3b', dtype: 'bf16' });
+    const writes = [];
+    const c = createDlcMfuCollector({
+      listJobs: async () => [{ id: 'dlc-l20', name: 'qwen3.6-35b-a3b', gpuCards: 1, quotaId: 'q', gpuName: 'NVIDIA L20' }],
+      getJobText: async () => ({ ok: true, text }),
+      writeSamples: async (s) => { writes.push(...s); return { written: s.length }; },
+      logger: quiet, now: () => 1,
+    });
+    const r = await c.tick();
+    expect(writes.map((x) => x.name).sort()).toEqual([DLC_TOKENS_METRIC, DLC_MFU_METRIC].sort());
+    expect(writes.find((x) => x.name === DLC_MFU_METRIC).value).toBe(7.53);
+    expect(r.jobsOut[0]).toMatchObject({ available: true });
   });
 
   it('enabled=false 不启动；start/stop 不抛', () => {

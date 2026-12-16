@@ -52,6 +52,20 @@ describe('GPU 峰值算力表', () => {
     expect(entry.fp16).not.toBe(61.5);
     expect(entry.fp16).not.toBe(246);
   });
+
+  it('★ NVIDIA L20（稠密规格）：FP16/BF16 119.5 TFLOPS、FP8 239；不用稀疏/INT8；不误匹配 L200', () => {
+    expect(lookupPeakTflops('NVIDIA L20', 'bf16')).toBe(119.5);
+    expect(lookupPeakTflops('NVIDIA L20', 'fp16')).toBe(119.5);
+    expect(lookupPeakTflops('L20', 'fp16')).toBe(119.5);
+    expect(lookupPeakTflops('NVIDIA L20', 'fp8')).toBe(239);
+    expect(lookupPeakTflops('NVIDIA L200')).toBeNull();
+    const entry = _internals.GPU_PEAK_FLOPS.find((e) => e.pattern.test('NVIDIA L20'));
+    expect(entry.fp16).toBe(119.5);
+    expect(entry.fp8).toBe(239);
+    // 别把 239（INT8/FP8）当 BF16；也别用 CUDA 矢量 FP16 59.8
+    expect(entry.fp16).not.toBe(239);
+    expect(entry.fp16).not.toBe(59.8);
+  });
 });
 
 describe('模型激活参数量解析', () => {

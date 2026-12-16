@@ -71,8 +71,8 @@ describe('训练 MFU 解析（通用 <PREFIX> {json}）', () => {
     expect(lookupModelActiveParamsBTable('qwen3.6-35b-a3b')).toEqual({ activeB: 3, totalB: 35 });
   });
 
-  it('缺峰值（L20 不在表 / GP7V fp8 无值不回退 fp16）/ 缺 P / 缺卡数 → available:false + 原因；tokens/s 仍给', () => {
-    let ev = evaluateTrainingMfu({ samples: [{ step: 1, tokens: 1000, seconds: 2, cards: 1, model: 'qwen3.6-35b-a3b', dtype: 'bf16' }], gpuName: 'L20' });
+  it('缺峰值（未知型号 L200 / GP7V fp8 无值不回退 fp16）/ 缺 P / 缺卡数 → available:false + 原因；tokens/s 仍给', () => {
+    let ev = evaluateTrainingMfu({ samples: [{ step: 1, tokens: 1000, seconds: 2, cards: 1, model: 'qwen3.6-35b-a3b', dtype: 'bf16' }], gpuName: 'NVIDIA L200' });
     expect(ev.available).toBe(false); expect(ev.code).toBe('MISSING_PEAK'); expect(ev.mfu).toBeNull(); expect(ev.tokensPerSec).toBe(500);
 
     ev = evaluateTrainingMfu({ samples: [{ step: 1, tokens: 1000, seconds: 2, cards: 1, model: 'qwen3.6-35b-a3b', dtype: 'fp8' }], gpuName: 'GP7V' });
@@ -85,6 +85,19 @@ describe('训练 MFU 解析（通用 <PREFIX> {json}）', () => {
 
     ev = evaluateTrainingMfu({ samples: [{ step: 1, tokens: 1000, seconds: 2, model: 'qwen3.6-35b-a3b', dtype: 'bf16' }], gpuName: 'GP7V' });
     expect(ev.available).toBe(false); expect(ev.code).toBe('MISSING_CARDS');
+  });
+
+  it('NVIDIA L20（官方稠密峰值）：bf16 119.5 → available、MFU 7.53；fp8 239 → 3.77；未知 L200 仍缺峰值', () => {
+    let ev = evaluateTrainingMfu({ samples: [{ step: 1, tokens: 1000, seconds: 2, cards: 1, model: 'qwen3.6-35b-a3b', dtype: 'bf16' }], gpuName: 'NVIDIA L20' });
+    expect(ev.available).toBe(true);
+    expect(ev.peakTflops).toBe(119.5);
+    expect(ev.mfu).toBe(7.53);
+    ev = evaluateTrainingMfu({ samples: [{ step: 1, tokens: 1000, seconds: 2, cards: 1, model: 'qwen3.6-35b-a3b', dtype: 'fp8' }], gpuName: 'NVIDIA L20' });
+    expect(ev.available).toBe(true);
+    expect(ev.peakTflops).toBe(239);
+    expect(ev.mfu).toBe(3.77);
+    ev = evaluateTrainingMfu({ samples: [{ step: 1, tokens: 1000, seconds: 2, cards: 1, model: 'qwen3.6-35b-a3b', dtype: 'bf16' }], gpuName: 'NVIDIA L200' });
+    expect(ev.available).toBe(false); expect(ev.code).toBe('MISSING_PEAK'); expect(ev.tokensPerSec).toBe(500);
   });
 
   it('没有结构化行 → NO_PERF_LINES，tokens/s 也 null（不写 0）', () => {
@@ -114,8 +127,12 @@ describe('训练 MFU 解析（通用 <PREFIX> {json}）', () => {
     const s1 = tsdbSamplesFromEvaluation({ jobId: 'j1', quotaId: 'q1', evaluation: ok, timestamp: 123 });
     expect(s1.map((x) => x.name)).toEqual([DLC_TOKENS_METRIC, DLC_MFU_METRIC]);
     expect(s1[0]).toMatchObject({ labels: { jobId: 'j1', quotaId: 'q1' }, value: 1843.68, timestamp: 123 });
-    const miss = evaluateTrainingMfu({ text: probeText, cardsFallback: 1, modelFallback: 'probe-mlp', gpuName: 'L20' });
+    const miss = evaluateTrainingMfu({ text: probeText, cardsFallback: 1, modelFallback: 'probe-mlp', gpuName: 'NVIDIA L200' });
     const s2 = tsdbSamplesFromEvaluation({ jobId: 'j2', evaluation: miss, timestamp: 124 });
     expect(s2.map((x) => x.name)).toEqual([DLC_TOKENS_METRIC]);
+    const l20 = evaluateTrainingMfu({ text: dlText, cardsFallback: 8, modelFallback: dlcm9.job.displayName, gpuName: 'NVIDIA L20' });
+    const s3 = tsdbSamplesFromEvaluation({ jobId: 'j3', evaluation: l20, timestamp: 125 });
+    expect(s3.map((x) => x.name).sort()).toEqual([DLC_TOKENS_METRIC, DLC_MFU_METRIC].sort());
+    expect(s3.find((x) => x.name === DLC_MFU_METRIC).value).toBe(3.47);
   });
 });
