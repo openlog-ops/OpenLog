@@ -16,7 +16,7 @@ vi.mock('../gpu.js', () => ({
 const {
   lookupPeakTflops, parseModelParamsB, parsePrometheus, sumMetric, normalizeMetrics,
   parseGpuInfo, buildMfuResult, parseSampleOutput, buildSampleScript, sanitizeUrl,
-  discoverSources, getRemoteMfu, _resetCaches,
+  discoverSources, getRemoteMfu, _resetCaches, _internals,
 } = await import('../gpu-mfu.js');
 
 beforeEach(() => { _resetCaches(); holder.gpuConfigs = []; holder.remoteStdout = ''; });
@@ -38,10 +38,19 @@ describe('GPU 峰值算力表', () => {
     expect(lookupPeakTflops(null)).toBeNull();
   });
 
-  it('★ 真武 810E / GP7V：表里有占位但峰值为 null（官方未公开，不猜）', () => {
-    expect(lookupPeakTflops('真武 810E')).toBeNull();
-    expect(lookupPeakTflops('PPU-ZW810E')).toBeNull();
-    expect(lookupPeakTflops('GP7V')).toBeNull();
+  it('★ 真武 810E / GP7V（PPU 1.1）：fp16=123 TFLOPS（BF16/FP16 稠密），fp8 仍 null', () => {
+    expect(lookupPeakTflops('真武 810E')).toBe(123);
+    expect(lookupPeakTflops('PPU-ZW810E')).toBe(123);
+    expect(lookupPeakTflops('GP7V')).toBe(123);
+    expect(lookupPeakTflops('GP7V', 'fp16')).toBe(123);
+    // fp8/FP4 无值：表中保持 null（不拿 123 填 fp8），且不再有 peakUnpublished 标志
+    const entry = _internals.GPU_PEAK_FLOPS.find((e) => e.pattern.test('GP7V'));
+    expect(entry.fp16).toBe(123);
+    expect(entry.fp8).toBeNull();
+    expect(entry.peakUnpublished).toBeFalsy();
+    // 61.5（TP32）/246（INT8）不能当 BF16
+    expect(entry.fp16).not.toBe(61.5);
+    expect(entry.fp16).not.toBe(246);
   });
 });
 
@@ -303,7 +312,7 @@ describe('buildMfuResult —— MFU 换算', () => {
     expect(r.reason).toContain('未知 GPU 型号');
   });
 
-  it('★ 真武 810E（GP7V）：原因是「峰值未公开」而不是「未知型号」', () => {
+  it('★ 真武 810E（GP7V）现在有峰值 123 → MFU 可算（推理 2×P×tokens/s ÷ 卡数×123e12）', () => {
     const r = buildMfuResult({
       prev: { timeMs: 1000, promptTokens: 0, generationTokens: 0 },
       cur: { timeMs: 3000, promptTokens: 0, generationTokens: 100 },
@@ -312,12 +321,38 @@ describe('buildMfuResult —— MFU 换算', () => {
       paramsB: 3,
       engine: 'vllm',
     });
-    expect(r.available).toBe(false);
-    expect(r.reason).toContain('未公开');
-    expect(r.reason).toContain('GP7V');
-    expect(r.reason).not.toContain('未知 GPU 型号');
-    expect(r.mfu).toBeUndefined();
+    // tokens/s = 100/2s = 50；total = 2×3e9×50/1 = 3e11；peak=123e12 → mfu=0.2439% ≈ 0.24
+    expect(r.available).toBe(true);
+    expect(r.peakTflops).toBe(123);
     expect(r.tokensPerSec).toBe(50);
+    expect(r.mfu).toBeCloseTo((2 * 3e9 * 50) / 123e12 * 100, 2);
+    expect(r.mfu).toBe(0.24);
+    expect(r.reason).toBeUndefined();
+  });
+
+  it('未知型号仍保留「峰值未公开」原因分支（表中 peakUnpublished 条目；不再点名 GP7V）', () => {
+    // 临时注入一个「已知型号但未公开峰值」占位条目，覆盖保留分支
+    const fake = { pattern: /TEST-PPU-UNPUBLISHED/i, fp16: null, fp8: null, peakUnpublished: true };
+    _internals.GPU_PEAK_FLOPS.push(fake);
+    try {
+      const r = buildMfuResult({
+        prev: { timeMs: 1000, promptTokens: 0, generationTokens: 0 },
+        cur: { timeMs: 3000, promptTokens: 0, generationTokens: 100 },
+        gpus: [{ index: 0, name: 'TEST-PPU-UNPUBLISHED', busId: 'b' }],
+        procs: [],
+        paramsB: 3,
+        engine: 'vllm',
+      });
+      expect(r.available).toBe(false);
+      expect(r.reason).toContain('未公开');
+      expect(r.reason).not.toContain('未知 GPU 型号');
+      expect(r.reason).not.toContain('GP7V');
+      expect(r.mfu).toBeUndefined();
+      expect(r.tokensPerSec).toBe(50);
+    } finally {
+      const idx = _internals.GPU_PEAK_FLOPS.indexOf(fake);
+      if (idx >= 0) _internals.GPU_PEAK_FLOPS.splice(idx, 1);
+    }
   });
 
   it('解析不出参数量且无 FLOPs 计数 → 不可用且说明原因', () => {
