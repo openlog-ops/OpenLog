@@ -19,7 +19,7 @@ import {
 } from '../pai/admission.js';
 import { readQuotaConfig } from '../pai/quota-resolve.js';
 import {
-  priorityApplicable, resolveQuotaGpuType, resolveRequestQuotaSnapshot, PRIORITY_NOT_APPLICABLE_CODE,
+  priorityApplicableForSnapshot, resolveQuotaGpuType, resolveRequestQuotaSnapshot, PRIORITY_NOT_APPLICABLE_CODE,
 } from '../pai/priority-rules.js';
 import { resolveZoneUsage, formatZoneBlock, formatZoneUnverified } from '../pai/zone-usage.js';
 import { resolveMounts, checkOutputOwnership, normalizeIds, MountError } from './mounts.js';
@@ -270,7 +270,7 @@ export async function createRequest(user, input = {}) {
    */
   // 提交时解析「申请时实际作业配额」快照（默认配额 + its gpuType）；新请求必填
   const quotaSnapshot = await resolveRequestQuotaSnapshot(process.env);
-  const priorityApplicableForQuota = priorityApplicable(quotaSnapshot.gpuType);
+  const priorityApplicableForQuota = priorityApplicableForSnapshot(quotaSnapshot);
   if (!priorityApplicableForQuota && priorityLevel !== DEFAULT_PRIORITY_LEVEL) {
     throw new RequestError(400,
       `优先级 ${priorityLevel} 不适用于当前作业配额（${quotaSnapshot.gpuType || '非 GP7V'}）：仅 GP7V 配额支持 P0/P1/P2 分级，请改选 P1 常规后重新提交。`,
@@ -739,7 +739,7 @@ export async function reviewRequest(reviewer, id, { status, note = '', createSco
           snapGpuType = await resolveQuotaGpuType({ quotaId: snapQuotaId });
           if (snapGpuType) await db.run('UPDATE app_requests SET gpu_type = ? WHERE id = ?', snapGpuType, String(id));
         }
-        snapApplicable = priorityApplicable(snapGpuType);
+        snapApplicable = priorityApplicableForSnapshot({ quotaId: snapQuotaId, gpuType: snapGpuType });
         if (pendingOverride) {
           await db.run(
             "UPDATE app_requests SET replicas = ?, gpu = ?, cpu = ?, memory = ?, hours = ?, output_path = ?, image = ?, template_id = ?, command = ?, input_path = ? WHERE id = ?",

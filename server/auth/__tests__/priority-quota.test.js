@@ -121,6 +121,19 @@ describe('★ P0/P1/P2 × quota gpuType × 快照', () => {
     expect(row.status).toBe('pending');
   });
 
+
+  it('配额已配置但 resolveQuotaGpuType 查询失败（返回空）→ fail-closed：显式 P0/P2 400 PRIORITY_NOT_APPLICABLE，默认 P1 可提交', async () => {
+    // OPENLOG_PAI_QUOTA 指向未知/非 GP7V 配额；无 env 覆盖、无凭据 → resolveQuotaGpuType 返回 ''
+    setQuota({ id: 'q-a100-unknown', gpuType: null });
+    await expect(mk(app, { priorityLevel: 'P0', replicas: 1, gpu: 8 }))
+      .rejects.toMatchObject({ status: 400, code: 'PRIORITY_NOT_APPLICABLE' });
+    await expect(mk(app, { priorityLevel: 'P2', replicas: 1, gpu: 8 }))
+      .rejects.toMatchObject({ status: 400, code: 'PRIORITY_NOT_APPLICABLE' });
+    const req = await mk(app, { priorityLevel: 'P1', replicas: 1, gpu: 4 });
+    expect(req.priorityLevel).toBe('P1');
+    expect(req.quotaId).toBe('q-a100-unknown');
+  });
+
   it('单配额不变（当前配额 == 快照）不误伤', async () => {
     setQuota({ id: 'q-gp7v', gpuType: 'GP7V' });
     const req = await mk(app, { title: 'single-quota-ok', priorityLevel: 'P0', replicas: 1, gpu: 4 });

@@ -3,7 +3,7 @@
  */
 import { describe, it, expect, beforeEach } from 'vitest';
 import {
-  buildPriorityRules, priorityApplicable, isGp7vGpuType,
+  buildPriorityRules, priorityApplicable, priorityApplicableForSnapshot, isGp7vGpuType,
   resolveQuotaGpuType, resolveRequestQuotaSnapshot, _resetQuotaGpuTypeCacheForTests,
 } from '../priority-rules.js';
 
@@ -87,5 +87,24 @@ describe('★ resolveQuotaGpuType（env 覆盖，不联网）', () => {
     const snap = await resolveRequestQuotaSnapshot(process.env);
     expect(snap.quotaId).toBe('q-a100');
     expect(snap.gpuType).toBe('A100-80G');
+  });
+});
+
+describe('★ priorityApplicableForSnapshot（配额已配置但 gpuType 未知 → fail-closed）', () => {
+  it('已配置 quotaId 且 gpuType 未知（解析失败）→ false（不回退 GP7V）', () => {
+    expect(priorityApplicableForSnapshot({ quotaId: 'q-a100-unknown', gpuType: '' })).toBe(false);
+  });
+  it('未配置配额（quotaId 空）且 gpuType 未知 → true（旧行为兼容）', () => {
+    expect(priorityApplicableForSnapshot({ quotaId: '', gpuType: '' })).toBe(true);
+  });
+  it('GP7V → true；A100-80G → false', () => {
+    expect(priorityApplicableForSnapshot({ quotaId: 'q-gp7v', gpuType: 'GP7V' })).toBe(true);
+    expect(priorityApplicableForSnapshot({ quotaId: 'q-a100', gpuType: 'A100-80G' })).toBe(false);
+  });
+  it('buildPriorityRules：配额已配置但 gpuType 未知 → applicable=false 且 message 说明无法确认机型', () => {
+    const r = buildPriorityRules({ quotaId: 'q-a100-unknown', gpuType: '' });
+    expect(r.applicable).toBe(false);
+    expect(r.p0Available).toBe(false);
+    expect(r.message).toContain('无法确认当前配额机型');
   });
 });

@@ -23,9 +23,8 @@ export function isGp7vGpuType(gpuType) {
 }
 
 /**
- * 档位是否适用：GP7V → true；明确的非 GP7V → false；
- * 未知（''，例如旧部署/无配额配置/解析失败）→ 按旧行为 GP7V 兼容（true）。
- * 调用方对「旧数据无 gpu_type」应先取当前默认配额的 gpuType 再判定，避免一律按 GP7V。
+ * 仅按 gpuType 判定档位是否适用：GP7V → true；明确非 GP7V → false；未知 '' → true（旧兼容）。
+ * 业务调用点请用 priorityApplicableForSnapshot（带 quotaId 的 fail-closed 语义）。
  */
 export function priorityApplicable(gpuType) {
   const t = String(gpuType || '').trim();
@@ -33,9 +32,23 @@ export function priorityApplicable(gpuType) {
   return isGp7vGpuType(t);
 }
 
+/**
+ * 按「申请时作业配额快照」判定档位是否适用（业务调用点用这个）：
+ * - gpuType 已知：只有 GP7V 适用；
+ * - gpuType 未知（''）：
+ *   · 未配置配额（quotaId 为空，旧部署/旧测试）→ 按旧行为 GP7V 兼容（true）
+ *   · 已配置配额但解析不到机型 → **fail-closed（false）**：绝不能在「配额真实机型未知/可能非 GP7V」时
+ *     把非 GP7V 当 GP7V 放行 P0。
+ */
+export function priorityApplicableForSnapshot({ quotaId = '', gpuType = '' } = {}) {
+  const t = String(gpuType || '').trim();
+  if (t) return isGp7vGpuType(t);
+  return !String(quotaId || '').trim();
+}
+
 /** 能力接口载荷：levels / zone / singleCap / poolCap / applicable / p0Available / policyVersion */
 export function buildPriorityRules({ quotaId = '', gpuType = '' } = {}) {
-  const applicable = priorityApplicable(gpuType);
+  const applicable = priorityApplicableForSnapshot({ quotaId, gpuType });
   const levels = applicable
     ? [
       {
@@ -63,7 +76,9 @@ export function buildPriorityRules({ quotaId = '', gpuType = '' } = {}) {
     singleCap: applicable ? { P0: P0_CARDS, P1: NORMAL_POOL_CARDS } : {},
     poolCap: applicable ? { P0: P0_CARDS, P1: NORMAL_POOL_CARDS } : {},
     defaultLevel: 'P1',
-    message: applicable ? null : '优先级：不适用（仅 GP7V 配额支持 P0/P1/P2 分级）',
+    message: applicable ? null : (String(gpuType || '').trim()
+      ? '优先级：不适用（仅 GP7V 配额支持 P0/P1/P2 分级）'
+      : `无法确认当前配额机型（${quotaId || '默认配额'}），档位分级暂不可用（仅 P1 可提交）；请检查配额配置或稍后重试`),
     notes: applicable
       ? [
         'P0/P1 均需人工审批、不抢占；P0 为 16 卡准入预留，非物理隔离',

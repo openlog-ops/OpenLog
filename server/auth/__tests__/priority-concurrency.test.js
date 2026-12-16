@@ -79,6 +79,21 @@ describe('★ D4(a) P0 并发：8+8 成功、9+8 只成功一张（占用记账�
     expect(usage.p0ActiveCount).toBe(2);
   });
 
+
+  it('多配额 env 变更：审批时 409 QUOTA_CONFIG_CHANGED 且不创建任何 job（单配额同值不触发已由 priority-quota 覆盖）', async () => {
+    process.env.OPENLOG_PAI_QUOTA = 'q-gp7v';
+    process.env.OPENLOG_PAI_QUOTA_GPU_TYPE = 'GP7V';
+    const req = await mk(app, { title: 'race-quota-changed', replicas: 1, gpu: 4, priorityLevel: 'P0' });
+    const jobsBefore = jobState.jobs.length;
+    process.env.OPENLOG_PAI_QUOTA = 'q-a100';
+    process.env.OPENLOG_PAI_QUOTA_GPU_TYPE = 'A100-80G';
+    await expect(R.reviewRequest(rootUser(), req.id, { status: 'approved', createScope: scope() }))
+      .rejects.toMatchObject({ status: 409, code: 'QUOTA_CONFIG_CHANGED' });
+    expect(jobState.jobs.length).toBe(jobsBefore);
+    const row = await db.getDb().get('SELECT status FROM app_requests WHERE id = ?', req.id);
+    expect(row.status).toBe('pending');
+  });
+
   it('9+8=17：只成功一张，另一张 P0_ZONE_FULL 被拒；只创建一个 job', async () => {
     const r1 = await mk(app, { title: 'race-9', replicas: 1, gpu: 9, priorityLevel: 'P0' });
     const r2 = await mk(app2, { title: 'race-8', replicas: 1, gpu: 8, priorityLevel: 'P0' });
