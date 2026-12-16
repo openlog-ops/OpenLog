@@ -11,12 +11,17 @@ const mocks = vi.hoisted(() => ({
   getJob: vi.fn(), getPodLogs: vi.fn(), getJobPagedLogs: vi.fn(),
   stopJob: vi.fn(), getJobEvents: vi.fn(), getJobMetrics: vi.fn(),
   resolveQuotaGpuType: vi.fn(),
+  listQuotaWorkloads: vi.fn(), getQuota: vi.fn(), listNodes: vi.fn(), listNodePods: vi.fn(), listQuotas: vi.fn(),
 }));
 vi.mock('../pai/dlc.js', () => ({
   getJob: mocks.getJob, getJobEvents: mocks.getJobEvents, getJobMetrics: mocks.getJobMetrics,
   stopJob: mocks.stopJob, getJobPagedLogs: mocks.getJobPagedLogs, getPodLogs: mocks.getPodLogs,
 }));
 vi.mock('../pai/priority-rules.js', () => ({ resolveQuotaGpuType: mocks.resolveQuotaGpuType }));
+vi.mock('../pai/quota.js', () => ({
+  getQuota: mocks.getQuota, listNodes: mocks.listNodes, listNodePods: mocks.listNodePods,
+  listQuotaWorkloads: mocks.listQuotaWorkloads, listQuotas: mocks.listQuotas,
+}));
 
 import createCloudRouter from '../routes/cloud.js';
 
@@ -109,6 +114,34 @@ describe('GET /api/cloud/aliyun/jobs/:id/mfu', () => {
       expect(r.status).toBe(502);
       expect(b.code).toBe('OperationForbidden');
       expect(b.permission).toBeTruthy();
+    } finally { await h.close(); }
+  });
+});
+
+describe('GET /api/cloud/aliyun/workloads（全部工作负载；DLC 详情入口不依赖空转）', () => {
+  it('返回 Running + 排队的 DLC/DSW（不按 idleCards 过滤），DLC 排在前面', async () => {
+    const rawWl = [
+      { WorkloadId: 'dsw-1', WorkloadName: 'dev', WorkloadType: 'dsw', WorkloadStatus: 'Running' },
+      { WorkloadId: 'dlc-running', WorkloadName: 'dlc 正常跑（空转 0）', WorkloadType: 'dlc', WorkloadStatus: 'Running' },
+      { WorkloadId: 'dlc-queued', WorkloadName: 'dlc 排队', WorkloadType: 'dlc', WorkloadStatus: 'Queuing' },
+    ];
+    const normalized = [
+      { id: 'dsw-1', name: 'dev', type: 'dsw', status: 'Running', gpuCards: 4, queuePosition: null, user: 'u0' },
+      { id: 'dlc-running', name: 'dlc 正常跑（空转 0）', type: 'dlc', status: 'Running', gpuCards: 16, queuePosition: null, user: 'u1' },
+      { id: 'dlc-queued', name: 'dlc 排队', type: 'dlc', status: 'Queuing', gpuCards: 8, queuePosition: 1, user: 'u2' },
+    ];
+    mocks.listQuotaWorkloads.mockResolvedValue({ ok: true, body: { Workloads: rawWl, TotalCount: 3 }, workloads: normalized, total: 3 });
+    const h = await start();
+    try {
+      const r = await fetch(`${h.base}/api/cloud/aliyun/workloads?quotaId=q-gp7v`);
+      const b = await r.json();
+      expect(r.status).toBe(200);
+      expect(b.ok).toBe(true);
+      expect(b.quotaId).toBe('q-gp7v');
+      expect(b.workloads.map((w) => w.id)).toEqual(['dlc-queued', 'dlc-running', 'dsw-1']);
+      expect(b.workloads.find((w) => w.id === 'dlc-running')).toMatchObject({ type: 'dlc', status: 'Running', gpuCards: 16 });
+      expect(b.workloads.find((w) => w.id === 'dlc-queued').queuePosition).toBe(1);
+      expect(mocks.listQuotaWorkloads).toHaveBeenCalled();
     } finally { await h.close(); }
   });
 });

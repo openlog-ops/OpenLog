@@ -227,7 +227,7 @@ export default function JobDrawer({ jobId, onClose }: { jobId: string; onClose: 
             </div>
             {mfu.available && mfu.mfu != null && (
               <p className="text-[10px] text-dark-500">
-                训练 6× 公式 · 峰值 {mfu.peakTflops ?? '—'} TFLOPS · P {mfu.paramsActiveB ?? '—'} B（
+                训练 6× 公式 · 峰值 {mfu.peakTflops ?? '—'} TFLOPS · dtype {mfu.dtype ? mfu.dtype : '未知（按 bf16 峰值算）'} · P {mfu.paramsActiveB ?? '—'} B（
                 {mfu.paramsSource === 'line' ? '日志行内 params_active' : mfu.paramsSource === 'table' ? '模型参数表' : mfu.paramsSource === 'name' ? '模型名解析' : '未知来源'}）
               </p>
             )}

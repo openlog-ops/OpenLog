@@ -12,6 +12,8 @@ const CLOUD = read('server/routes/cloud.js');
 const DRAWER = read('client/src/pages/cloud/JobDrawer.tsx');
 const INDEX = read('server/index.js');
 const TM = read('server/pai/training-mfu.js');
+const CLOUD_PAGE = read('client/src/pages/Cloud.tsx');
+const ALL_WL = read('client/src/pages/cloud/AllWorkloadsSection.tsx');
 
 describe('DLC 训练 MFU', () => {
   it('新路由 GET /api/cloud/aliyun/jobs/:id/mfu：getJob→getPodLogs→evaluateTrainingMfu，缺 X 时不写 0', () => {
@@ -52,5 +54,31 @@ describe('DLC 训练 MFU', () => {
     expect(TM).toContain('6 * p.value * 1e9 * tps');
     expect(TM).toMatch(/QWEN4_PERF/);
     expect(TM).toContain('parsePerfSamples');
+  });
+});
+
+describe('DLC 的 JobDrawer 入口不依赖空转（2026-12-16 阻塞修复）', () => {
+  it('新增 GET /api/cloud/aliyun/workloads（ListQuotaWorkloads 全部工作负载，不按空转过滤）', () => {
+    expect(CLOUD).toContain("router.get('/api/cloud/aliyun/workloads'");
+    expect(CLOUD).toContain('readScheduleWorkloads(scope)');
+  });
+
+  it('Cloud 页加载全部工作负载并渲染 AllWorkloadsSection：onOpenJob=setJobFor / onOpenDsw=setDetailFor', () => {
+    expect(CLOUD_PAGE).toContain('/api/cloud/aliyun/workloads');
+    expect(CLOUD_PAGE).toContain('<AllWorkloadsSection');
+    expect(CLOUD_PAGE).toContain('onOpenJob={setJobFor}');
+    expect(CLOUD_PAGE).toContain('onOpenDsw={setDetailFor}');
+  });
+
+  it('AllWorkloadsSection 每行都有详情按钮（DLC→onOpenJob、DSW→onOpenDsw），不按空转卡过滤', () => {
+    expect(ALL_WL).toContain('data-testid="all-workloads"');
+    expect(ALL_WL).toContain('data-testid={`all-workload-detail-${w.id}`}');
+    expect(ALL_WL).toContain('onOpenJob(w.id)');
+    expect(ALL_WL).toContain('onOpenDsw(w.id)');
+    expect(ALL_WL).not.toContain('idleCards');
+  });
+
+  it('JobDrawer：dtype 缺省时显示「未知（按 bf16 峰值算）」，不显示空', () => {
+    expect(DRAWER).toContain("mfu.dtype ? mfu.dtype : '未知（按 bf16 峰值算）'");
   });
 });

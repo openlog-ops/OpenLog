@@ -27,6 +27,7 @@ import ReportHistory from './cloud/ReportHistory';
 import { renderMarkdownToHtml } from '../utils/markdown';
 import InstanceDrawer from './cloud/InstanceDrawer';
 import JobDrawer from './cloud/JobDrawer';
+import AllWorkloadsSection, { type WorkloadRow } from './cloud/AllWorkloadsSection';
 import AllocationPlan from './cloud/AllocationPlan';
 import { useRole } from '../hooks/useRole';
 import { Bar, MetricCardSkeleton, TableSkeleton, SectionSkeleton } from './cloud/Skeleton';
@@ -290,6 +291,26 @@ export default function CloudPage() {
    */
   const [activeTab, setActiveTab] = useState<'govern' | 'attrib'>('govern');
   const [actionMsg, setActionMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  /** 全部工作负载（不按空转卡过滤）—— DLC 的 JobDrawer 稳定入口 */
+  const [allWorkloads, setAllWorkloads] = useState<WorkloadRow[] | null>(null);
+  const [allWorkloadsLoading, setAllWorkloadsLoading] = useState(false);
+  const [allWorkloadsErr, setAllWorkloadsErr] = useState('');
+
+  const loadAllWorkloads = useCallback(async () => {
+    setAllWorkloadsLoading(true); setAllWorkloadsErr('');
+    try {
+      const qs = quota ? `?${quotaQS}` : '';
+      const r = await apiFetch<{ ok?: boolean; workloads?: WorkloadRow[] }>(`/api/cloud/aliyun/workloads${qs}`);
+      setAllWorkloads(r.workloads || []);
+    } catch (e) {
+      setAllWorkloadsErr(e instanceof Error ? e.message : String(e));
+      setAllWorkloads(null);
+    } finally {
+      setAllWorkloadsLoading(false);
+    }
+  }, [quota, quotaQS]);
+
+  useEffect(() => { void loadAllWorkloads(); }, [loadAllWorkloads]);
 
   /**
    * 拉集群状态。
@@ -1064,6 +1085,16 @@ export default function CloudPage() {
           >{t.label}</button>
         ))}
       </div>
+
+      {/* 全部工作负载（Running + 排队，与空转无关）：DLC 的 JobDrawer 稳定入口，不依赖归因表「有空转卡」 */}
+      <AllWorkloadsSection
+        rows={allWorkloads}
+        loading={allWorkloadsLoading}
+        error={allWorkloadsErr}
+        onRefresh={() => { void loadAllWorkloads(); }}
+        onOpenJob={setJobFor}
+        onOpenDsw={setDetailFor}
+      />
 
       <div hidden={activeTab !== 'govern'}><AllocationPlan /></div>
       <div hidden={activeTab !== 'govern'}><PriorityRulesCard /></div>

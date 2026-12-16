@@ -18,6 +18,8 @@
  * - P 来源优先级：日志行内 `params_active` → MODEL_ACTIVE_PARAMS_B 表 → 解析模型名 → 缺 P
  *   （来源会标记为 line/table/name；name 仅由名字推断，UI 应提示待确认）
  * - 缺卡数 / 缺 P / 缺峰值 → 不给 mfu（不写 0）；tokens/s 仍照常给（它不需要峰值/P）
+ * - **dtype 缺省 = bf16 口径**（训练默认 BF16）：日志没写 dtype 时按峰值表 fp16 列（=BF16/FP16 稠密）计算，
+ *   缺省不算「缺峰值」；写了 fp8 则必须查 fp8 列，查不到（如 GP7V 无 FP8 峰值）→ 缺峰值（不回退 fp16）
  * - 去重：同一 run 内同一 step 后到覆盖（同一批日志可能重复行）；step 回退视为重启，开新 run；
  *   MFU/tok/s 只按**最新 run** 计算，不混合重启前的数据。
  * - 「按 (jobId, step) 去重」在调用方按窗口计算时由本函数的 step 去重保证；
@@ -164,7 +166,13 @@ export function resolveActiveParamsB({ paramsActiveB = null, model = '' } = {}) 
   return { value: null, source: null };
 }
 
-/** 日志行 dtype → 峰值表查询用 dtype：缺省/bf16/fp16 → fp16 列；fp8 → fp8 列；其它原样（查不到即缺峰值） */
+/**
+ * 日志行 dtype → 峰值表查询用 dtype：
+ *   · 缺省（''）→ 按训练默认 **bf16** 口径 → fp16 列（表里 fp16 列 = BF16/FP16 稠密峰值）
+ *   · bf16/bfloat16/fp16/float16/half → fp16 列
+ *   · 含 fp8（fp8/float8/fp8e4m3/fp8e5m2）→ fp8 列；表里没有 fp8 峰值 → null（缺峰值，不回退 fp16）
+ *   · 其它（fp32/fp4 等表里无峰值列）→ 原样传，lookup 得 null → 缺峰值
+ */
 function peakDtypeFor(dtype) {
   const d = String(dtype || '').trim().toLowerCase();
   if (!d) return 'fp16';

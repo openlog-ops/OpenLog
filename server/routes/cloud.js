@@ -1825,6 +1825,41 @@ export default function createCloudRouter({ ensureSettings, saveSettings, getTsd
     res.json({ ...base, podId, quotaId, gpuName, ...ev });
   });
 
+  /**
+   * 全部工作负载（Running + 排队，**不按空转卡过滤**）—— 给 DLC 的 JobDrawer 一个稳定入口。
+   *
+   * 为什么需要：归因表只列「有空转卡」的 workload，正常跑（空转卡=0）的 DLC 进不去，
+   * 用户就看不到训练任务的详情/日志/训练 MFU。这里直接读 ListQuotaWorkloads（多页合并）。
+   * 只读，不动任何任务。
+   */
+  router.get('/api/cloud/aliyun/workloads', async (req, res) => {
+    if (isDemoMode()) return res.status(409).json(DEMO_DISABLED);
+    const rq = resolveQuota({ query: req.query });
+    if (!rq.ok) return res.status(400).json({ ok: false, code: rq.code, error: rq.error });
+    const cred = credentialsFromEnv();
+    if (!cred) return res.status(409).json({ ok: false, code: 'NO_CREDENTIALS', error: '没有可用的云凭证' });
+    const scope = {
+      credentials: cred,
+      quotaId: rq.quotaId,
+      regionId: String(process.env.OPENLOG_PAI_REGION || req.query.regionId || 'cn-wulanchabu'),
+    };
+    const r = await readScheduleWorkloads(scope);
+    const workloads = (r.workloads || [])
+      .filter((w) => w && w.id)
+      .map((w) => ({
+        id: String(w.id),
+        name: String(w.name || ''),
+        type: String(w.type || '').toLowerCase(),
+        status: String(w.status || ''),
+        gpuCards: Number(w.gpuCards) || 0,
+        queuePosition: w.queuePosition ?? null,
+        user: w.user || '',
+        quotaId: rq.quotaId,
+      }))
+      .sort((a, b) => (a.type === 'dlc' ? 0 : 1) - (b.type === 'dlc' ? 0 : 1) || a.id.localeCompare(b.id));
+    res.json({ ok: true, quotaId: rq.quotaId, workloads, complete: r.complete, fetchedAt: new Date().toISOString() });
+  });
+
   // ── 导入控制台文本 ──
   router.post('/api/cloud/aliyun/import', (req, res) => {
     if (isDemoMode()) return res.status(409).json(DEMO_DISABLED);
