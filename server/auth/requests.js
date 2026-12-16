@@ -125,7 +125,7 @@ export function publicRequest(row, extra = {}) {
     memory: Number(row.memory) || 0,
     hours: row.hours == null ? null : Number(row.hours),
     priority: Number(row.priority) === 1,
-    status: ['pending', 'approved', 'rejected', 'expired'].includes(row.status) ? row.status : 'pending',
+    status: ['pending', 'approved', 'rejected', 'expired', 'withdrawn'].includes(row.status) ? row.status : 'pending',
     reviewerId: row.reviewer_id || null,
     reviewerName: extra.reviewerName || '',
     reviewNote: row.review_note || '',
@@ -137,7 +137,7 @@ export function publicRequest(row, extra = {}) {
      * 只对「已处理」的单有意义：待审的单没有结果可看。
      * 为 null 表示申请人还没看过结果 —— 前端据此显示提示。
      */
-    unseen: row.status !== 'pending' && row.user_seen_at == null,
+    unseen: row.status !== 'pending' && row.status !== 'withdrawn' && row.user_seen_at == null,
     /** 批准后真实创建出来的 DLC 任务 ID；为空表示还没创建或创建失败 */
     workloadId: row.workload_id || null,
     /** 创建失败的原因（审批已回滚时保留，便于排查） */
@@ -368,7 +368,7 @@ export async function listRequests(user, { status = '', q = '' } = {}) {
     where.push('r.user_id = ?');
     params.push(String(user.id));
   }
-  if (['pending', 'approved', 'rejected', 'expired'].includes(status)) {
+  if (['pending', 'approved', 'rejected', 'expired', 'withdrawn'].includes(status)) {
     where.push('r.status = ?');
     params.push(status);
   } else if (status === 'handled') {
@@ -398,12 +398,12 @@ export async function listRequests(user, { status = '', q = '' } = {}) {
 
 /** 各状态计数（与 listRequests 同一可见范围：root 全部；其它人只看自己） */
 export async function requestCounts(user) {
-  if (!isDbReady()) return { pending: 0, approved: 0, rejected: 0, expired: 0, handled: 0, total: 0 };
+  if (!isDbReady()) return { pending: 0, approved: 0, rejected: 0, expired: 0, withdrawn: 0, handled: 0, total: 0 };
   const params = [];
   let where = '';
   if (user.role !== 'root') { where = 'WHERE user_id = ?'; params.push(String(user.id)); }
   const rows = await getDb().all(`SELECT status AS s, COUNT(*) AS n FROM app_requests ${where} GROUP BY status`, ...params);
-  const counts = { pending: 0, approved: 0, rejected: 0, expired: 0, handled: 0, total: 0 };
+  const counts = { pending: 0, approved: 0, rejected: 0, expired: 0, withdrawn: 0, handled: 0, total: 0 };
   for (const r of rows || []) {
     const n = Number(r.n) || 0;
     counts.total += n;
@@ -411,6 +411,7 @@ export async function requestCounts(user) {
     else if (r.s === 'approved') counts.approved += n;
     else if (r.s === 'rejected') counts.rejected += n;
     else if (r.s === 'expired') counts.expired += n;
+    else if (r.s === 'withdrawn') counts.withdrawn += n;
   }
   counts.handled = counts.total - counts.pending;
   return counts;
@@ -982,21 +983,28 @@ export async function markSeen(user, ids) {
   return n;
 }
 
-/** 申请人撤回（仅本人 + 仅待审） */
+/** 申请人撤回（仅本人 + 仅待审）—— 软删除：保留申请行，状态置 withdrawn。 */
 export async function withdrawRequest(user, id) {
-  const rows = await getDb().all('SELECT * FROM app_requests WHERE id = ?', String(id || ''));
-  const row = rows?.[0];
-  if (!row) throw new RequestError(404, '申请不存在', 'NOT_FOUND');
-  if (row.user_id !== String(user.id)) throw new RequestError(403, '只能撤回自己的申请', 'FORBIDDEN');
-  if (row.status !== 'pending') throw new RequestError(409, '已处理的申请不能撤回', 'ALREADY_REVIEWED');
-  {
+  return withTransaction(async (db) => {
+    const rows = await db.all('SELECT * FROM app_requests WHERE id = ?', String(id || ''));
+    const row = rows?.[0];
+    if (!row) throw new RequestError(404, '申请不存在', 'NOT_FOUND');
+    if (row.user_id !== String(user.id)) throw new RequestError(403, '只能撤回自己的申请', 'FORBIDDEN');
+    if (row.status !== 'pending') throw new RequestError(409, '已处理的申请不能撤回', 'ALREADY_REVIEWED');
+    const upd = await db.run(
+      "UPDATE app_requests SET status = 'withdrawn' WHERE id = ? AND status = 'pending'",
+      String(id),
+    );
+    if (!(Number(upd?.changes) > 0)) {
+      throw new RequestError(409, '该申请已处理，撤回未生效，请刷新', 'ALREADY_REVIEWED');
+    }
     await appendRequestEvent({
       requestId: String(id), action: 'withdraw', actorId: user.id,
       actorName: user.displayName || user.username || '', fromStatus: 'pending', toStatus: 'withdrawn',
+      db,
     });
-  }
-  await getDb().run('DELETE FROM app_requests WHERE id = ?', String(id));
-  return true;
+    return true;
+  });
 }
 
 export { findById };

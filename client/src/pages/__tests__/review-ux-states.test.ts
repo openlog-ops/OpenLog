@@ -89,3 +89,38 @@ describe('申请页 · 状态展示', () => {
     expect(APPLY).toMatch(/表单内容已保留，修改后可再次提交/);
   });
 });
+
+describe('P3 A/C/D/F（Apply / Review）', () => {
+  it('A Apply 错误态分层：独立加载错误块 + 重新加载 + 挂载失败块 + 表单提示按内容', () => {
+    expect(APPLY).toMatch(/apply-load-error/);
+    expect(APPLY).toMatch(/申请信息加载失败/);
+    expect(APPLY).toMatch(/重新加载/);
+    expect(APPLY).toMatch(/apply-mounts-error/);
+    expect(APPLY).toMatch(/挂载清单加载失败/);
+    expect(APPLY).toMatch(/formHasContent/);
+    expect(APPLY).toMatch(/loadMounts/);
+  });
+
+  it('A/C Apply：应用内撤回确认 + withdrawn 五态 + 驳回理由', () => {
+    expect(APPLY).not.toMatch(/window\.confirm/);
+    expect(APPLY).toMatch(/withdraw-confirm-dialog/);
+    expect(APPLY).toMatch(/记录保留为已撤回/);
+    expect(APPLY).toMatch(/withdrawn: \{ label: '已撤回'/);
+    expect(APPLY).toMatch(/驳回理由/);
+    expect(APPLY).toMatch(/withdrawingId/);
+  });
+
+  it('C Review：withdrawn 展示「已撤回」', () => {
+    expect(REVIEW).toMatch(/withdrawn/);
+    expect(REVIEW).toMatch(/已撤回/);
+  });
+
+  it('D/F Review 事件时间线：筛选分页 + 失败态 + 旧数据边界', () => {
+    expect(REVIEW).toMatch(/review-events-filters/);
+    expect(REVIEW).toMatch(/review-events-pager/);
+    expect(REVIEW).toMatch(/review-events-error/);
+    expect(REVIEW).toMatch(/review-events-empty/);
+    expect(REVIEW).toMatch(/当前筛选下没有动作记录/);
+    expect(REVIEW).toMatch(/isLegacyRequest\(selected\.createdAt\)/);
+  });
+});

@@ -154,7 +154,7 @@ export default function AdminPanel({ open, onClose }: { open: boolean; onClose: 
           {active === 'account' && <PasswordSection />}
           {active === 'users' && isRoot && <UserSection />}
           {active === 'org' && isRoot && <OrgRoleSection />}
-          {active === 'review' && isRoot && <ReviewSection />}
+          {active === 'review' && isRoot && <ReviewSection onNavigate={onClose} />}
         </div>
       </div>
       </div>

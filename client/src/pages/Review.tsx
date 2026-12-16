@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Check, ClipboardCheck, Loader2, RefreshCw, X } from 'lucide-react';
 import { apiFetch, apiJson } from '../api/client';
+import {
+  EVENT_FILTERS, EVENT_PAGE_SIZE, eventActionLabel, filterEvents, paginateEvents, isLegacyRequest,
+  type EventFilterKey,
+} from '../utils/requestEvents';
 
 /**
  * 算力审批复核台（`/review`）。
@@ -34,7 +38,7 @@ interface Row {
   memory: number;
   hours: number | null;
   outputPath?: string;
-  status: 'pending' | 'approved' | 'rejected' | 'expired';
+  status: 'pending' | 'approved' | 'rejected' | 'expired' | 'withdrawn';
   reviewerName?: string;
   priorityLevel?: string;
   priority?: boolean;
@@ -133,6 +137,11 @@ export default function Review() {
   const [counts, setCounts] = useState<RequestCounts | null>(null);
   const [q, setQ] = useState('');
   const [events, setEvents] = useState<RequestEvent[]>([]);
+  const [eventsLoading, setEventsLoading] = useState(false);
+  const [eventsError, setEventsError] = useState<string | null>(null);
+  const [eventsRetryTick, setEventsRetryTick] = useState(0);
+  const [eventFilter, setEventFilter] = useState<EventFilterKey>('all');
+  const [eventPage, setEventPage] = useState(1);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -164,20 +173,32 @@ export default function Review() {
 
   useEffect(() => { void load(); }, [load]);
 
-  /** 选中「审批记录」时拉动作流水（谁在什么时候批/驳） */
+  /** 选中「审批记录」时拉动作流水（谁在什么时候批/驳）—— 区分加载中 / 失败 / 真实为空 */
   useEffect(() => {
     let alive = true;
-    if (!selectedId || filter !== 'handled') { setEvents([]); return; }
+    setEventFilter('all');
+    setEventPage(1);
+    if (!selectedId || filter !== 'handled') { setEvents([]); setEventsError(null); setEventsLoading(false); return; }
+    setEvents([]);
+    setEventsError(null);
+    setEventsLoading(true);
     void (async () => {
       try {
         const r = await apiFetch<{ events?: RequestEvent[] }>(`/api/requests/${encodeURIComponent(selectedId)}/events`);
         if (alive) setEvents(r.events || []);
-      } catch { if (alive) setEvents([]); }
+      } catch (err) {
+        // 失败不能伪装成「历史数据」空态：保留已加载行并展示失败 + 重试
+        if (alive) setEventsError(err instanceof Error ? err.message : String(err));
+      } finally {
+        if (alive) setEventsLoading(false);
+      }
     })();
     return () => { alive = false; };
-  }, [selectedId, filter]);
+  }, [selectedId, filter, eventsRetryTick]);
 
   const selected = useMemo(() => rows.find((r) => r.id === selectedId) || null, [rows, selectedId]);
+  const filteredEvents = useMemo(() => filterEvents(events, eventFilter), [events, eventFilter]);
+  const eventPageInfo = useMemo(() => paginateEvents(filteredEvents, eventPage, EVENT_PAGE_SIZE), [filteredEvents, eventPage]);
 
   // 切换选中单子时重置三块结论
   useEffect(() => {
@@ -385,7 +406,8 @@ export default function Review() {
                 {r.userName} · {r.orgName || '无组织'} · {r.totalCards} 卡 · {r.priorityLevel || 'P1'} · {r.status === 'pending' ? '待审批'
                   : r.status === 'approved' ? '已批准'
                     : r.status === 'expired' ? '已过期'
-                      : '已驳回'}
+                      : r.status === 'withdrawn' ? '已撤回'
+                        : '已驳回'}
                   {r.reviewerName ? ` · 审批人 ${r.reviewerName}` : ''}
               </span>
                 {r.status !== 'pending' && (
@@ -420,7 +442,7 @@ export default function Review() {
                     </p>
                   </div>
                   <dl className="grid grid-cols-2 gap-x-4 gap-y-1">
-                    <div><dt className="text-dark-500">结论</dt><dd>{selected.status === 'approved' ? '已批准' : selected.status === 'expired' ? '已过期' : '已驳回'}</dd></div>
+                    <div><dt className="text-dark-500">结论</dt><dd>{selected.status === 'approved' ? '已批准' : selected.status === 'expired' ? '已过期' : selected.status === 'withdrawn' ? '已撤回' : '已驳回'}</dd></div>
                     <div><dt className="text-dark-500">审批时间</dt><dd>{fmt(selected.reviewedAt)}</dd></div>
                     <div><dt className="text-dark-500">审批人</dt><dd>{selected.reviewerName || '—'}</dd></div>
                     <div><dt className="text-dark-500">{selected.status === 'rejected' ? '驳回理由' : '审批意见'}</dt><dd>{selected.reviewNote || '—'}</dd></div>
@@ -429,18 +451,72 @@ export default function Review() {
                   </dl>
                   {selected.createError && <p className="text-red-300">创建失败：{selected.createError}</p>}
                   <div className="border-t border-dark-700/60 pt-2">
-                    <p className="mb-1 text-dark-400">审批动作流水</p>
-                    {events.length === 0 ? <p className="text-[11px] text-dark-500" data-testid="review-events-legacy">事件流水自 2026-12-16 起记录，此申请为历史数据；最终状态见上方</p> : (
-                      <ul className="space-y-1" data-testid="review-events">
-                        {events.map((ev) => (
-                          <li key={ev.id} className="text-[11px] text-dark-300">
-                            <span className="font-mono text-dark-500">{fmt(ev.at)}</span> · {ev.action} · {ev.actorName || '—'}
-                            {ev.note ? ` · ${ev.note}` : ''}
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </div>
+                      <p className="mb-1 text-dark-400">审批动作流水</p>
+                      {eventsLoading ? (
+                        <p data-testid="review-events-loading" className="flex items-center gap-1 text-[11px] text-dark-500">
+                          <Loader2 className="h-3 w-3 animate-spin" />流水加载中…
+                        </p>
+                      ) : eventsError ? (
+                        <div data-testid="review-events-error" role="alert" className="text-[11px] text-amber-300">
+                          流水加载失败：{eventsError}
+                          <button type="button" className="ml-2 underline hover:text-amber-100"
+                            onClick={() => setEventsRetryTick((t) => t + 1)}>重试</button>
+                        </div>
+                      ) : events.length === 0 ? (
+                        isLegacyRequest(selected.createdAt) ? (
+                          <p className="text-[11px] text-dark-500" data-testid="review-events-legacy">事件流水自 2026-12-16 起记录，此申请为历史数据；最终状态见上方</p>
+                        ) : (
+                          <p className="text-[11px] text-dark-500" data-testid="review-events-empty">暂无事件流水，最终状态见上方</p>
+                        )
+                      ) : (
+                        <div>
+                          <div className="mb-1.5 flex flex-wrap gap-1" data-testid="review-events-filters">
+                            {EVENT_FILTERS.map((f) => (
+                              <button
+                                key={f.key}
+                                type="button"
+                                data-testid={`review-events-filter-${f.key}`}
+                                aria-pressed={eventFilter === f.key}
+                                onClick={() => { setEventFilter(f.key); setEventPage(1); }}
+                                className={`rounded border px-1.5 py-0.5 text-[10px] transition-colors ${
+                                  eventFilter === f.key
+                                    ? 'border-accent-500/50 bg-accent-500/15 text-accent-200'
+                                    : 'border-dark-700 text-dark-400 hover:bg-dark-800'
+                                }`}
+                              >
+                                {f.label}
+                              </button>
+                            ))}
+                          </div>
+                          <p className="mb-1 text-[10px] text-dark-500" data-testid="review-events-count">
+                            共 {events.length} 条{eventFilter !== 'all' ? ` · 当前筛选 ${filteredEvents.length} 条` : ''}
+                          </p>
+                          {filteredEvents.length === 0 ? (
+                            <p className="text-[11px] text-dark-500" data-testid="review-events-empty-filter">当前筛选下没有动作记录</p>
+                          ) : (
+                            <ul className="space-y-1" data-testid="review-events">
+                              {eventPageInfo.items.map((ev) => (
+                                <li key={ev.id} className="text-[11px] text-dark-300">
+                                  <span className="font-mono text-dark-500">{fmt(ev.at ?? null)}</span> · {eventActionLabel(ev.action)} · {ev.actorName || '—'}
+                                  {ev.note ? ` · ${ev.note}` : ''}
+                                  {ev.workloadId ? ` · workloadId ${ev.workloadId}` : ''}
+                                  {(ev.errorCode || ev.errorMessage) ? ` · 错误 ${[ev.errorCode, ev.errorMessage].filter(Boolean).join(' ')}` : ''}
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                          {eventPageInfo.pages > 1 && (
+                            <div className="mt-1.5 flex items-center gap-2 text-[10px] text-dark-500" data-testid="review-events-pager">
+                              <span>第 {eventPageInfo.page}/{eventPageInfo.pages} 页</span>
+                              <button type="button" className="underline disabled:opacity-40" disabled={eventPageInfo.page <= 1}
+                                onClick={() => setEventPage(eventPageInfo.page - 1)}>上一页</button>
+                              <button type="button" className="underline disabled:opacity-40" disabled={eventPageInfo.page >= eventPageInfo.pages}
+                                onClick={() => setEventPage(eventPageInfo.page + 1)}>下一页</button>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
                 </div>
               )}
               <div hidden={selected.status !== 'pending'}>

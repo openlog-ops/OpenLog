@@ -29,7 +29,7 @@ interface Row {
   memory: number;
   hours: number | null;
   priority: boolean;
-  status: 'pending' | 'approved' | 'rejected' | 'expired';
+  status: 'pending' | 'approved' | 'rejected' | 'expired' | 'withdrawn';
   reviewNote: string;
   createdAt: number | null;
   reviewedAt: number | null;
@@ -87,6 +87,8 @@ const STATUS: Record<Row['status'], { label: string; cls: string }> = {
    * 申请人要做的就是重新提交，没有别的含义。
    */
   expired: { label: '已过期', cls: 'border-dark-600 text-dark-400' },
+  /** 已撤回（软删保留行）：中性色，不是失败也不是通过 */
+  withdrawn: { label: '已撤回', cls: 'border-dark-600 text-dark-400' },
 };
 
 const input = 'w-full rounded-lg border border-dark-700 bg-dark-950 px-3 py-2 text-sm text-dark-100 outline-none focus:border-emerald-500/60';
@@ -101,6 +103,14 @@ export default function ApplyPage() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  /** 资格 / 申请列表加载失败（独立于 msg：加载错误不显示「表单内容已保留」） */
+  const [loadError, setLoadError] = useState<string | null>(null);
+  /** 挂载清单加载失败（表单仍可用） */
+  const [mountsError, setMountsError] = useState<string | null>(null);
+  /** 正在撤回的申请 id（按行禁用 + 进度文案） */
+  const [withdrawingId, setWithdrawingId] = useState<string | null>(null);
+  /** 应用内撤回确认弹层（不用浏览器原生确认框） */
+  const [confirmWithdrawId, setConfirmWithdrawId] = useState<string | null>(null);
   const [form, setForm] = useState({
     title: '', purpose: '', replicas: '1', gpu: '8', cpu: '64', memory: '512', hours: '',
     // P1-2：DLC 训练必须声明输出路径，否则产物随容器销毁
@@ -125,21 +135,17 @@ export default function ApplyPage() {
 
   const load = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
-      const [e, r, m] = await Promise.all([
+      const [e, r] = await Promise.all([
         apiFetch<Eligibility>('/api/requests/eligibility'),
         apiFetch<{ requests: Row[] }>('/api/requests'),
-        /**
-         * 挂载清单单独一个请求：属于「可选资源目录」，与申请列表无关。
-         * 拉失败不让整页报错 —— 还没配任何挂载时返回空列表是正常状态。
-         */
-        apiFetch<{ mounts: Mount[] }>('/api/mounts').catch(() => ({ mounts: [] as Mount[] })),
       ]);
       setElig(e);
       setRows(r.requests || []);
-      setMounts(m.mounts || []);
     } catch (err) {
-      setMsg({ ok: false, text: err instanceof Error ? err.message : String(err) });
+      // 加载失败是独立错误态：不把「资格未知 / 列表未知」渲染成空态或不可申请
+      setLoadError(err instanceof Error ? err.message : String(err));
     } finally {
       setLoading(false);
       // 加载完后同步侧栏角标（提交新单/审批状态变化都会走到这里）
@@ -147,7 +153,21 @@ export default function ApplyPage() {
     }
   }, []);
 
-  useEffect(() => { void load(); }, [load]);
+  /**
+   * 挂载清单单独一个请求：属于「可选资源目录」，拉失败不让整页报错。
+   * 但要与「当前没有可用挂载」区分（挂载区显示失败 + 重试，表单仍可用）。
+   */
+  const loadMounts = useCallback(async () => {
+    setMountsError(null);
+    try {
+      const m = await apiFetch<{ mounts: Mount[] }>('/api/mounts');
+      setMounts(m.mounts || []);
+    } catch (err) {
+      setMountsError(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
+
+  useEffect(() => { void load(); void loadMounts(); }, [load, loadMounts]);
 
   /** 规则检查：不调模型，立即返回 */
   const runCheck = async (explain = false) => {
@@ -203,15 +223,28 @@ export default function ApplyPage() {
   };
 
   const withdraw = async (id: string) => {
-    if (!window.confirm('撤回这张申请？')) return;
-    setBusy(true);
-    try { await apiJson(`/api/requests/${id}`, 'DELETE'); await load(); }
-    catch (err) { setMsg({ ok: false, text: err instanceof Error ? err.message : String(err) }); }
-    finally { setBusy(false); }
+    setWithdrawingId(id);
+    setMsg(null);
+    try {
+      await apiJson(`/api/requests/${id}`, 'DELETE');
+      setMsg({ ok: true, text: '申请已撤回' });
+      await load();
+    } catch (err) {
+      // 失败保留该行，提示原始错误
+      setMsg({ ok: false, text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setWithdrawingId(null);
+      setConfirmWithdrawId(null);
+    }
   };
 
   const totalCards = Number(form.replicas) * Number(form.gpu) || 0;
   const pending = rows.filter((r) => r.status === 'pending');
+  /** 表单是否有用户填写的内容（用于「表单内容已保留」提示，避免空表也提示） */
+  const formHasContent = Boolean(
+    form.title || form.purpose || form.hours || form.outputPath || form.image || form.templateId
+    || form.command || form.inputPath || form.mountIds.length,
+  );
 
   /**
    * 有结果但还没看过的申请。
@@ -251,11 +284,18 @@ export default function ApplyPage() {
         <p className="mt-1 text-dark-400">说明要做什么、需要多少卡，平台审批后为你开资源。</p>
       </header>
 
+      {loadError ? (
+        <section role="alert" data-testid="apply-load-error" className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+          申请信息加载失败：{loadError}
+          <button type="button" onClick={() => void load()} className="ml-2 underline hover:text-amber-100">重新加载</button>
+        </section>
+      ) : (
+      <>
       {msg && (
         <p role="status" className={`rounded-lg border px-3 py-2 text-xs ${msg.ok ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300' : 'border-amber-500/40 bg-amber-500/10 text-amber-300'}`}>
           {msg.text}
           {/* 失败时告诉人「表单内容还在」—— 否则会以为要重新填一遍 */}
-          {!msg.ok && elig?.eligible && <span className="ml-1 text-dark-400">（表单内容已保留，修改后可再次提交）</span>}
+          {!msg.ok && elig?.eligible && formHasContent && <span className="ml-1 text-dark-400">（表单内容已保留，修改后可再次提交）</span>}
         </p>
       )}
 
@@ -271,8 +311,8 @@ export default function ApplyPage() {
                 {unseenRows.map((r) => (
                   <li key={r.id} className="text-xs">
                     <span className="text-dark-200">{r.title}</span>
-                    <span className={r.status === 'approved' ? 'ml-2 text-emerald-300' : 'ml-2 text-red-300'}>
-                      {r.status === 'approved' ? '已批准' : '未通过'}
+                    <span className={r.status === 'approved' ? 'ml-2 text-emerald-300' : r.status === 'rejected' ? 'ml-2 text-red-300' : 'ml-2 text-dark-400'}>
+                      {STATUS[r.status].label}
                     </span>
                     <span className="ml-2 text-dark-500">
                       {r.replicas} × {r.gpu} 卡{r.reviewNote ? ` · ${r.reviewNote}` : ''}
@@ -385,7 +425,12 @@ export default function ApplyPage() {
 
           <div>
             <span className={label}>授权挂载（可多选）</span>
-            {mounts.length === 0 ? (
+            {mountsError ? (
+                <p role="alert" data-testid="apply-mounts-error" className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+                  挂载清单加载失败：{mountsError}
+                  <button type="button" onClick={() => void loadMounts()} className="ml-2 underline hover:text-amber-100">重试</button>
+                </p>
+              ) : mounts.length === 0 ? (
               <p className="rounded-lg border border-dark-700/60 px-3 py-2 text-[11px] text-dark-500">
                 当前没有可用的挂载。需要管理员先配置 NAS 或 OSS 挂载，之后这里才会出现可选项。
               </p>
@@ -529,20 +574,36 @@ export default function ApplyPage() {
               {r.purpose && <p className="mt-1 text-dark-500">{r.purpose}</p>}
               <p className="mt-1 text-[10px] text-dark-600">提交 {fmt(r.createdAt)}{r.reviewedAt ? ` · 处理 ${fmt(r.reviewedAt)}` : ''}</p>
               {r.reviewNote && (
-                <p className={`mt-1 flex items-start gap-1 text-[11px] ${r.status === 'approved' ? 'text-emerald-300' : 'text-red-300'}`}>
-                  <Check className="mt-0.5 h-3 w-3 shrink-0" />审批意见：{r.reviewNote}
+                <p className={`mt-1 flex items-start gap-1 text-[11px] ${r.status === 'approved' ? 'text-emerald-300' : r.status === 'rejected' ? 'text-red-300' : 'text-dark-400'}`}>
+                  <Check className="mt-0.5 h-3 w-3 shrink-0" />{r.status === 'rejected' ? '驳回理由' : '审批意见'}：{r.reviewNote}
                 </p>
               )}
               {r.status === 'pending' && (
-                <button type="button" disabled={busy} onClick={() => void withdraw(r.id)}
-                  className={`${btn} mt-2 flex items-center gap-1`}>
-                  <X className="h-3 w-3" />撤回
-                </button>
-              )}
+                  <button type="button" disabled={withdrawingId === r.id} onClick={() => setConfirmWithdrawId(r.id)}
+                    className={`${btn} mt-2 flex items-center gap-1`}>
+                    <X className="h-3 w-3" />{withdrawingId === r.id ? '撤回中…' : '撤回'}
+                  </button>
+                )}
             </li>
           ))}
         </ul>
       </section>
+      {confirmWithdrawId && (
+        <div role="dialog" aria-modal="true" data-testid="withdraw-confirm-dialog" className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={() => { if (withdrawingId === null) setConfirmWithdrawId(null); }}>
+          <div className="glass w-full max-w-sm space-y-3 rounded-xl p-4" onClick={(e) => e.stopPropagation()}>
+            <h3 className="text-sm font-semibold text-dark-100">撤回这张申请？</h3>
+            <p className="text-xs text-dark-400">撤回后不再进入审批；记录保留为已撤回，如需算力请重新申请。</p>
+            <div className="flex justify-end gap-2">
+              <button type="button" className={btn} disabled={withdrawingId !== null} onClick={() => setConfirmWithdrawId(null)}>取消</button>
+              <button type="button" data-testid="withdraw-confirm-btn" className={`${btn} border-red-500/40 text-red-300`} disabled={withdrawingId !== null} onClick={() => void withdraw(confirmWithdrawId)}>
+                {withdrawingId !== null ? '撤回中…' : '确认撤回'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      </>
+      )}
     </div>
   );
 }
