@@ -58,6 +58,7 @@ import { createZombieWatcher } from './pai/zombie-watcher.js';
 import { createDswGuard } from './pai/dsw-guard.js';
 import { createMetricsCollector } from './pai/metrics-collector.js';
 import { createDlcMfuCollector } from './pai/dlc-mfu-collector.js';
+import { configureMfuStatusPersistence, loadMfuStatuses } from './pai/mfu-status-cache.js';
 import { credentialsFromEnv } from './pai/live.js';
 import { getLiveSnapshot } from './pai/live.js';
 import { getAttribution } from './pai/attribution-live.js';
@@ -79,7 +80,7 @@ import { rbacMiddleware } from './auth/rbac.js';
 import { ensureUserSchema, bootstrapFirstAdmin } from './auth/users.js';
 import { isLoopbackAddress } from './security/loopback.js';
 import { migrateWatchSourceFields } from './settings-migrations.js';
-import { initDb, getDb, getDbType, getDbInfo, getRawDb, getSqlitePath, getKv, setKv, insertLogRecord, upsertMachine, getAlertConfig, closeDb, pruneOldRecords, checkpoint, ensureBuiltinSkills, isDbReady, setSlowQuerySink } from './db/index.js';
+import { initDb, getDb, getDbType, getDbInfo, getRawDb, getSqlitePath, getKv, setKv, readKvFresh, insertLogRecord, upsertMachine, getAlertConfig, closeDb, pruneOldRecords, checkpoint, ensureBuiltinSkills, isDbReady, setSlowQuerySink } from './db/index.js';
 import { BUILTIN_SKILLS } from './default-skills.js';
 import { resolveDockerTransport } from './docker-transport.js';
 import { getRemoteMfu } from './gpu-mfu.js';
@@ -436,6 +437,18 @@ async function initDatabase() {
     ensureSettings();
     // 加速卡资源键：DB 就绪后再应用（顶层那处已移除，原因见 ensureSettings 注释）
     applyAcceleratorResourceKeys(ensureSettings()?.acceleratorExtraResourceKeys);
+
+    // MFU 列表状态持久化（KV）：启动时从 DB 恢复；多副本读写同一 kv_store（readKvFresh 直读 DB，避免内存快照滞后）
+    try {
+      configureMfuStatusPersistence({
+        read: (key) => readKvFresh(key),
+        write: (key, value) => setKv(key, value),
+        logger: (msg) => console.warn('[MFU状态持久化]', msg),
+      });
+      await loadMfuStatuses({ force: true });
+    } catch (err) {
+      console.warn('[MFU状态持久化] 初始化失败（不影响主流程）：', errorMessage(err));
+    }
 
     /**
      * 用户表与首个管理员。

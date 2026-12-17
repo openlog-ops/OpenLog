@@ -25,7 +25,7 @@ vi.mock('../pai/quota.js', () => ({
   listQuotaWorkloads: mocks.listQuotaWorkloads, listQuotas: mocks.listQuotas,
 }));
 
-import { _clearMfuStatusCache } from '../pai/mfu-status-cache.js';
+import { _clearMfuStatusCache, configureMfuStatusPersistence, MFU_STATUS_KV_KEY } from '../pai/mfu-status-cache.js';
 import createCloudRouter from '../routes/cloud.js';
 
 const store = { cloudAccounts: [] };
@@ -347,5 +347,33 @@ describe('C2 补：mfuStatus 轻量缓存（评估入口写 / 列表读）', () 
       const rm = Object.fromEntries(b.jobs.map((j) => [j.id, j.mfuStatus]));
       expect(rm).toMatchObject({ 'dlc-has': 'has', 'dlc-miss': 'missing', 'dlc-multi': 'multi', 'dlc-null': null });
     } finally { await h.close(); }
+  });
+});
+
+describe('T6 recent-jobs 读取持久化状态（多实例/重启）', () => {
+  it('内存缓存为空时从 KV 恢复 mfuStatus（multi/has/missing 不丢）', async () => {
+    const mem = { [MFU_STATUS_KV_KEY]: {
+      'dlc-persisted-multi': { status: 'multi', at: Date.now() },
+      'dlc-persisted-has': { status: 'has', at: Date.now() },
+    } };
+    configureMfuStatusPersistence({ read: async (key) => mem[key] ?? null, write: async () => {}, logger: () => {} });
+    _clearMfuStatusCache();
+    mocks.listJobs.mockResolvedValue({ ok: true, totalCount: 2, jobs: [
+      { JobId: 'dlc-persisted-multi', DisplayName: 'm', Status: 'Succeeded', RequestGPU: 1, GmtCreateTime: '2026-12-16T00:00:00Z' },
+      { JobId: 'dlc-persisted-has', DisplayName: 'h', Status: 'Succeeded', RequestGPU: 1, GmtCreateTime: '2026-12-16T00:01:00Z' },
+    ] });
+    const h = await start();
+    try {
+      const r = await fetch(`${h.base}/api/cloud/aliyun/recent-jobs?pageSize=20`);
+      const b = await r.json();
+      expect(r.status).toBe(200);
+      const byId = Object.fromEntries(b.jobs.map((j) => [j.id, j.mfuStatus]));
+      expect(byId['dlc-persisted-multi']).toBe('multi');
+      expect(byId['dlc-persisted-has']).toBe('has');
+    } finally {
+      await h.close();
+      configureMfuStatusPersistence(null);
+      _clearMfuStatusCache();
+    }
   });
 });

@@ -36,7 +36,7 @@ import { compareAllocations, modelFacts, explainAllocation } from '../pai/alloca
 import { getJob, getJobEvents, getJobMetrics, stopJob, getJobPagedLogs, getPodLogs, listJobs } from '../pai/dlc.js';
 import { evaluateTrainingMfu, inferTrainingMode } from '../pai/training-mfu.js';
 import { fetchMfuHistory } from '../pai/mfu-history.js';
-import { recordMfuStatus, getMfuStatus } from '../pai/mfu-status-cache.js';
+import { recordMfuStatus, getMfuStatus, loadMfuStatuses } from '../pai/mfu-status-cache.js';
 import { resolveQuotaGpuType } from '../pai/priority-rules.js';
 import { operateNode, NODE_OPERATIONS, explainNodeOpError } from '../pai/node-ops.js';
 import { buildSchedulePlans, expandPlanSteps, PLAN_RISK, observeQueue } from '../pai/orchestrator.js';
@@ -1874,6 +1874,8 @@ export default function createCloudRouter({ ensureSettings, saveSettings, getTsd
       regionId: String(process.env.OPENLOG_PAI_REGION || req.query.regionId || 'cn-wulanchabu'),
     };
     const r = await readScheduleWorkloads(scope);
+    // 多实例/重启：读取前从持久层刷新状态（5s TTL；失败不阻断列表，无缓存仍 null→看详情）
+    await loadMfuStatuses();
     const workloads = (r.workloads || [])
       .filter((w) => w && w.id)
       .map((w) => ({
@@ -1920,6 +1922,7 @@ export default function createCloudRouter({ ensureSettings, saveSettings, getTsd
         permission: explainPermission(r.error),
       });
     }
+    await loadMfuStatuses();
     const jobs = (r.jobs || [])
       .filter((j) => j && (j.JobId || j.id))
       .map((j) => ({

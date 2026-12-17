@@ -23,6 +23,7 @@ describe('DLC 训练 MFU', () => {
     expect(CLOUD).toContain('resolveQuotaGpuType');
     expect(CLOUD).toMatch(/available:\s*false/);
     expect(CLOUD).toContain('MFU') ;
+    expect(CLOUD).toContain('await loadMfuStatuses();');
   });
 
   it('权限沿用 /api/cloud/* 的 cloud.view', () => {

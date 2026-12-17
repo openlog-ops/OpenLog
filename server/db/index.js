@@ -1642,6 +1642,16 @@ export function getKv(key) {
   return kvCache.has(key) ? kvCache.get(key) : null;
 }
 
+/** 异步直读数据库里的最新 kv（跨进程/多实例读取持久状态用；不使用内存快照）。 */
+export async function readKvFresh(key) {
+  if (!db) return null;
+  try {
+    const row = await db.get(`SELECT value FROM kv_store WHERE key = ?`, [key]);
+    if (!row) return null;
+    try { return JSON.parse(row.value); } catch { return row.value; }
+  } catch { return null; }
+}
+
 /** 写：更新内存 + 异步落库（返回 Promise 便于需要确定性的调用方 await） */
 export function setKv(key, value) {
   kvCache.set(key, value);

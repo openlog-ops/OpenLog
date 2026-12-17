@@ -1,8 +1,12 @@
-import { describe, it, expect, beforeEach } from 'vitest';
-import { classifyMfuStatus, recordMfuStatus, getMfuStatus, _clearMfuStatusCache } from '../mfu-status-cache.js';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import {
+  classifyMfuStatus, recordMfuStatus, getMfuStatus, _clearMfuStatusCache,
+  configureMfuStatusPersistence, loadMfuStatuses, flushMfuStatusPersistence,
+  MFU_STATUS_KV_KEY, MFU_STATUS_CACHE_MAX,
+} from '../mfu-status-cache.js';
 
 describe('mfu-status-cache（列表状态轻量缓存）', () => {
-  beforeEach(() => _clearMfuStatusCache());
+  beforeEach(() => { configureMfuStatusPersistence(null); _clearMfuStatusCache(); });
 
   it('classifyMfuStatus：has = available 且非参考；multi = MULTI_STAGE；其余 missing；无缓存返回 null', () => {
     expect(classifyMfuStatus({ available: true, mfu: 3.37, mfuReferenceOnly: false })).toBe('has');
@@ -24,5 +28,98 @@ describe('mfu-status-cache（列表状态轻量缓存）', () => {
     expect(getMfuStatus('dlc-m')).toBe('multi');
     _clearMfuStatusCache();
     expect(getMfuStatus('dlc-a')).toBeNull();
+  });
+});
+
+describe('T6 mfu-status-cache 持久化/多副本', () => {
+  let mem;
+  let adapter;
+  beforeEach(() => {
+    mem = {};
+    _clearMfuStatusCache();
+    adapter = {
+      read: vi.fn(async (key) => (Object.prototype.hasOwnProperty.call(mem, key) ? JSON.parse(JSON.stringify(mem[key])) : null)),
+      write: vi.fn(async (key, value) => { mem[key] = JSON.parse(JSON.stringify(value)); }),
+      logger: vi.fn(),
+    };
+    configureMfuStatusPersistence(adapter);
+  });
+  afterEach(() => {
+    configureMfuStatusPersistence(null);
+    _clearMfuStatusCache();
+  });
+
+  it('重启恢复：has/missing/multi 落 KV → 清空内存模拟重启 → load force 恢复', async () => {
+    recordMfuStatus('dlc-h', { available: true, mfu: 3.37, mfuReferenceOnly: false }, 100);
+    recordMfuStatus('dlc-m', { available: false, code: 'MISSING_PEAK' }, 200);
+    recordMfuStatus('dlc-x', { available: false, code: 'MULTI_STAGE', stages: [{}, {}] }, 300);
+    const f = await flushMfuStatusPersistence();
+    expect(f.ok).toBe(true);
+    expect(adapter.write).toHaveBeenCalledWith(MFU_STATUS_KV_KEY, expect.objectContaining({
+      'dlc-h': { status: 'has', at: 100 }, 'dlc-m': { status: 'missing', at: 200 }, 'dlc-x': { status: 'multi', at: 300 },
+    }));
+    _clearMfuStatusCache(); // 仅清内存（适配器仍在）
+    expect(getMfuStatus('dlc-h')).toBeNull();
+    const l = await loadMfuStatuses({ force: true });
+    expect(l.ok).toBe(true);
+    expect(l.loaded).toBe(3);
+    expect(getMfuStatus('dlc-h')).toBe('has');
+    expect(getMfuStatus('dlc-m')).toBe('missing');
+    expect(getMfuStatus('dlc-x')).toBe('multi');
+  });
+
+  it('多实例：实例 B 从共享持久层读到 A 写入的状态；TTL 内不重复读，force 可强制刷新', async () => {
+    recordMfuStatus('dlc-a', { available: true, mfu: 4, mfuReferenceOnly: false }, 1000);
+    await flushMfuStatusPersistence();
+    _clearMfuStatusCache(); // 模拟实例 B（内存空，持久层共享）
+    const l1 = await loadMfuStatuses({ force: true });
+    expect(l1.loaded).toBe(1);
+    expect(getMfuStatus('dlc-a')).toBe('has');
+    const readCalls = adapter.read.mock.calls.length;
+    const l2 = await loadMfuStatuses({ maxAgeMs: 5000 });
+    expect(l2.cached).toBe(true);
+    expect(adapter.read.mock.calls.length).toBe(readCalls); // TTL 内不重复读
+    await loadMfuStatuses({ force: true });
+    expect(adapter.read.mock.calls.length).toBeGreaterThan(readCalls);
+    // 持久层出现更新状态（另一实例写入），force 重新加载覆盖旧值
+    mem[MFU_STATUS_KV_KEY]['dlc-a'] = { status: 'missing', at: 2000 };
+    await loadMfuStatuses({ force: true });
+    expect(getMfuStatus('dlc-a')).toBe('missing');
+  });
+
+  it('写失败不影响 record 返回值/内存状态；flush 失败保留 dirty，恢复后可重试成功', async () => {
+    adapter.write.mockRejectedValueOnce(new Error('db down'));
+    expect(() => recordMfuStatus('dlc-f', { available: true, mfu: 1, mfuReferenceOnly: false }, 100)).not.toThrow();
+    expect(getMfuStatus('dlc-f')).toBe('has');
+    const f1 = await flushMfuStatusPersistence();
+    expect(f1.ok).toBe(false);
+    expect(f1.error).toContain('db down');
+    expect(adapter.logger).toHaveBeenCalled();
+    expect(getMfuStatus('dlc-f')).toBe('has');
+    const f2 = await flushMfuStatusPersistence(); // dirty 保留，下次重试
+    expect(f2.ok).toBe(true);
+    expect(mem[MFU_STATUS_KV_KEY]['dlc-f'].status).toBe('has');
+  });
+
+  it('上限：超过 MFU_STATUS_CACHE_MAX 清理 at 最旧；快照最多 5000 条', async () => {
+    for (let i = 0; i < MFU_STATUS_CACHE_MAX + 1; i++) {
+      recordMfuStatus(`dlc-${i}`, { available: false, code: 'MISSING_PEAK' }, i + 1);
+    }
+    await flushMfuStatusPersistence();
+    const snap = mem[MFU_STATUS_KV_KEY];
+    expect(Object.keys(snap).length).toBe(MFU_STATUS_CACHE_MAX);
+    expect(snap['dlc-0']).toBeUndefined(); // at 最小 → 被清理
+    expect(snap['dlc-1']).toBeTruthy();
+    expect(snap[`dlc-${MFU_STATUS_CACHE_MAX}`]).toBeTruthy();
+  });
+
+  it('读失败不抛错并重置 TTL（下次重试）；无适配器时 no-op', async () => {
+    adapter.read.mockRejectedValueOnce(new Error('read down'));
+    const r1 = await loadMfuStatuses({ force: true });
+    expect(r1.ok).toBe(false);
+    const r2 = await loadMfuStatuses();
+    expect(r2.ok).toBe(true); // 自动重试并成功
+    configureMfuStatusPersistence(null);
+    expect(await loadMfuStatuses({ force: true })).toMatchObject({ ok: true, skipped: true });
   });
 });
