@@ -5,14 +5,13 @@
  *   - testApiKey 的完整流程：先 PUT /api/settings（用页面上的最新值）再 POST /api/logs/analyze
  *   - testing 中的禁用态、成功/失败图标与文案；测试结果本身由父组件持有
  *     （保存设置失败时父组件也要往同一处写「保存失败」，所以这里只消费不拥有）
- *
- * 为什么不放在父组件：
- *   一段明确的网络副作用 + 一个本地 loading 态，只服务这一个按钮。拆出来以后
- *   ModelSection 能压到 300 行以内，且这个按钮的 loading 变化不会牵动整张模型卡片。
+ *   - 错误分级：保存失败 vs 保存成功但连接失败；401/403/网络不可达/404 模型未配置分别给可行动文案，
+ *     并展示 ApiError.body.detail 的上游原文（如「404 当前请求可用的分组中未配置模型 qwen3.5:9b」）
  */
 import { memo, useState } from 'react';
 import { Check, AlertCircle, Terminal } from 'lucide-react';
 import { apiJson } from '../../api/client';
+import { describeModelConnectionError } from './modelConnectionError';
 
 export interface ModelConnectionTestProps {
   apiKey: string;
@@ -32,34 +31,36 @@ function ModelConnectionTest({ apiKey, baseUrl, model, isLocal, testResult, onTe
     onTestResult(null);
 
     try {
-      // 先保存当前配置，确保测试用的是页面上的最新值
+      // 先保存当前配置，确保测试用的是页面上的最新值；保存失败与「保存成功但测试失败」分开报真实原因
       try {
         await apiJson('/api/settings', 'PUT', {
           openaiApiKey: apiKey,
           openaiBaseUrl: baseUrl,
           model,
         });
-      } catch {
-        onTestResult({ success: false, message: '保存配置失败，无法测试' });
-        setTesting(false);
+      } catch (err) {
+        onTestResult({ success: false, message: describeModelConnectionError(err, model, 'save') });
         return;
       }
 
-      const data = await apiJson<{ analysis?: string; error?: string }>('/api/logs/analyze', 'POST', {
-        logs: [{ id: '1', timestamp: new Date().toISOString(), level: 'INFO', message: 'API connection test' }],
-        prompt: 'Reply with exactly: "API test successful"'
-      });
+      try {
+        const data = await apiJson<{ analysis?: string; error?: string }>('/api/logs/analyze', 'POST', {
+          logs: [{ id: '1', timestamp: new Date().toISOString(), level: 'INFO', message: 'API connection test' }],
+          prompt: 'Reply with exactly: "API test successful"'
+        });
 
-      if (data.analysis) {
-        onTestResult({ success: true, message: isLocal ? '本地模型连接成功！' : 'API 连接成功！' });
-      } else {
-        onTestResult({ success: false, message: data.error || 'API 测试失败' });
+        if (data.analysis) {
+          onTestResult({ success: true, message: isLocal ? '本地模型连接成功！' : 'API 连接成功！' });
+        } else {
+          onTestResult({ success: false, message: `配置已保存，但测试失败：${data.error || '模型没有返回分析内容'}` });
+        }
+      } catch (err) {
+        // 展示 ApiError.body.detail 的上游原文（如 404 分组中未配置模型 qwen3.5:9b）；不自动改用户选定 model
+        onTestResult({ success: false, message: describeModelConnectionError(err, model, 'test') });
       }
-    } catch (err) {
-      onTestResult({ success: false, message: 'API 测试失败: ' + err });
+    } finally {
+      setTesting(false);
     }
-
-    setTesting(false);
   };
 
   return (
