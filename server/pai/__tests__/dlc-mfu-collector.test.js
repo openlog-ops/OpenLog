@@ -91,4 +91,24 @@ describe('dlc-mfu-collector', () => {
     c2.stop();
     expect(c2.isRunning()).toBe(false);
   });
+  it('多阶段：TSDB 写 stage/role 标签序列（不写无 stage 的作业级）', async () => {
+    const text = [
+      'PERF ' + JSON.stringify({ step: 1, tokens: 1000, seconds: 2, cards: 1, model: 'qwen3.6-35b-a3b', dtype: 'bf16', params_active: 3, objective: 'rl', stage: 'train' }),
+      'PERF ' + JSON.stringify({ step: 1, tokens: 1000, seconds: 2, cards: 1, model: 'qwen3.6-35b-a3b', dtype: 'bf16', params_active: 3, objective: 'rl', stage: 'rollout', flops: 6.24e12, flops_source: 'measured' }),
+    ].join('\n');
+    const writes = [];
+    const c = createDlcMfuCollector({
+      listJobs: async () => [{ id: 'dlc-multi', name: 'multi-stage-job', gpuCards: 1, quotaId: 'q', gpuName: 'A100' }],
+      getJobText: async () => ({ ok: true, text }),
+      writeSamples: async (samples) => { writes.push(...samples); return { written: samples.length }; },
+      logger: quiet, now: () => 2000,
+    });
+    const r = await c.tick();
+    expect(r.samples).toBeGreaterThan(0);
+    expect(writes.length).toBeGreaterThan(0);
+    expect(writes.every((x) => x.labels.stage && x.labels.role)).toBe(true);
+    expect(writes.some((x) => x.labels.stage === 'train' && x.name === DLC_MFU_METRIC)).toBe(true);
+    expect(writes.some((x) => x.labels.stage === 'rollout' && x.name === DLC_MFU_METRIC)).toBe(true);
+    expect(writes.filter((x) => x.labels.stage == null)).toEqual([]);
+  });
 });

@@ -67,6 +67,9 @@ function normalizePerfObject(obj, prefix = '') {
   const cardsRaw = num(obj.cards);
   const paramsRaw = num(obj.params_active ?? obj.paramsActive ?? obj.paramsActiveB);
   const totalRaw = num(obj.params_total ?? obj.paramsTotal ?? obj.paramsTotalB);
+  const flopsRaw = num(obj.flops);
+  const samplesWithFlopsRaw = num(obj.samples_with_flops ?? obj.samplesWithFlops);
+  const trainableRaw = num(obj.params_trainable ?? obj.paramsTrainable ?? obj.paramsTrainableB);
   return {
     prefix: String(obj.prefix ?? prefix ?? ''),
     step: stepRaw == null ? null : Math.trunc(stepRaw),
@@ -77,6 +80,18 @@ function normalizePerfObject(obj, prefix = '') {
     dtype: String(obj.dtype ?? '').trim().toLowerCase(),
     paramsActiveB: normalizeParamsB(paramsRaw),
     paramsTotalB: normalizeParamsB(totalRaw),
+    // 规范 v1.1 可选字段（全部向后兼容）：objective/tuning/framework 分开；
+    // RL 时 stage 必填；role 参与去重键 (role, stage, step)；
+    // flops 为本段所有卡、同一时间区间、含前向+反向、不含 ckpt 的总量。
+    objective: String(obj.objective ?? '').trim().toLowerCase(),
+    tuning: String(obj.tuning ?? '').trim().toLowerCase(),
+    framework: String(obj.framework ?? '').trim(),
+    stage: String(obj.stage ?? '').trim().toLowerCase(),
+    role: String(obj.role ?? '').trim().toLowerCase(),
+    flops: flopsRaw != null && flopsRaw > 0 ? flopsRaw : null,
+    flopsSource: String(obj.flops_source ?? obj.flopsSource ?? '').trim().toLowerCase(),
+    samplesWithFlops: samplesWithFlopsRaw == null ? null : Math.trunc(samplesWithFlopsRaw),
+    paramsTrainableB: normalizeParamsB(trainableRaw),
   };
 }
 
@@ -185,6 +200,8 @@ const REASON_TEXT = {
   cards: '缺卡数（cards：日志未写且作业 RequestGPU 取不到）',
   p: '缺 P（日志未写 params_active，模型表与模型名也解析不出激活参数量）',
   peak: '缺峰值（当前 GPU 型号或精度在峰值表无值，不猜）',
+  flops: '缺 FLOPs（flops 未提供或 <=0；rollout 的 MFU 需要 flops）',
+  stage: '缺 stage（RL 作业必须按 stage 打点：sft/train/rollout）',
 };
 
 /**
@@ -200,18 +217,15 @@ const REASON_TEXT = {
  * @returns 可用: { available:true, code:null, reason:null, tokensPerSec, mfu, samples, emblems... }
  *          不可用: { available:false, code, reason, tokensPerSec(有样本时仍给), mfu:null, ... }
  */
-export function evaluateTrainingMfu(opts = {}) {
-  const parsed = Array.isArray(opts.samples)
-    ? opts.samples.map((s) => normalizePerfObject(s)).filter(Boolean)
-    : parsePerfSamples(opts.text);
-  const base = {
+function emptyEval(opts = {}) {
+  return {
     available: false,
     code: 'NO_PERF_LINES',
     reason: '缺 tokens/seconds 结构化行（未发现 <PREFIX> {json} 日志）；训练侧尚未打点或日志窗口内没有',
     tokensPerSec: null,
     mfu: null,
     samples: 0,
-    totalParsed: parsed.length,
+    totalParsed: 0,
     runs: 0,
     missing: [],
     step: null,
@@ -230,35 +244,86 @@ export function evaluateTrainingMfu(opts = {}) {
     caveat: null,
     synthetic: false,
     syntheticLabel: null,
+    objective: '',
+    tuning: '',
+    framework: '',
+    stage: '',
+    role: '',
+    mfuCaliber: null,
+    flopsSource: null,
+    flopsSamples: 0,
+    flopsCoverage: 0,
+    paramsTrainableB: null,
+    mfuReferenceOnly: false,
+    stages: [],
     gpuName: opts.gpuName || '',
   };
-  if (parsed.length === 0) return base;
+}
 
-  const runs = segmentPerfSamples(parsed);
+/** 取最新一个非空元数据（objective/tuning/framework/stage/role） */
+function pickMeta(list) {
+  const pick = (key, fallback = '') => {
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      const v = list[i]?.[key];
+      if (v != null && String(v).trim() !== '') return String(v).trim();
+    }
+    return fallback;
+  };
+  const objective = pick('objective').toLowerCase();
+  const tuning = pick('tuning').toLowerCase();
+  const framework = pick('framework');
+  const stageRaw = pick('stage').toLowerCase();
+  const role = pick('role').toLowerCase() || 'actor';
+  const stage = stageRaw || (objective === 'rl' ? '' : 'train');
+  return { objective, tuning, framework, stage, stageRaw, role };
+}
+
+/**
+ * 评估单个 (role, stage) 分组：
+ *  - 去重/重启在该组内按 step 做（组键固定 role+stage → 等价 (role,stage,step) 去重）；
+ *  - 6P 与 flops 两条路径都按逐样本速率取中位数；同一阶段不混用两个公式：
+ *      · 所有有效样本都有 flops → flops 路径（MFU = flops/s ÷ cards÷peak）
+ *      · 否则 → 6P 路径（缺 flops 的样本不会把 6P 与 flops 混在一个中位数里）
+ *  - RL 时 stage 缺失 → 不算 MFU（MISSING_STAGE）；rollout 无 flops → 仅 tokens/s（MISSING_FLOPS）
+ *  - LoRA 无 flops（6P 路径）标 mfuReferenceOnly=true（全参等效参考，非实际 MFU）
+ */
+function evaluateStage(groupSamples, opts = {}, ctx = {}) {
+  const meta = pickMeta(groupSamples);
+  const runs = segmentPerfSamples(groupSamples);
   const latest = runs[runs.length - 1];
   const list = latest?.samples || [];
+  const outBase = {
+    ...emptyEval(opts),
+    role: meta.role,
+    stage: meta.stage,
+    objective: meta.objective,
+    tuning: meta.tuning,
+    framework: meta.framework,
+    totalParsed: ctx.totalParsed ?? groupSamples.length,
+    runs: runs.length,
+  };
+  if (list.length === 0) return outBase;
+
+  const records = [];
   const tpsList = [];
-  const mfuList = [];
-  const miss = { cards: 0, p: 0, peak: 0 };
-  const missSet = new Set();
-  const meta = { cards: null, model: null, dtype: '', params: null, peakTflops: null, peakSource: null, peakConfidence: null };
+  let flopsCount = 0;
+  const flopsSources = new Set();
+  let paramsTrainableB = null;
   let firstStep = null;
   let lastStep = null;
-
+  let metaStep = null;
   for (const s of list) {
     const tokens = num(s.tokens);
     const seconds = num(s.seconds);
     if (tokens == null || seconds == null || seconds <= 0 || tokens < 0) continue;
     const tps = tokens / seconds;
     tpsList.push(tps);
-
     const stepNum = s.step == null ? null : num(s.step);
     if (stepNum != null) {
       if (firstStep == null || stepNum < firstStep) firstStep = stepNum;
       if (lastStep == null || stepNum > lastStep) lastStep = stepNum;
-      if (meta.step == null || stepNum > meta.step) meta.step = stepNum;
+      if (metaStep == null || stepNum > metaStep) metaStep = stepNum;
     }
-
     const cards = s.cards != null && Number(s.cards) > 0
       ? Number(s.cards)
       : (Number.isFinite(Number(opts.cardsFallback)) && Number(opts.cardsFallback) > 0 ? Number(opts.cardsFallback) : null);
@@ -268,81 +333,129 @@ export function evaluateTrainingMfu(opts = {}) {
     const peakInfo = opts.gpuName
       ? lookupPeakInfo(String(opts.gpuName), peakDt)
       : { tflops: null, source: null, confidence: null };
-    const peak = peakInfo.tflops;
-
-    const missingHere = [];
-    if (cards == null) { miss.cards += 1; missingHere.push('cards'); missSet.add('cards'); }
-    if (p.value == null) { miss.p += 1; missingHere.push('p'); missSet.add('p'); }
-    if (!peak) { miss.peak += 1; missingHere.push('peak'); missSet.add('peak'); }
-
-    if (missingHere.length === 0) {
-      const mfu = (6 * p.value * 1e9 * tps) / (cards * peak * 1e12) * 100;
-      mfuList.push(mfu);
-      // 取一个「成功样本」的元数据（同作业通常一致；其它样本差异见 samples 计数）
-      if (meta.cards == null) meta.cards = cards;
-      if (meta.model == null) meta.model = model || null;
-      if (meta.params == null) meta.params = p;
-      if (meta.peakTflops == null) {
-        meta.peakTflops = peak;
-        meta.peakSource = peakInfo.source;
-        meta.peakConfidence = peakInfo.confidence;
-      }
-      meta.dtype = meta.dtype || String(s.dtype || '');
+    const flops = num(s.flops);
+    const hasFlops = flops != null && flops > 0;
+    if (hasFlops) {
+      flopsCount += 1;
+      flopsSources.add(String(s.flopsSource || 'unspecified'));
     }
+    if (s.paramsTrainableB != null && paramsTrainableB == null) paramsTrainableB = s.paramsTrainableB;
+    records.push({ tps, seconds, cards, model, p, peakInfo, peak: peakInfo.tflops, flops, hasFlops, step: stepNum, dtype: String(s.dtype || '') });
   }
 
-  if (tpsList.length === 0) {
+  const validCount = records.length;
+  if (validCount === 0) {
     return {
-      ...base,
+      ...outBase,
       code: 'NO_VALID_SAMPLES',
       reason: '日志里有 PERF 行，但没有有效的 tokens/seconds（seconds 必须 >0）',
-      totalParsed: parsed.length,
+      totalParsed: ctx.totalParsed ?? groupSamples.length,
       runs: runs.length,
     };
   }
 
+  // 同一阶段统一走一条路径：全部有效样本都有 flops → flops；否则 6P。
+  // 部分有 flops、部分没有时不逐样本混用两个公式（覆盖度在 flopsCoverage 标出）。
+  const path = flopsCount === validCount ? 'flops' : '6p';
+  const flopsCoverage = Math.round((flopsCount / validCount) * 100) / 100;
+  const metaOut = { cards: null, model: null, dtype: '', params: null, peakTflops: null, peakSource: null, peakConfidence: null };
+  const mfuList = [];
+  const achievedList = [];
+  const missSet = new Set();
+  const miss = { cards: 0, p: 0, peak: 0, flops: 0 };
+
+  for (const r of records) {
+    const missingHere = [];
+    let mfu = null;
+    let achieved = null;
+    if (path === 'flops') {
+      if (r.cards == null) { miss.cards += 1; missingHere.push('cards'); missSet.add('cards'); }
+      if (!r.peak) { miss.peak += 1; missingHere.push('peak'); missSet.add('peak'); }
+      if (!r.hasFlops) { miss.flops += 1; missingHere.push('flops'); missSet.add('flops'); }
+      if (missingHere.length === 0) {
+        const flopsPerSec = r.flops / r.seconds;
+        mfu = (flopsPerSec / (r.cards * r.peak * 1e12)) * 100;
+        achieved = flopsPerSec / 1e12;
+      }
+    } else {
+      if (r.cards == null) { miss.cards += 1; missingHere.push('cards'); missSet.add('cards'); }
+      if (r.p.value == null) { miss.p += 1; missingHere.push('p'); missSet.add('p'); }
+      if (!r.peak) { miss.peak += 1; missingHere.push('peak'); missSet.add('peak'); }
+      if (missingHere.length === 0) {
+        mfu = ((6 * r.p.value * 1e9 * r.tps) / (r.cards * r.peak * 1e12)) * 100;
+        achieved = (6 * r.p.value * 1e9 * r.tps) / 1e12;
+      }
+    }
+    if (mfu != null) {
+      mfuList.push(mfu);
+      achievedList.push(achieved);
+      if (metaOut.cards == null) metaOut.cards = r.cards;
+      if (metaOut.model == null) metaOut.model = r.model || null;
+      if (metaOut.params == null) metaOut.params = r.p;
+      if (metaOut.peakTflops == null) {
+        metaOut.peakTflops = r.peak;
+        metaOut.peakSource = r.peakInfo.source;
+        metaOut.peakConfidence = r.peakInfo.confidence;
+      }
+      metaOut.dtype = metaOut.dtype || r.dtype;
+    }
+  }
+
   const out = {
-    ...base,
+    ...outBase,
     tokensPerSec: round2(median(tpsList)),
     samples: tpsList.length,
-    totalParsed: parsed.length,
+    totalParsed: ctx.totalParsed ?? groupSamples.length,
     runs: runs.length,
-    step: meta.step ?? null,
+    step: metaStep,
     firstStep,
     lastStep,
-    cards: meta.cards,
-    model: meta.model ?? (opts.modelFallback || null),
-    dtype: meta.dtype,
-    paramsActiveB: meta.params ? meta.params.value : null,
-    paramsSource: meta.params ? meta.params.source : null,
-    peakTflops: meta.peakTflops,
-    peakSource: meta.peakSource,
-    peakConfidence: meta.peakConfidence,
+    cards: metaOut.cards,
+    model: metaOut.model ?? (opts.modelFallback || null),
+    dtype: metaOut.dtype,
+    paramsActiveB: metaOut.params ? metaOut.params.value : null,
+    paramsSource: metaOut.params ? metaOut.params.source : null,
+    peakTflops: metaOut.peakTflops,
+    peakSource: metaOut.peakSource,
+    peakConfidence: metaOut.peakConfidence,
+    flopsSource: flopsSources.size === 0 ? null : (flopsSources.size === 1 ? [...flopsSources][0] : 'mixed'),
+    flopsSamples: flopsCount,
+    flopsCoverage,
+    paramsTrainableB,
+    achievedTflops: achievedList.length ? round2(median(achievedList)) : null,
   };
-  // 合成基准探针标注（mfu-probe / probe-mlp）：显式标「合成基准（非真实训练）」，
-  // 避免被当作生产训练 MFU 对比/排名；由后端返回，前端不猜作业类型。
   out.synthetic = /(?:probe-mlp|mfu-probe)/i.test(`${out.model || ''} ${opts.displayName || ''}`);
   out.syntheticLabel = out.synthetic ? '合成基准（非真实训练）' : null;
-  out.achievedTflops = out.paramsActiveB != null && out.tokensPerSec != null
-    ? round2((6 * out.paramsActiveB * 1e9 * out.tokensPerSec) / 1e12)
-    : null;
+
+  // RL：stage 必填（缺 → 不默认 train，不算 MFU；tokens/s 仍显示）
+  if (meta.objective === 'rl' && !meta.stageRaw) {
+    return { ...out, available: false, code: 'MISSING_STAGE', reason: REASON_TEXT.stage, mfu: null, missing: ['stage'] };
+  }
+  // rollout：不能套 6P；没有 flops 只显示生成吞吐 tokens/s
+  if (meta.stage === 'rollout' && path !== 'flops') {
+    return {
+      ...out,
+      available: false,
+      code: 'MISSING_FLOPS',
+      reason: '缺 RL 口径（rollout 无 flops，仅显示生成吞吐 tokens/s；MFU 需要 flops）',
+      mfu: null,
+      missing: ['flops'],
+    };
+  }
 
   if (mfuList.length === 0) {
     const missing = [...missSet];
     const code = missing.length === 1 ? `MISSING_${missing[0].toUpperCase()}` : 'MISSING_INPUTS';
     const reasonParts = missing.map((k) => REASON_TEXT[k] || k);
-    return {
-      ...out,
-      available: false,
-      code,
-      reason: reasonParts.join('；'),
-      mfu: null,
-      missing,
-    };
+    return { ...out, available: false, code, reason: reasonParts.join('；'), mfu: null, missing };
   }
 
   const mfu = round2(median(mfuList));
   const over = mfu > 100;
+  const refOnly = meta.tuning === 'lora' && path === '6p';
+  const flags = [];
+  if (refOnly) flags.push('MFU_REFERENCE_ONLY');
+  if (over) flags.push('MFU_GT_100');
   return {
     ...out,
     available: true,
@@ -350,8 +463,50 @@ export function evaluateTrainingMfu(opts = {}) {
     reason: null,
     mfu,
     missing: [],
-    flags: over ? ['MFU_GT_100'] : [],
+    flags,
     caveat: over ? 'MFU 超过额定峰值 → 峰值分母或口径待复核，不代表训练超过物理极限' : null,
+    mfuCaliber: path,
+    mfuReferenceOnly: refOnly,
+  };
+}
+
+/**
+ * 用日志/样本评估一个作业的训练 tok/s 与 MFU（规范 v1.1：按 (role, stage) 分组）。
+ * 单阶段：顶层字段与旧行为兼容（同时给出 stages 数组）；
+ * 多阶段：顶层 available:false / code:MULTI_STAGE / mfu:null，不合成单一 MFU，请查看 stages。
+ */
+export function evaluateTrainingMfu(opts = {}) {
+  const parsed = Array.isArray(opts.samples)
+    ? opts.samples.map((s) => normalizePerfObject(s)).filter(Boolean)
+    : parsePerfSamples(opts.text);
+  const empty = { ...emptyEval(opts), totalParsed: parsed.length };
+  if (parsed.length === 0) return empty;
+
+  // 分组键 (role, stage)：role 缺省 actor；stage 缺省（非 RL）train；RL 缺 stage 归入 stage='' 的组（→ MISSING_STAGE）
+  const groups = new Map();
+  for (const s of parsed) {
+    const role = String(s.role || '').trim().toLowerCase() || 'actor';
+    const objective = String(s.objective || '').trim().toLowerCase();
+    const stageRaw = String(s.stage || '').trim().toLowerCase();
+    const stage = stageRaw || (objective === 'rl' ? '' : 'train');
+    const key = `${role}\u0000${stage}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(s);
+  }
+  const stages = [...groups.values()].map((g) => evaluateStage(g, opts, { totalParsed: parsed.length }));
+  if (stages.length === 1) {
+    return { ...emptyEval(opts), ...stages[0], totalParsed: parsed.length, stages };
+  }
+  const scope = stages.map((st) => `${st.role || 'actor'}:${st.stage || '(缺stage)'}`).join(' / ');
+  return {
+    ...emptyEval(opts),
+    available: false,
+    code: 'MULTI_STAGE',
+    reason: `多阶段作业（${scope}）：不合成单一 MFU，请查看 stages 各阶段`,
+    samples: stages.reduce((a, st) => a + (st.samples || 0), 0),
+    runs: stages.reduce((a, st) => a + (st.runs || 0), 0),
+    totalParsed: parsed.length,
+    stages,
   };
 }
 
@@ -362,17 +517,38 @@ export function evaluateTrainingMfu(opts = {}) {
  */
 export function tsdbSamplesFromEvaluation({ jobId, quotaId = '', model = '', evaluation, timestamp = Date.now() } = {}) {
   const ev = evaluation || {};
-  const labels = {
+  const baseLabels = {
     jobId: String(jobId || ''),
     quotaId: String(quotaId || ''),
     model: String(model || ev.model || ''),
   };
   const out = [];
-  if (ev.tokensPerSec != null && Number.isFinite(ev.tokensPerSec)) {
-    out.push({ name: DLC_TOKENS_METRIC, labels, value: ev.tokensPerSec, timestamp });
+  const add = (e, labels) => {
+    if (!e) return;
+    if (e.tokensPerSec != null && Number.isFinite(e.tokensPerSec)) {
+      out.push({ name: DLC_TOKENS_METRIC, labels, value: e.tokensPerSec, timestamp });
+    }
+    // LoRA 无 flops 的 6P 值只作「全参等效参考（非实际 MFU，不用于排序/告警/KPI）」→ 不写 mfu 序列
+    if (e.available && e.mfu != null && Number.isFinite(e.mfu) && !e.mfuReferenceOnly) {
+      out.push({ name: DLC_MFU_METRIC, labels, value: e.mfu, timestamp });
+    }
+  };
+
+  const stages = Array.isArray(ev.stages) ? ev.stages : null;
+  if (stages && stages.length > 1) {
+    // 多阶段：按 (role, stage) 写独立序列，标签加 stage/role；不写作业级无 stage 序列（避免合成单一 MFU / 旧序列混入）
+    for (const st of stages) {
+      if (!st) continue;
+      add(st, {
+        ...baseLabels,
+        model: String(model || st.model || ev.model || ''),
+        stage: String(st.stage || ''),
+        role: String(st.role || 'actor'),
+      });
+    }
+    return out;
   }
-  if (ev.available && ev.mfu != null && Number.isFinite(ev.mfu)) {
-    out.push({ name: DLC_MFU_METRIC, labels, value: ev.mfu, timestamp });
-  }
+  // 单阶段 / 旧行：保持旧的作业级序列（无 stage 标签，兼容旧趋势/旧图）；mfuReferenceOnly 不写 mfu
+  add(ev, baseLabels);
   return out;
 }

@@ -173,3 +173,168 @@ describe('MFU 元数据 / >100 / 合成基准（B 批）', () => {
     expect(normal.syntheticLabel).toBeNull();
   });
 });
+
+describe('规范 v1.1：objective/tuning/framework/stage/role/flops/多阶段（C1）', () => {
+  const base = { step: 1, tokens: 1000, seconds: 2, cards: 1, model: 'qwen3.6-35b-a3b', dtype: 'bf16', params_active: 3 };
+
+  it('新字段解析/输出：LoRA 无 flops → 6P 仅参考（mfuReferenceOnly/flags），params_trainable 仅展示', () => {
+    const ev = evaluateTrainingMfu({
+      samples: [{ ...base, objective: 'sft', tuning: 'lora', framework: 'unsloth', stage: 'train', role: 'actor', params_trainable: 0.12 }],
+      gpuName: 'GP7V',
+    });
+    expect(ev.available).toBe(true);
+    expect(ev.objective).toBe('sft');
+    expect(ev.tuning).toBe('lora');
+    expect(ev.framework).toBe('unsloth');
+    expect(ev.stage).toBe('train');
+    expect(ev.role).toBe('actor');
+    expect(ev.paramsTrainableB).toBe(0.12);
+    expect(ev.mfuCaliber).toBe('6p');
+    expect(ev.mfuReferenceOnly).toBe(true);
+    expect(ev.flags).toContain('MFU_REFERENCE_ONLY');
+    expect(ev.mfu).toBe(7.32);
+  });
+
+  it('LoRA 有 flops → FLOPs 口径，不再是 reference only', () => {
+    const ev = evaluateTrainingMfu({
+      samples: [{ ...base, objective: 'sft', tuning: 'lora', framework: 'peft', stage: 'train', flops: 6.24e13, flops_source: 'measured', params_active: 0.1 }],
+      gpuName: 'A100',
+    });
+    expect(ev.available).toBe(true);
+    expect(ev.mfuCaliber).toBe('flops');
+    expect(ev.mfuReferenceOnly).toBe(false);
+    expect(ev.flopsSource).toBe('measured');
+    expect(ev.tokensPerSec).toBe(500);
+    // A100 bf16 312 TFLOPS：6.24e13/2 / 312e12 *100 = 10.0%
+    expect(ev.mfu).toBe(10);
+    expect(ev.achievedTflops).toBe(31.2);
+  });
+
+  it('RL stage 必填：缺 stage → MISSING_STAGE（不默认 train，mfu null，tokens/s 仍给）', () => {
+    const ev = evaluateTrainingMfu({ samples: [{ ...base, objective: 'rl' }], gpuName: 'GP7V' });
+    expect(ev.available).toBe(false);
+    expect(ev.code).toBe('MISSING_STAGE');
+    expect(ev.mfu).toBeNull();
+    expect(ev.tokensPerSec).toBe(500);
+    expect(ev.stage).toBe('');
+  });
+
+  it('rollout 无 flops → MISSING_FLOPS（不用 6P，仅 tokens/s）；有 flops 则 FLOPs 口径', () => {
+    const noFlops = evaluateTrainingMfu({ samples: [{ ...base, objective: 'rl', stage: 'rollout' }], gpuName: 'GP7V' });
+    expect(noFlops.available).toBe(false);
+    expect(noFlops.code).toBe('MISSING_FLOPS');
+    expect(noFlops.mfu).toBeNull();
+    expect(noFlops.tokensPerSec).toBe(500);
+    const withFlops = evaluateTrainingMfu({
+      samples: [{ ...base, objective: 'rl', stage: 'rollout', flops: 1.23e13, flops_source: 'estimated' }],
+      gpuName: 'A100',
+    });
+    expect(withFlops.available).toBe(true);
+    expect(withFlops.mfuCaliber).toBe('flops');
+    expect(withFlops.flopsSource).toBe('estimated');
+    expect(withFlops.mfu).toBe(1.97);
+  });
+
+  it('flops 路径逐样本中位数；achievedTflops 为逐样本 flops/s 中位数；flops_source 记录', () => {
+    const ev = evaluateTrainingMfu({
+      samples: [
+        { ...base, step: 1, flops: 6.24e12, seconds: 2, flops_source: 'framework' },
+        { ...base, step: 2, flops: 1.248e13, seconds: 2, flops_source: 'framework' },
+      ],
+      gpuName: 'A100',
+    });
+    expect(ev.available).toBe(true);
+    expect(ev.mfuCaliber).toBe('flops');
+    expect(ev.samples).toBe(2);
+    expect(ev.mfu).toBe(1.5); // (1% + 2%) / 2
+    expect(ev.achievedTflops).toBe(4.68); // (3.12 + 6.24) / 2
+    expect(ev.flopsSamples).toBe(2);
+    expect(ev.flopsCoverage).toBe(1);
+    expect(ev.flopsSource).toBe('framework');
+  });
+
+  it('同一阶段部分有 flops、部分没有 → 不混公式（走 6P），flopsCoverage=0.5', () => {
+    const ev = evaluateTrainingMfu({
+      samples: [
+        { ...base, step: 1, flops: 1.23e13, flops_source: 'measured' },
+        { ...base, step: 2 },
+      ],
+      gpuName: 'A100',
+    });
+    expect(ev.available).toBe(true);
+    expect(ev.mfuCaliber).toBe('6p');
+    expect(ev.mfu).toBe(2.88); // 6P 口径（没有把 flops 与 6P 混合）
+    expect(ev.flopsSamples).toBe(1);
+    expect(ev.flopsCoverage).toBe(0.5);
+  });
+
+  it('去重键 (role,stage,step)：同 role/stage/step 后到覆盖；不同 stage/role 互不覆盖', () => {
+    const ev = evaluateTrainingMfu({
+      samples: [
+        { ...base, step: 1, tokens: 1000, seconds: 2, objective: 'rl', stage: 'train', role: 'actor' },
+        { ...base, step: 1, tokens: 3000, seconds: 2, objective: 'rl', stage: 'train', role: 'actor' }, // 覆盖上一条
+      ],
+      gpuName: 'GP7V',
+    });
+    expect(ev.available).toBe(true);
+    expect(ev.samples).toBe(1);
+    expect(ev.tokensPerSec).toBe(1500); // 后到者 3000/2
+    expect(ev.mfu).toBe(21.95); // 6*3e9*1500 / 123e12 *100
+
+    const multi = evaluateTrainingMfu({
+      samples: [
+        { ...base, step: 1, tokens: 1000, seconds: 2, objective: 'rl', stage: 'train', role: 'actor' },
+        { ...base, step: 1, tokens: 1000, seconds: 2, objective: 'rl', stage: 'train', role: 'critic' },
+      ],
+      gpuName: 'GP7V',
+    });
+    expect(multi.code).toBe('MULTI_STAGE');
+    expect(multi.stages.length).toBe(2);
+    expect(multi.stages.map((x) => x.role).sort()).toEqual(['actor', 'critic']);
+  });
+
+  it('多阶段：顶层 MULTI_STAGE / 不合成 MFU；各 stage 独立（train 7.32%，rollout 无 flops → MISSING_FLOPS）', () => {
+    const ev = evaluateTrainingMfu({
+      samples: [
+        { ...base, objective: 'rl', stage: 'train' },
+        { ...base, objective: 'rl', stage: 'rollout', tokens: 800 },
+      ],
+      gpuName: 'GP7V',
+    });
+    expect(ev.available).toBe(false);
+    expect(ev.code).toBe('MULTI_STAGE');
+    expect(ev.mfu).toBeNull();
+    expect(ev.tokensPerSec).toBeNull();
+    expect(ev.stages.length).toBe(2);
+    const tr = ev.stages.find((x) => x.stage === 'train');
+    const ro = ev.stages.find((x) => x.stage === 'rollout');
+    expect(tr.available).toBe(true);
+    expect(tr.mfu).toBe(7.32);
+    expect(ro.available).toBe(false);
+    expect(ro.code).toBe('MISSING_FLOPS');
+    expect(ro.tokensPerSec).toBe(400);
+  });
+
+  it('TSDB：多阶段写 stage/role 标签序列（不写无 stage 的作业级）；LoRA 6P 参考不写 mfu', () => {
+    const multi = evaluateTrainingMfu({
+      samples: [
+        { ...base, objective: 'rl', stage: 'train' },
+        { ...base, objective: 'rl', stage: 'rollout', flops: 1.23e13, flops_source: 'measured' },
+      ],
+      gpuName: 'A100',
+    });
+    const samples = tsdbSamplesFromEvaluation({ jobId: 'j-multi', quotaId: 'q', model: 'm', evaluation: multi, timestamp: 123 });
+    expect(samples.every((s) => s.labels.stage != null && s.labels.role != null)).toBe(true);
+    expect(samples.some((s) => s.labels.stage === 'train' && s.name === DLC_MFU_METRIC)).toBe(true);
+    expect(samples.some((s) => s.labels.stage === 'rollout' && s.name === DLC_MFU_METRIC)).toBe(true);
+    expect(samples.filter((s) => s.labels.stage == null)).toEqual([]);
+
+    const lora = evaluateTrainingMfu({
+      samples: [{ ...base, objective: 'sft', tuning: 'lora', stage: 'train' }],
+      gpuName: 'GP7V',
+    });
+    expect(lora.mfuReferenceOnly).toBe(true);
+    const s2 = tsdbSamplesFromEvaluation({ jobId: 'j-lora', quotaId: 'q', model: 'm', evaluation: lora, timestamp: 124 });
+    expect(s2.map((x) => x.name)).toEqual([DLC_TOKENS_METRIC]); // 不写 mfu（参考值不进趋势/KPI）
+  });
+});

@@ -51,7 +51,7 @@ describe('DLC 训练 MFU', () => {
   it('training-mfu 用通用 <PREFIX> {json}（兼容 QWEN4_PERF）与 6× 公式、TSDB 指标名', () => {
     expect(TM).toContain("DLC_TOKENS_METRIC = 'pai_dlc_tokens_per_second'");
     expect(TM).toContain("DLC_MFU_METRIC = 'pai_dlc_mfu'");
-    expect(TM).toContain('6 * p.value * 1e9 * tps');
+    expect(TM).toMatch(/6 \* r\.p\.value \* 1e9 \* r\.tps/); // v1.1 分组后变量名 r.*，公式不变
     expect(TM).toMatch(/QWEN4_PERF/);
     expect(TM).toContain('parsePerfSamples');
   });

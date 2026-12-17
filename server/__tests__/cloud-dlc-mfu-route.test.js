@@ -224,3 +224,35 @@ describe('B 批：MFU 元数据 / >100 / 合成基准（路由）', () => {
     } finally { await h.close(); }
   });
 });
+
+describe('C1：多阶段 API stage 分解', () => {
+  it('RL train+rollout 两阶段：顶层 MULTI_STAGE，stages[] 各自 available/mfu/tokens/s', async () => {
+    const logs = [
+      'PERF ' + JSON.stringify({ step: 1, tokens: 1000, seconds: 2, cards: 1, model: 'qwen3.6-35b-a3b', dtype: 'bf16', params_active: 3, objective: 'rl', stage: 'train' }),
+      'PERF ' + JSON.stringify({ step: 1, tokens: 1000, seconds: 2, cards: 1, model: 'qwen3.6-35b-a3b', dtype: 'bf16', params_active: 3, objective: 'rl', stage: 'rollout', flops: 6.24e12, flops_source: 'measured' }),
+    ].join('\n');
+    mocks.getJob.mockResolvedValue({ ok: true, body: { Pods: [{ PodId: 'pod-ms' }], RequestGPU: 1, DisplayName: 'multi-stage-job', ResourceId: 'q-ms' } });
+    mocks.getPodLogs.mockResolvedValue({ ok: true, body: { Logs: logs } });
+    mocks.resolveQuotaGpuType.mockResolvedValue('A100');
+    const h = await start();
+    try {
+      const r = await fetch(`${h.base}/api/cloud/aliyun/jobs/dlc-multi/mfu`);
+      const b = await r.json();
+      expect(r.status).toBe(200);
+      expect(b.available).toBe(false);
+      expect(b.code).toBe('MULTI_STAGE');
+      expect(b.mfu).toBeNull();
+      expect(b.tokensPerSec).toBeNull();
+      expect(b.stages.length).toBe(2);
+      const tr = b.stages.find((x) => x.stage === 'train');
+      const ro = b.stages.find((x) => x.stage === 'rollout');
+      expect(tr.available).toBe(true);
+      expect(tr.mfu).toBe(2.88);
+      expect(tr.tokensPerSec).toBe(500);
+      expect(ro.available).toBe(true);
+      expect(ro.mfuCaliber).toBe('flops');
+      expect(ro.mfu).toBe(1);
+      expect(ro.tokensPerSec).toBe(500);
+    } finally { await h.close(); }
+  });
+});
