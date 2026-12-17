@@ -17,6 +17,7 @@ export interface WorkloadRow {
   queuePosition?: number | null;
   user?: string;
   quotaId?: string;
+  synthetic?: boolean;
 }
 
 export interface RecentJobRow {
@@ -27,6 +28,7 @@ export interface RecentJobRow {
   createdAt?: string | null;
   startedAt?: string | null;
   finishedAt?: string | null;
+  synthetic?: boolean;
 }
 
 function fmtTime(s: string | null | undefined): string {
@@ -104,7 +106,10 @@ export default function AllWorkloadsSection({
               <tbody>
                 {rows.map((w) => (
                   <tr key={w.id} data-testid={`all-workload-${w.id}`} className="border-b border-dark-800/60 last:border-0">
-                    <td className="py-1.5 pr-3 text-dark-300 truncate max-w-[260px]" title={w.id}>{w.name || w.id}</td>
+                    <td className="py-1.5 pr-3 text-dark-300 truncate max-w-[260px]" title={w.id}>
+                      {w.name || w.id}
+                      {w.synthetic && <span data-testid={`all-workload-synthetic-${w.id}`} className="ml-1 px-1 py-0.5 rounded text-[9px] bg-sky-500/15 text-sky-300 align-middle">合成基准</span>}
+                    </td>
                     <td className="py-1.5 pr-3">
                       <span className={`px-1.5 py-0.5 rounded text-[10px] ${w.type === 'dlc' ? 'bg-purple-500/20 text-purple-300' : 'bg-sky-500/20 text-sky-300'}`}>
                         {(w.type || 'workload').toUpperCase()}
@@ -168,7 +173,10 @@ export default function AllWorkloadsSection({
                 {recentJobs.map((j) => (
                   <tr key={j.id} data-testid={`recent-job-${j.id}`} className="border-b border-dark-800/60 last:border-0">
                     <td className="py-1.5 pr-3 text-dark-300 max-w-[300px]">
-                      <span className="truncate block" title={j.name || j.id}>{j.name || j.id}</span>
+                      <span className="truncate block" title={j.name || j.id}>
+                        {j.name || j.id}
+                        {j.synthetic && <span data-testid={`recent-job-synthetic-${j.id}`} className="ml-1 px-1 py-0.5 rounded text-[9px] bg-sky-500/15 text-sky-300 align-middle" title="合成基准（非真实训练）">合成基准</span>}
+                      </span>
                       <span className="block text-[10px] text-dark-600 font-mono">{j.id}</span>
                     </td>
                     <td className="py-1.5 pr-3 text-dark-400">{j.status || '—'}</td>

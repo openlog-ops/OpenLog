@@ -136,3 +136,40 @@ describe('训练 MFU 解析（通用 <PREFIX> {json}）', () => {
     expect(s3.find((x) => x.name === DLC_MFU_METRIC).value).toBe(3.47);
   });
 });
+
+describe('MFU 元数据 / >100 / 合成基准（B 批）', () => {
+  it('L20 结果带 peakSource/peakConfidence/achievedTflops；普通结果 flags 空、caveat null', () => {
+    const ev = evaluateTrainingMfu({ samples: [{ step: 1, tokens: 1000, seconds: 2, cards: 1, model: 'qwen3.6-35b-a3b', dtype: 'bf16' }], gpuName: 'NVIDIA L20' });
+    expect(ev.available).toBe(true);
+    expect(ev.peakSource).toBe('admin-spec-2026-12-16');
+    expect(ev.peakConfidence).toBe('rated');
+    expect(ev.achievedTflops).toBe(9);
+    expect(ev.flags).toEqual([]);
+    expect(ev.caveat).toBeNull();
+    expect(ev.synthetic).toBe(false);
+    expect(ev.syntheticLabel).toBeNull();
+  });
+
+  it('MFU>100：保留原值不 clamp，flags=[MFU_GT_100] + caveat + achievedTflops + 峰值来源', () => {
+    const ev = evaluateTrainingMfu({ samples: [{ step: 1, tokens: 8000, seconds: 1, cards: 1, model: 'qwen3.6-35b-a3b', dtype: 'bf16' }], gpuName: 'GP7V' });
+    expect(ev.available).toBe(true);
+    expect(ev.mfu).toBe(117.07);
+    expect(ev.flags).toEqual(['MFU_GT_100']);
+    expect(ev.caveat).toContain('额定峰值');
+    expect(ev.achievedTflops).toBe(144);
+    expect(ev.peakSource).toBe('admin-ppt-2026-12-16');
+    expect(ev.peakConfidence).toBe('rated-unverified');
+  });
+
+  it('合成探针标注：model=probe-mlp 或 displayName=mfu-probe → synthetic；普通模型 false', () => {
+    const synth = evaluateTrainingMfu({ samples: [{ step: 1, tokens: 1000, seconds: 2, cards: 1, model: 'probe-mlp', dtype: 'bf16', params_active: 0.268435456 }], gpuName: 'GP7V' });
+    expect(synth.synthetic).toBe(true);
+    expect(synth.syntheticLabel).toBe('合成基准（非真实训练）');
+    const viaName = evaluateTrainingMfu({ samples: [{ step: 1, tokens: 1000, seconds: 2, cards: 1, model: 'unknown-model', dtype: 'bf16' }], gpuName: 'GP7V', displayName: 'mfu-probe-1card-20261217' });
+    expect(viaName.synthetic).toBe(true);
+    expect(viaName.syntheticLabel).toBe('合成基准（非真实训练）');
+    const normal = evaluateTrainingMfu({ samples: [{ step: 1, tokens: 1000, seconds: 2, cards: 1, model: 'qwen3.6-35b-a3b', dtype: 'bf16' }], gpuName: 'GP7V' });
+    expect(normal.synthetic).toBe(false);
+    expect(normal.syntheticLabel).toBeNull();
+  });
+});

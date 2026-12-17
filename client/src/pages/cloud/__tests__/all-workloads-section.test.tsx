@@ -94,7 +94,7 @@ describe('AllWorkloadsSection（B 文案 + C 最近作业）', () => {
   it('标题为「活跃工作负载」+ 说明；最近作业单独一块（含已结束），行详情 → onOpenJob', async () => {
     const onOpenJob = vi.fn();
     const recent = [
-      { id: 'dlc36osuj7pashve', name: 'mfu-probe-1card', status: 'Succeeded', gpuCards: 1, createdAt: '2026-12-16T14:51:56Z', finishedAt: '2026-12-16T14:52:47Z' },
+      { id: 'dlc36osuj7pashve', name: 'mfu-probe-1card', status: 'Succeeded', gpuCards: 1, createdAt: '2026-12-16T14:51:56Z', finishedAt: '2026-12-16T14:52:47Z', synthetic: true },
       { id: 'dlc-stopped', name: 'old job', status: 'Stopped', gpuCards: 2, createdAt: '2026-12-14T00:00:00Z', finishedAt: null },
     ];
     container = document.createElement('div');
@@ -111,6 +111,7 @@ describe('AllWorkloadsSection（B 文案 + C 最近作业）', () => {
     expect(container.querySelector('[data-testid="recent-jobs"]')?.textContent).toContain('最近作业（含已结束，当前工作空间');
     expect(container.textContent).toContain('不含其它 workspace 的（如 dlcm9）');
     expect(container.querySelector('[data-testid="recent-job-dlc36osuj7pashve"]')?.textContent).toContain('Succeeded');
+    expect(container.querySelector('[data-testid="recent-job-synthetic-dlc36osuj7pashve"]')?.textContent).toContain('合成基准');
     expect(container.querySelector('[data-testid="all-workload-dlc36osuj7pashve"]')).toBeNull();
     await act(async () => {
       (container!.querySelector('[data-testid="recent-job-detail-dlc36osuj7pashve"]') as HTMLButtonElement).dispatchEvent(new MouseEvent('click', { bubbles: true }));

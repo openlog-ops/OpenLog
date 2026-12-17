@@ -40,6 +40,13 @@ interface JobMfu {
   paramsActiveB?: number | null;
   paramsSource?: 'line' | 'table' | 'name' | null;
   peakTflops?: number | null;
+  peakSource?: string | null;
+  peakConfidence?: string | null;
+  achievedTflops?: number | null;
+  flags?: string[];
+  caveat?: string | null;
+  synthetic?: boolean;
+  syntheticLabel?: string | null;
   fetchedAt?: string;
   gpuName?: string;
   runs?: number;
@@ -163,6 +170,15 @@ export default function JobDrawer({ jobId, onClose }: { jobId: string; onClose: 
     : j?.Status === 'Succeeded' ? 'text-sky-300'
       : /Failed|Stopped/i.test(j?.Status || '') ? 'text-red-300' : 'text-dark-400';
 
+  const mfuOver100 = Boolean(mfu?.flags?.includes('MFU_GT_100'));
+  const peakSrcText = mfu?.peakSource === 'admin-ppt-2026-12-16' ? '管理员 PPT（2026-12-16）'
+    : mfu?.peakSource === 'admin-spec-2026-12-16' ? '管理员规格表（2026-12-16）'
+      : mfu?.peakSource === 'vendor-spec' ? '厂商规格'
+        : (mfu?.peakSource || '来源未知');
+  const peakConfText = mfu?.peakConfidence === 'rated-unverified' ? '待官方复核'
+    : mfu?.peakConfidence === 'rated' ? '额定' : '';
+  const mfuCorrected = mfu?.mfu != null ? Math.round(mfu.mfu * 5.875 / 6 * 100) / 100 : null;
+
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-black/60" onClick={onClose}>
       <div
@@ -217,17 +233,42 @@ export default function JobDrawer({ jobId, onClose }: { jobId: string; onClose: 
               <span>tokens/s</span>
               <span className="font-mono text-dark-200">{mfu.tokensPerSec != null ? mfu.tokensPerSec : '—'}</span>
             </div>
+            {mfu.synthetic && (
+              <p data-testid="job-mfu-synthetic" className="text-[10px] text-sky-300/80">{mfu.syntheticLabel || '合成基准（非真实训练）'}</p>
+            )}
             <div className="flex justify-between gap-2">
-              <span className="shrink-0">MFU</span>
+              <span className="shrink-0">{mfuOver100 ? 'MFU（6×P 通用口径）' : 'MFU'}</span>
               {mfu.available && mfu.mfu != null ? (
-                <span data-testid="job-mfu-value" className="font-mono text-emerald-300">{mfu.mfu}%</span>
+                <span data-testid="job-mfu-value" className={`font-mono ${mfuOver100 ? 'text-amber-300' : 'text-emerald-300'}`}>
+                  {mfu.mfu}%{mfuOver100 ? ' ⚠' : ''}
+                </span>
               ) : (
                 <span data-testid="job-mfu-unavailable" className="text-right text-amber-300/80">MFU 暂不可用：{mfu.reason || mfu.code || '缺输入'}</span>
               )}
             </div>
+            {mfuOver100 && (
+              <>
+                <p data-testid="job-mfu-over-100" className="text-[10px] text-amber-300/80">
+                  {mfu.caveat || 'MFU 超过额定峰值 → 峰值分母或口径待复核，不代表训练超过物理极限'}
+                </p>
+                {mfu.achievedTflops != null && (
+                  <p data-testid="job-mfu-achieved" className="text-[10px] text-amber-300/80">
+                    实测 {mfu.achievedTflops} TFLOPS ÷ 额定峰值 {mfu.peakTflops ?? '—'} TFLOPS（来源：{peakSrcText}{peakConfText ? `，${peakConfText}` : ''}）
+                  </p>
+                )}
+                {mfu.synthetic && mfuCorrected != null && (
+                  <details data-testid="job-mfu-caliber-details" className="text-[10px] text-dark-500">
+                    <summary className="cursor-pointer select-none text-dark-400">口径详情</summary>
+                    <p className="mt-0.5">
+                      探针修正口径 {mfuCorrected}%（按 5.875×P 计算，首层无 grad_input；仅限本合成 GEMM 探针 L=16，不用于一般训练）。
+                    </p>
+                  </details>
+                )}
+              </>
+            )}
             {mfu.available && mfu.mfu != null && (
               <p className="text-[10px] text-dark-500">
-                训练 6× 公式 · 峰值 {mfu.peakTflops ?? '—'} TFLOPS · dtype {mfu.dtype ? mfu.dtype : '未知（按 bf16 峰值算）'} · P {mfu.paramsActiveB ?? '—'} B（
+                训练 6× 公式 · 峰值 {mfu.peakTflops ?? '—'} TFLOPS{mfu.peakSource ? `（${peakSrcText}${peakConfText ? `，${peakConfText}` : ''}）` : ''} · dtype {mfu.dtype ? mfu.dtype : '未知（按 bf16 峰值算）'} · P {mfu.paramsActiveB ?? '—'} B（
                 {mfu.paramsSource === 'line' ? '日志行内 params_active' : mfu.paramsSource === 'table' ? '模型参数表' : mfu.paramsSource === 'name' ? '模型名解析' : '未知来源'}）
               </p>
             )}

@@ -16,7 +16,7 @@ vi.mock('../gpu.js', () => ({
 const {
   lookupPeakTflops, parseModelParamsB, parsePrometheus, sumMetric, normalizeMetrics,
   parseGpuInfo, buildMfuResult, parseSampleOutput, buildSampleScript, sanitizeUrl,
-  discoverSources, getRemoteMfu, _resetCaches, _internals,
+  discoverSources, getRemoteMfu, _resetCaches, _internals, lookupPeakInfo,
 } = await import('../gpu-mfu.js');
 
 beforeEach(() => { _resetCaches(); holder.gpuConfigs = []; holder.remoteStdout = ''; });
@@ -514,5 +514,21 @@ describe('sanitizeUrl / buildSampleScript —— 防命令注入', () => {
     expect(script).not.toContain('topsecret123');
     expect(script).not.toContain('sleep 2'); // 热采样不 sleep
     expect(buildSampleScript([{ url: 'http://127.0.0.1:8899/metrics', key: '' }], { cold: true })).toContain('sleep 2');
+  });
+});
+
+describe('GPU 峰值来源/置信度（B 批）', () => {
+  it('所有峰值条目都有 source/confidence；GP7V 为 admin-ppt-2026-12-16 + rated-unverified；L20 为 admin-spec + rated', () => {
+    for (const e of _internals.GPU_PEAK_FLOPS) {
+      expect(typeof e.source).toBe('string');
+      expect(e.source.length).toBeGreaterThan(0);
+      expect(typeof e.confidence).toBe('string');
+      expect(['rated', 'rated-unverified']).toContain(e.confidence);
+    }
+    expect(lookupPeakInfo('GP7V', 'bf16')).toEqual({ tflops: 123, source: 'admin-ppt-2026-12-16', confidence: 'rated-unverified' });
+    expect(lookupPeakInfo('NVIDIA L20', 'fp8')).toEqual({ tflops: 239, source: 'admin-spec-2026-12-16', confidence: 'rated' });
+    expect(lookupPeakInfo('A100')).toEqual({ tflops: 312, source: 'vendor-spec', confidence: 'rated' });
+    expect(lookupPeakInfo('GP7V', 'fp8')).toEqual({ tflops: null, source: 'admin-ppt-2026-12-16', confidence: 'rated-unverified' });
+    expect(lookupPeakInfo('unknown-gpu')).toEqual({ tflops: null, source: null, confidence: null });
   });
 });

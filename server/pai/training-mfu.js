@@ -25,7 +25,7 @@
  * - 「按 (jobId, step) 去重」在调用方按窗口计算时由本函数的 step 去重保证；
  *   TSDB 的作业级 gauge（tokens/s、mfu）每个采集周期写一个点（用采集时间），不把 step 做成标签。
  */
-import { lookupPeakTflops, parseModelParamsB, lookupModelActiveParamsBTable } from '../gpu-mfu.js';
+import { lookupPeakInfo, parseModelParamsB, lookupModelActiveParamsBTable } from '../gpu-mfu.js';
 
 export const DLC_TOKENS_METRIC = 'pai_dlc_tokens_per_second';
 export const DLC_MFU_METRIC = 'pai_dlc_mfu';
@@ -223,6 +223,13 @@ export function evaluateTrainingMfu(opts = {}) {
     paramsActiveB: null,
     paramsSource: null,
     peakTflops: null,
+    peakSource: null,
+    peakConfidence: null,
+    achievedTflops: null,
+    flags: [],
+    caveat: null,
+    synthetic: false,
+    syntheticLabel: null,
     gpuName: opts.gpuName || '',
   };
   if (parsed.length === 0) return base;
@@ -234,7 +241,7 @@ export function evaluateTrainingMfu(opts = {}) {
   const mfuList = [];
   const miss = { cards: 0, p: 0, peak: 0 };
   const missSet = new Set();
-  const meta = { cards: null, model: null, dtype: '', params: null, peakTflops: null };
+  const meta = { cards: null, model: null, dtype: '', params: null, peakTflops: null, peakSource: null, peakConfidence: null };
   let firstStep = null;
   let lastStep = null;
 
@@ -258,7 +265,10 @@ export function evaluateTrainingMfu(opts = {}) {
     const model = (s.model || opts.modelFallback || '').trim();
     const p = resolveActiveParamsB({ paramsActiveB: s.paramsActiveB, model });
     const peakDt = peakDtypeFor(s.dtype);
-    const peak = opts.gpuName ? lookupPeakTflops(String(opts.gpuName), peakDt) : null;
+    const peakInfo = opts.gpuName
+      ? lookupPeakInfo(String(opts.gpuName), peakDt)
+      : { tflops: null, source: null, confidence: null };
+    const peak = peakInfo.tflops;
 
     const missingHere = [];
     if (cards == null) { miss.cards += 1; missingHere.push('cards'); missSet.add('cards'); }
@@ -272,7 +282,11 @@ export function evaluateTrainingMfu(opts = {}) {
       if (meta.cards == null) meta.cards = cards;
       if (meta.model == null) meta.model = model || null;
       if (meta.params == null) meta.params = p;
-      if (meta.peakTflops == null) meta.peakTflops = peak;
+      if (meta.peakTflops == null) {
+        meta.peakTflops = peak;
+        meta.peakSource = peakInfo.source;
+        meta.peakConfidence = peakInfo.confidence;
+      }
       meta.dtype = meta.dtype || String(s.dtype || '');
     }
   }
@@ -302,7 +316,16 @@ export function evaluateTrainingMfu(opts = {}) {
     paramsActiveB: meta.params ? meta.params.value : null,
     paramsSource: meta.params ? meta.params.source : null,
     peakTflops: meta.peakTflops,
+    peakSource: meta.peakSource,
+    peakConfidence: meta.peakConfidence,
   };
+  // 合成基准探针标注（mfu-probe / probe-mlp）：显式标「合成基准（非真实训练）」，
+  // 避免被当作生产训练 MFU 对比/排名；由后端返回，前端不猜作业类型。
+  out.synthetic = /(?:probe-mlp|mfu-probe)/i.test(`${out.model || ''} ${opts.displayName || ''}`);
+  out.syntheticLabel = out.synthetic ? '合成基准（非真实训练）' : null;
+  out.achievedTflops = out.paramsActiveB != null && out.tokensPerSec != null
+    ? round2((6 * out.paramsActiveB * 1e9 * out.tokensPerSec) / 1e12)
+    : null;
 
   if (mfuList.length === 0) {
     const missing = [...missSet];
@@ -318,13 +341,17 @@ export function evaluateTrainingMfu(opts = {}) {
     };
   }
 
+  const mfu = round2(median(mfuList));
+  const over = mfu > 100;
   return {
     ...out,
     available: true,
     code: null,
     reason: null,
-    mfu: round2(median(mfuList)),
+    mfu,
     missing: [],
+    flags: over ? ['MFU_GT_100'] : [],
+    caveat: over ? 'MFU 超过额定峰值 → 峰值分母或口径待复核，不代表训练超过物理极限' : null,
   };
 }
 

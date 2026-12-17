@@ -60,7 +60,7 @@ const GPU_PEAK_FLOPS = [
    * 注意：不填稀疏值、不填 INT8，别把 239（FP8/INT8）当 BF16；BF16 稠密=119.5。
    * pattern 用词边界防止匹配 L200 等其它型号。
    */
-  { pattern: /NVIDIA\s*L20\b|(?:^|[^A-Za-z0-9])L20\b/i, fp16: 119.5, fp8: 239 },
+  { pattern: /NVIDIA\s*L20\b|(?:^|[^A-Za-z0-9])L20\b/i, fp16: 119.5, fp8: 239, source: 'admin-spec-2026-12-16', confidence: 'rated' },
   /**
    * 真武 810E（平台字段 gpuType=GP7V；作业日志里的设备名是 PPU-ZW810E）
    * = 阿里云 **PPU 1.1**（管理员 2026-12-16 确认）。
@@ -71,8 +71,14 @@ const GPU_PEAK_FLOPS = [
    * 注意：61.5 是 TP32、246 是 INT8 —— **都不能当 BF16**；FP8/FP4 无值 → fp8 保持 null（不填）。
    * MFU 用 BF16/FP16 稠密峰值 123 TFLOPS。
    */
-  { pattern: /真武\s*810\s*E|PPU[-_ ]?ZW\s*810\s*E|\bGP7V\b/i, fp16: 123, fp8: null },
+  { pattern: /真武\s*810\s*E|PPU[-_ ]?ZW\s*810\s*E|\bGP7V\b/i, fp16: 123, fp8: null, source: 'admin-ppt-2026-12-16', confidence: 'rated-unverified' },
 ];
+// 拍板：所有 GPU 峰值都要有 source/confidence 元数据（已有显式值保留，其余给默认 vendor-spec/rated）。
+// GP7V 的 123 只有管理员 PPT 一个来源，confidence 标 rated-unverified（不宣称已验证）。
+for (const e of GPU_PEAK_FLOPS) {
+  if (!e.source) e.source = 'vendor-spec';
+  if (!e.confidence) e.confidence = 'rated';
+}
 
 /** 单次差分窗口的上下限：过大丢弃旧窗口，过小视为无效采样 */
 const MIN_WINDOW_MS = 200;
@@ -108,18 +114,28 @@ const inFlight = new Map();
  *   · 其它 dtype（fp4/fp32 等表里没有对应峰值列）→ null
  *   · 未知 GPU 型号 → null（不猜）
  */
-export function lookupPeakTflops(gpuName, dtype = 'fp16') {
-  if (typeof gpuName !== 'string' || !gpuName) return null;
+export function lookupPeakInfo(gpuName, dtype = 'fp16') {
+  if (typeof gpuName !== 'string' || !gpuName) return { tflops: null, source: null, confidence: null };
   const dt = String(dtype || 'fp16').trim().toLowerCase();
   for (const e of GPU_PEAK_FLOPS) {
     if (!e.pattern.test(gpuName)) continue;
-    if (dt === 'fp8') return e.fp8 ?? null;
-    if (dt === '' || dt === 'fp16' || dt === 'bf16' || dt === 'bfloat16' || dt === 'float16' || dt === 'half') {
-      return e.fp16 ?? null;
-    }
-    return null;
+    let tflops = null;
+    if (dt === 'fp8') tflops = e.fp8 ?? null;
+    else if (dt === '' || dt === 'fp16' || dt === 'bf16' || dt === 'bfloat16' || dt === 'float16' || dt === 'half') tflops = e.fp16 ?? null;
+    return { tflops, source: e.source || null, confidence: e.confidence || null };
   }
-  return null;
+  return { tflops: null, source: null, confidence: null };
+}
+
+/**
+ * 按 GPU 型号 + dtype 查峰值（TFLOPS）。语义（2026-12-16 修订）：
+ *   · dtype 缺省 / fp16 / bf16 → 用表里的 fp16 列（该列就是 FP16/BF16 稠密峰值）
+ *   · dtype=fp8 → 只用 fp8 列；没有就是 null（缺峰值）——**不再静默回退到 fp16 峰值**
+ *   · 其它 dtype（fp4/fp32 等表里没有对应峰值列）→ null
+ *   · 未知 GPU 型号 → null（不猜）
+ */
+export function lookupPeakTflops(gpuName, dtype = 'fp16') {
+  return lookupPeakInfo(gpuName, dtype).tflops;
 }
 
 /** 模型参数表（MODEL_ACTIVE_PARAMS_B）按名字查；返回 {activeB,totalB} 或 null（不猜） */

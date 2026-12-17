@@ -200,3 +200,27 @@ describe('GET /api/cloud/aliyun/recent-jobs（最近作业，含已结束）', (
     } finally { await h.close(); }
   });
 });
+
+describe('B 批：MFU 元数据 / >100 / 合成基准（路由）', () => {
+  it('GP7V + mfu-probe DisplayName + 超 100% 数据 → flags/caveat/peakSource/achievedTflops/synthetic', async () => {
+    const logs = 'PERF ' + JSON.stringify({ step: 1, tokens: 8000, seconds: 1, cards: 1, model: 'probe-mlp', dtype: 'bf16', params_active: 3 });
+    mocks.getJob.mockResolvedValue({ ok: true, body: { Pods: [{ PodId: 'pod-b1' }], RequestGPU: 1, DisplayName: 'mfu-probe-1card-20261217', ResourceId: 'q-gp7v' } });
+    mocks.getPodLogs.mockResolvedValue({ ok: true, body: { Logs: logs } });
+    mocks.resolveQuotaGpuType.mockResolvedValue('GP7V');
+    const h = await start();
+    try {
+      const r = await fetch(`${h.base}/api/cloud/aliyun/jobs/dlc-b1/mfu`);
+      const b = await r.json();
+      expect(r.status).toBe(200);
+      expect(b.available).toBe(true);
+      expect(b.mfu).toBe(117.07);
+      expect(b.flags).toContain('MFU_GT_100');
+      expect(b.caveat).toBeTruthy();
+      expect(b.achievedTflops).toBe(144);
+      expect(b.peakSource).toBe('admin-ppt-2026-12-16');
+      expect(b.peakConfidence).toBe('rated-unverified');
+      expect(b.synthetic).toBe(true);
+      expect(b.syntheticLabel).toBe('合成基准（非真实训练）');
+    } finally { await h.close(); }
+  });
+});

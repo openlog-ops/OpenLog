@@ -101,3 +101,23 @@ describe('B+C：活跃工作负载 vs 最近作业（含已结束）', () => {
     expect(ALL_WL).toContain('只列 Running/排队（PAI 不返回已结束）');
   });
 });
+
+describe('B 批：>100 展示 / 峰值来源 / 合成基准（UI）', () => {
+  it('JobDrawer：主值带 6×P 口径+⚠、次行 achieved/额定峰值/来源、口径详情仅探针、合成基准标注、峰值来源显示', () => {
+    expect(DRAWER).toContain('MFU_GT_100');
+    expect(DRAWER).toContain('MFU（6×P 通用口径）');
+    expect(DRAWER).toContain('%{mfuOver100 ? \' ⚠\' : \'\'}');
+    expect(DRAWER).toContain('job-mfu-over-100');
+    expect(DRAWER).toContain('job-mfu-achieved');
+    expect(DRAWER).toContain('额定峰值');
+    expect(DRAWER).toContain('来源：');
+    expect(DRAWER).toContain('待官方复核');
+    expect(DRAWER).toContain('job-mfu-caliber-details');
+    expect(DRAWER).toContain('探针修正口径');
+    expect(DRAWER).toContain('仅限本合成 GEMM 探针 L=16');
+    expect(DRAWER).toContain('job-mfu-synthetic');
+    expect(DRAWER).toContain('合成基准（非真实训练）');
+    expect(DRAWER).toContain('管理员 PPT');
+    expect(DRAWER).toContain('5.875 / 6');
+  });
+});

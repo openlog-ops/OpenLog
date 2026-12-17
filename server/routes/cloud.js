@@ -1820,6 +1820,7 @@ export default function createCloudRouter({ ensureSettings, saveSettings, getTsd
       text,
       cardsFallback: Number(body.RequestGPU) || null,
       modelFallback: String(body.DisplayName || ''),
+      displayName: String(body.DisplayName || ''),
       gpuName,
     });
     res.json({ ...base, podId, quotaId, gpuName, ...ev });
@@ -1855,6 +1856,7 @@ export default function createCloudRouter({ ensureSettings, saveSettings, getTsd
         queuePosition: w.queuePosition ?? null,
         user: w.user || '',
         quotaId: rq.quotaId,
+        synthetic: /(?:probe-mlp|mfu-probe)/i.test(`${w.id || ''} ${w.name || ''}`),
       }))
       .sort((a, b) => (a.type === 'dlc' ? 0 : 1) - (b.type === 'dlc' ? 0 : 1) || a.id.localeCompare(b.id));
     res.json({ ok: true, quotaId: rq.quotaId, workloads, complete: r.complete, fetchedAt: new Date().toISOString() });
@@ -1897,6 +1899,7 @@ export default function createCloudRouter({ ensureSettings, saveSettings, getTsd
         createdAt: j.GmtCreateTime || null,
         startedAt: j.GmtRunningTime || null,
         finishedAt: j.GmtFinishTime || null,
+        synthetic: /(?:probe-mlp|mfu-probe)/i.test(`${j.JobId || ''} ${j.DisplayName || ''}`),
       }))
       .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')) || a.id.localeCompare(b.id));
     const totalCount = Number.isFinite(Number(r.totalCount)) ? Number(r.totalCount) : jobs.length;

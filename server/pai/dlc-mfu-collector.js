@@ -78,6 +78,7 @@ export function createDlcMfuCollector({
             text: r.text || '',
             cardsFallback: Number(job.gpuCards) || null,
             modelFallback: String(job.name || ''),
+            displayName: String(job.name || ''),
             gpuName: String(job.gpuName || ''),
           });
           const samples = tsdbSamplesFromEvaluation({
