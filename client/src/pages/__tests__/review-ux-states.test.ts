@@ -42,9 +42,14 @@ describe('复核台 · 空态与错误态', () => {
     expect(REVIEW).toMatch(/查看审批记录/);
   });
 
-  it('★ 待审批为空且存在已处理记录时自动落到审批记录（默认不停在空白）', () => {
-    expect(REVIEW).toMatch(/filter === 'pending' && list\.length === 0 && \(d\.counts\?\.handled \|\| 0\) > 0/);
+  it('★ 待审批为空且存在已处理记录时自动落到审批记录（默认不停在空白；仅首次未触碰、无搜索词、以 counts 为准）', () => {
+    // 新实现：纯函数 shouldAutoFallback（!q.trim && !tabTouched && !autoDone && counts.pending===0 && counts.handled>0）
+    expect(REVIEW).toContain('shouldAutoFallback({');
+    expect(REVIEW).toContain('pending: d.counts?.pending ?? 0');
+    expect(REVIEW).toContain('handled: d.counts?.handled || 0');
     expect(REVIEW).toMatch(/setFilter\('handled'\)/);
+    // 不再用当前筛选后的 list.length 判定（搜索 pending 无匹配 ≠ 没有待审批）
+    expect(REVIEW).not.toMatch(/filter === 'pending' && list\.length === 0/);
   });
 
   it('★ 历史记录只读（不再显示改规格/通过按钮）+ 展示审批人/时间/意见/workloadId + 动作流水', () => {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, useRef, type KeyboardEvent } from 'react';
 import { AlertTriangle, Check, ClipboardCheck, Loader2, RefreshCw, X } from 'lucide-react';
 import { apiFetch, apiJson } from '../api/client';
 import PriorityBadge from '../components/PriorityBadge';
@@ -7,6 +7,7 @@ import {
   EVENT_FILTERS, EVENT_PAGE_SIZE, eventActionLabel, filterEvents, paginateEvents, isLegacyRequest,
   type EventFilterKey,
 } from '../utils/requestEvents';
+import { shouldAutoFallback, readStoredReviewFilter, REVIEW_FILTER_STORAGE_KEY, type ReviewFilter } from './reviewTabState';
 
 /**
  * 算力审批复核台（`/review`）。
@@ -138,7 +139,14 @@ const draftOf = (r: Row): Draft => ({
 
 export default function Review() {
   const [rows, setRows] = useState<Row[]>([]);
-  const [filter, setFilter] = useState<'pending' | 'handled'>('pending');
+  /** 手动选择过的 tab 存在 sessionStorage，刷新后仍停在用户选择（并视为已触碰，不再自动落 handled） */
+  const [initialTab] = useState(readStoredReviewFilter);
+  const [filter, setFilter] = useState<'pending' | 'handled'>(initialTab.filter);
+  const tabTouchedRef = useRef(initialTab.stored);
+  const autoFallbackDoneRef = useRef(false);
+  const loadSeqRef = useRef(0);
+  const pendingTabRef = useRef<HTMLButtonElement | null>(null);
+  const handledTabRef = useRef<HTMLButtonElement | null>(null);
   const [selectedId, setSelectedId] = useState('');
   const [draft, setDraft] = useState<Draft | null>(null);
   const [advice, setAdvice] = useState<Advice | null>(null);
@@ -168,21 +176,52 @@ export default function Review() {
   const [adviceTick, setAdviceTick] = useState(0);
   const [loadError, setLoadError] = useState<string | null>(null);
 
+  /** 用户主动切 tab：记录触碰、持久化选择（刷新仍停在用户选择）、相同 tab 不重复请求 */
+  const chooseTab = useCallback((next: ReviewFilter) => {
+    tabTouchedRef.current = true;
+    try { window.sessionStorage.setItem(REVIEW_FILTER_STORAGE_KEY, next); } catch { /* ignore */ }
+    setFilter((prev) => (prev === next ? prev : next));
+  }, []);
+
+  /** tablist 键盘左右键切换 + 焦点跟随（role=tab 的常规无障碍行为） */
+  const onTabKeyDown = (e: KeyboardEvent<HTMLButtonElement>) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault();
+    const next: ReviewFilter = filter === 'pending' ? 'handled' : 'pending';
+    chooseTab(next);
+    (next === 'pending' ? pendingTabRef : handledTabRef).current?.focus();
+  };
+
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
+    let switched = false;
     try {
       const qs = new URLSearchParams();
       qs.set('status', filter === 'pending' ? 'pending' : 'handled');
       if (q.trim()) qs.set('q', q.trim());
       const d = await apiFetch<{ requests: Row[]; counts?: RequestCounts }>(`/api/requests?${qs.toString()}`);
+      if (seq !== loadSeqRef.current) return; // 过期响应（快速切 tab）直接丢弃
       const list = d.requests || [];
       setCounts(d.counts || null);
       setLoadError(null);
       /**
-       * 默认落点：待审批为空但存在已处理记录 → 自动切到「审批记录」。
-       * 「当前没有待审批」不等于「没有任何审批记录」—— 默认不能停在空白上。
+       * 默认落点：只有「首次进入、用户没手动切过 tab、无搜索词 q」且
+       * 待审批为 0、审批记录 > 0 时自动切「审批记录」一次。
+       * 用 counts（不是当前筛选后的 list.length）判定；用户点过 tab 后不再自动改；
+       * q 非空时即使 pending 无匹配也不切（搜索无匹配 ≠ 没有待审批）。
        */
-      if (filter === 'pending' && list.length === 0 && (d.counts?.handled || 0) > 0) {
+      const firstResponse = !autoFallbackDoneRef.current;
+      const autoSwitch = firstResponse && shouldAutoFallback({
+        filter, q,
+        pending: d.counts?.pending ?? 0,
+        handled: d.counts?.handled || 0,
+        tabTouched: tabTouchedRef.current,
+        autoFallbackDone: false,
+      });
+      if (firstResponse) autoFallbackDoneRef.current = true;
+      if (autoSwitch) {
+        switched = true; // 保持 loading，等 handled 的 load 接手（不先闪 pending 空态）
         setFilter('handled');
         return;
       }
@@ -190,9 +229,12 @@ export default function Review() {
       // 选中的单子如果不在列表里了（刚被处理），清掉选择
       setSelectedId((prev) => (list.some((r) => r.id === prev) ? prev : (list[0]?.id || '')));
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       setLoadError(err instanceof Error ? err.message : String(err));
       setRows([]);
-    } finally { setLoading(false); }
+    } finally {
+      if (seq === loadSeqRef.current && !switched) setLoading(false);
+    }
   }, [filter, q]);
 
   useEffect(() => { void load(); }, [load]);
@@ -379,12 +421,34 @@ export default function Review() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-1">
-          <button type="button" className={btn} disabled={filter === 'pending'} onClick={() => setFilter('pending')} data-testid="tab-pending">
-            待审批{counts ? `(${counts.pending})` : ''}
-          </button>
-          <button type="button" className={btn} disabled={filter === 'handled'} onClick={() => setFilter('handled')} data-testid="tab-handled">
-            审批记录{counts ? `(${counts.handled})` : ''}
-          </button>
+          <div role="tablist" aria-label="审批列表筛选" className="flex items-center gap-1">
+            <button
+              type="button"
+              ref={pendingTabRef}
+              role="tab"
+              aria-selected={filter === 'pending'}
+              tabIndex={filter === 'pending' ? 0 : -1}
+              className={`rounded border px-2.5 py-1 text-xs transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500/50 ${filter === 'pending' ? 'border-accent-500 bg-accent-500/10 text-accent-300 font-medium' : 'border-dark-700 text-dark-300 hover:bg-dark-800'}`}
+              onClick={() => chooseTab('pending')}
+              onKeyDown={onTabKeyDown}
+              data-testid="tab-pending"
+            >
+              待审批{counts ? `(${counts.pending})` : ''}
+            </button>
+            <button
+              type="button"
+              ref={handledTabRef}
+              role="tab"
+              aria-selected={filter === 'handled'}
+              tabIndex={filter === 'handled' ? 0 : -1}
+              className={`rounded border px-2.5 py-1 text-xs transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-500/50 ${filter === 'handled' ? 'border-accent-500 bg-accent-500/10 text-accent-300 font-medium' : 'border-dark-700 text-dark-300 hover:bg-dark-800'}`}
+              onClick={() => chooseTab('handled')}
+              onKeyDown={onTabKeyDown}
+              data-testid="tab-handled"
+            >
+              审批记录{counts ? `(${counts.handled})` : ''}
+            </button>
+          </div>
           <input
             className={`${input} w-40`}
             placeholder="搜标题/申请人/workloadId"
@@ -429,7 +493,7 @@ export default function Review() {
                 <>
                   <p>当前没有待审批申请，并非没有审批记录。</p>
                   {counts && counts.handled > 0 ? (
-                    <button type="button" className={`${btn} mt-1.5`} onClick={() => setFilter('handled')}>
+                    <button type="button" className={`${btn} mt-1.5`} onClick={() => chooseTab('handled')}>
                       查看审批记录（{counts.handled}）
                     </button>
                   ) : (
