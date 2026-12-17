@@ -325,3 +325,51 @@ describe('P2-3 节点表空值 / 口径', () => {
     expect(zeroRow!.textContent).toContain('0.0%');
   });
 });
+
+describe('归因 tab 修复（自动加载 + 布局顺序）', () => {
+  const findBtn = (el: HTMLElement, text: string) =>
+    [...el.querySelectorAll('button')].find((b) => (b.textContent || '').trim() === text) as HTMLButtonElement;
+  const attrUrls = () => urls().filter((u) => u.startsWith('/api/cloud/aliyun/attribution'));
+
+  it('切到归因自动请求 attribution（带 quotaId）；切回治理不请求；同配额再切回不重复请求；手动重新归因仍可刷新', async () => {
+    const el = await renderPage();
+    expect(attrUrls().length).toBe(0); // 治理 tab 不自动请求
+
+    const attribBtn = findBtn(el, '归因');
+    await act(async () => { attribBtn.click(); await Promise.resolve(); });
+    await act(async () => { await Promise.resolve(); });
+    expect(attrUrls().length).toBe(1);
+    expect(attrUrls()[0]).toContain('quotaId=q-a');
+
+    const governBtn = findBtn(el, '治理');
+    await act(async () => { governBtn.click(); await Promise.resolve(); });
+    expect(attrUrls().length).toBe(1); // 切回治理不发请求
+
+    await act(async () => { attribBtn.click(); await Promise.resolve(); });
+    await act(async () => { await Promise.resolve(); });
+    expect(attrUrls().length).toBe(1); // 同配额已有结果，不再重复自动请求
+
+    const refreshBtn = [...el.querySelectorAll('button')].find((b) => /重新归因|开始归因/.test((b.textContent || '').trim())) as HTMLButtonElement;
+    expect(refreshBtn).toBeTruthy();
+    await act(async () => { refreshBtn.click(); await Promise.resolve(); });
+    await act(async () => { await Promise.resolve(); });
+    expect(attrUrls().length).toBe(2); // 手动刷新仍工作
+  });
+
+  it('布局：AllWorkloadsSection 在 tabs 上方；tabs 之后紧跟归因内容（AllWorkloads 不在 tabs 与归因内容之间）', async () => {
+    const el = await renderPage();
+    const allWl = el.querySelector('[data-testid="all-workloads"]');
+    const attribBtn = findBtn(el, '归因');
+    const attrContent = el.querySelector('[data-testid="gov-forecast"]');
+    expect(allWl).toBeTruthy();
+    expect(attribBtn).toBeTruthy();
+    expect(attrContent).toBeTruthy();
+    // all-workloads 在归因 tab 按钮之前（tabs 上方）
+    expect(allWl!.compareDocumentPosition(attribBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // 归因 tab 内容在 tab 之后
+    expect(attribBtn.compareDocumentPosition(attrContent!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // AllWorkloads 不再夹在 tabs 与归因内容之间
+    const between = (el.querySelector('[data-testid="recent-jobs"]') as HTMLElement);
+    expect(between.compareDocumentPosition(attribBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+});

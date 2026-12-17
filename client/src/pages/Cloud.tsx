@@ -290,6 +290,9 @@ export default function CloudPage() {
    * （归因结果、已生成的调度方案），切回来还在。
    */
   const [activeTab, setActiveTab] = useState<'govern' | 'attrib'>('govern');
+  /** 归因自动加载标记：同一配额首次切到「归因」自动拉一次；已有结果后切回不重复请求（手动按钮可刷新） */
+  const attribAutoLoadedQuotaRef = useRef<string | null>(null);
+  const tabsRef = useRef<HTMLDivElement | null>(null);
   const [actionMsg, setActionMsg] = useState<{ ok: boolean; text: string } | null>(null);
   /** 全部工作负载（不按空转卡过滤）—— DLC 的 JobDrawer 稳定入口 */
   const [allWorkloads, setAllWorkloads] = useState<WorkloadRow[] | null>(null);
@@ -696,6 +699,28 @@ export default function CloudPage() {
     }
   }, [quota]);
 
+  /**
+   * 切到「归因」tab 时自动加载（不必再手动点「开始归因」）。
+   * 同一配额只自动拉一次；已有归因结果时切走再切回不重复请求（手动「重新归因」仍可刷新）。
+   * 配额切换时 attr 会被清空；quota 变化使本 effect 触发一次自动加载（quota-change effect 不再重复调用）。
+   */
+  useEffect(() => {
+    if (activeTab !== 'attrib') return;
+    if (attribAutoLoadedQuotaRef.current === quota) return;
+    attribAutoLoadedQuotaRef.current = quota;
+    void loadAttribution();
+  }, [activeTab, quota, loadAttribution]);
+
+  /** 切 tab 后滚动回 tabs 顶部（归因内容紧接在 tab 下方，避免感觉“点了没反应”） */
+  const switchTab = useCallback((key: 'govern' | 'attrib') => {
+    setActiveTab(key);
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      window.requestAnimationFrame(() => {
+        tabsRef.current?.scrollIntoView?.({ block: 'start', behavior: 'smooth' });
+      });
+    }
+  }, []);
+
   /** 可选配额列表（多配额 · 第 1 步）。失败时选择器不显示，页面行为与改造前一致。 */
   useEffect(() => {
     let alive = true;
@@ -762,12 +787,11 @@ export default function CloudPage() {
     setSchedule(null);
     setExecMsg(null);
     setCullerMsg(null);
-    if (activeTab === 'attrib') void loadAttribution();
     if (was.digest) void genDigest();
     if (was.culler) void loadCullerStatus();
     if (was.forecast) void loadForecast();
     if (was.schedule) void genSchedule();
-  }, [quota, activeTab, loadAttribution, genDigest, loadCullerStatus, loadForecast, genSchedule]);
+  }, [quota, genDigest, loadCullerStatus, loadForecast, genSchedule]);
 
   const scrollRestoreRef = useRef<number | null>(null);
   /** changeQuota 里同步清空状态会让 effect 读到的「已加载」变 false —— 先在这里快照 */
@@ -1090,25 +1114,6 @@ export default function CloudPage() {
       {/* 每日使用趋势（TSDB 日聚合） */}
       <DailyUsageTrend quotaId={quota} pending={quotaLoading} />
 
-      {/* 治理 / 归因 切换（概览与资产常显，不参与切换） */}
-      <div className="flex items-center gap-1 border-b border-dark-800">
-        {([
-          { key: 'govern' as const, label: '治理', hint: '自动治理 · 智能调度 · 管控策略' },
-          { key: 'attrib' as const, label: '归因', hint: '资源预估 · 浪费归因 · 空转汇总' },
-        ]).map((t) => (
-          <button
-            key={t.key}
-            onClick={() => setActiveTab(t.key)}
-            title={t.hint}
-            className={`px-4 py-2 text-xs font-medium border-b-2 -mb-px transition-colors ${
-              activeTab === t.key
-                ? 'border-accent-500 text-accent-300'
-                : 'border-transparent text-dark-500 hover:text-dark-300'
-            }`}
-          >{t.label}</button>
-        ))}
-      </div>
-
       {/* 活跃工作负载 + 最近作业（含已结束）：DLC 的 JobDrawer 稳定入口，不依赖归因表「有空转卡」 */}
       <AllWorkloadsSection
         rows={allWorkloads}
@@ -1123,6 +1128,25 @@ export default function CloudPage() {
         onRefreshRecent={() => { void loadRecentJobs(); }}
         recentTotalCount={recentJobsTotal}
       />
+
+      {/* 治理 / 归因 切换（概览与资产常显，不参与切换） */}
+      <div ref={tabsRef} className="flex items-center gap-1 border-b border-dark-800">
+        {([
+          { key: 'govern' as const, label: '治理', hint: '自动治理 · 智能调度 · 管控策略' },
+          { key: 'attrib' as const, label: '归因', hint: '资源预估 · 浪费归因 · 空转汇总' },
+        ]).map((t) => (
+          <button
+            key={t.key}
+            onClick={() => switchTab(t.key)}
+            title={t.hint}
+            className={`px-4 py-2 text-xs font-medium border-b-2 -mb-px transition-colors ${
+              activeTab === t.key
+                ? 'border-accent-500 text-accent-300'
+                : 'border-transparent text-dark-500 hover:text-dark-300'
+            }`}
+          >{t.label}</button>
+        ))}
+      </div>
 
       <div hidden={activeTab !== 'govern'}><AllocationPlan /></div>
       <div hidden={activeTab !== 'govern'}><PriorityRulesCard /></div>
