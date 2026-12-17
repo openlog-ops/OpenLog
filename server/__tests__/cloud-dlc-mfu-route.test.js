@@ -256,3 +256,58 @@ describe('C1：多阶段 API stage 分解', () => {
     } finally { await h.close(); }
   });
 });
+
+describe('C2：inferred / emptyKind 分类 / 列表 inferred', () => {
+  it('无 Pod + EnvPreparing：emptyKind=NO_LOGS，inferred 来自 DisplayName/UserCommand/Image', async () => {
+    mocks.getJob.mockResolvedValue({ ok: true, body: { Pods: [], Status: 'EnvPreparing', DisplayName: 'text2cad_qwen38_27b_v95_unsloth', UserCommand: 'bash launch_dlc.sh --lora', Image: 'ppu-train', RequestGPU: 16 } });
+    const h = await start();
+    try {
+      const r = await fetch(`${h.base}/api/cloud/aliyun/jobs/dlc-env/mfu`);
+      const b = await r.json();
+      expect(r.status).toBe(200);
+      expect(b.code).toBe('NO_POD');
+      expect(b.emptyKind).toBe('NO_LOGS');
+      expect(b.inferred).toMatchObject({ objective: 'sft', tuning: 'lora', framework: 'unsloth' });
+    } finally { await h.close(); }
+  });
+
+  it('Running 无 PERF → RUNNING_NO_PERF；Succeeded 无 PERF → HISTORICAL_NO_STRUCTURED；有 PERF 缺峰值 → PERF_MISSING_FIELDS', async () => {
+    const h = await start();
+    try {
+      mocks.getJob.mockResolvedValue({ ok: true, body: { Pods: [{ PodId: 'p-c2' }], Status: 'Running', DisplayName: 'job-a', RequestGPU: 1 } });
+      mocks.getPodLogs.mockResolvedValue({ ok: true, body: { Logs: '' } });
+      mocks.resolveQuotaGpuType.mockResolvedValue('GP7V');
+      let r = await fetch(`${h.base}/api/cloud/aliyun/jobs/dlc-run/mfu`);
+      let b = await r.json();
+      expect(b.emptyKind).toBe('RUNNING_NO_PERF');
+      expect(b.code).toBe('NO_PERF_LINES');
+
+      mocks.getJob.mockResolvedValue({ ok: true, body: { Pods: [{ PodId: 'p-c2' }], Status: 'Succeeded', DisplayName: 'job-old', RequestGPU: 1 } });
+      r = await fetch(`${h.base}/api/cloud/aliyun/jobs/dlc-old/mfu`);
+      b = await r.json();
+      expect(b.emptyKind).toBe('HISTORICAL_NO_STRUCTURED');
+
+      const perfNoPeak = 'PERF ' + JSON.stringify({ step: 1, tokens: 1000, seconds: 2, cards: 1, model: 'qwen3.6-35b-a3b', dtype: 'fp8', params_active: 3 });
+      mocks.getJob.mockResolvedValue({ ok: true, body: { Pods: [{ PodId: 'p-c2' }], Status: 'Running', DisplayName: 'job-fp8', RequestGPU: 1 } });
+      mocks.getPodLogs.mockResolvedValue({ ok: true, body: { Logs: perfNoPeak } });
+      mocks.resolveQuotaGpuType.mockResolvedValue('GP7V');
+      r = await fetch(`${h.base}/api/cloud/aliyun/jobs/dlc-fp8/mfu`);
+      b = await r.json();
+      expect(b.code).toBe('MISSING_PEAK');
+      expect(b.emptyKind).toBe('PERF_MISSING_FIELDS');
+    } finally { await h.close(); }
+  });
+
+  it('列表条目带 inferred/mfuStatus（/recent-jobs）', async () => {
+    mocks.listJobs.mockResolvedValue({ ok: true, totalCount: 1, jobs: [
+      { JobId: 'dlc-u', DisplayName: 'text2cad_qwen38_27b_v95_unsloth', Status: 'Succeeded', RequestGPU: 16, GmtCreateTime: '2026-12-17T00:00:00Z' },
+    ] });
+    const h = await start();
+    try {
+      const r = await fetch(`${h.base}/api/cloud/aliyun/recent-jobs`);
+      const b = await r.json();
+      expect(b.jobs[0].inferred).toMatchObject({ objective: 'sft', tuning: 'lora', framework: 'unsloth' });
+      expect(b.jobs[0].mfuStatus).toBeNull();
+    } finally { await h.close(); }
+  });
+});

@@ -511,6 +511,32 @@ export function evaluateTrainingMfu(opts = {}) {
 }
 
 /**
+ * 只读训练方式推断（辅助标签，非权威）：
+ * 来源 GetJob.UserCommand / DisplayName / Image + 日志文本；PERF 行自带 objective/tuning/framework 时为准。
+ * 推断结果仅用于 UI 的「推断·待确认」chip，不参与公式选择/口径判断。
+ */
+export function inferTrainingMode({ displayName = '', userCommand = '', image = '', text = '' } = {}) {
+  const hay = [displayName, userCommand, image, text].filter(Boolean).join('\n');
+  if (!hay) return { objective: null, tuning: null, framework: null, basis: [] };
+  const basis = [];
+  let objective = null;
+  let tuning = null;
+  let framework = null;
+  if (/sftrl|sft[-_ ]?rl|geospo|\bverl\b|\bgrpo\b|\bppo\b|(?:^|[^a-z])rl(?:[^a-z]|$)|(?:^|[^a-z])rl[-_]|[-_]rl(?:[^a-z]|$)/i.test(hay)) {
+    objective = 'rl'; basis.push('objective');
+  } else if (/\bsft\b|sft[-_]|fine[-_ ]?tun|finetune|unsloth|lora|peft/i.test(hay)) {
+    objective = 'sft'; basis.push('objective');
+  }
+  if (/lora|peft|unsloth/i.test(hay)) { tuning = 'lora'; basis.push('tuning'); }
+  else if (/full[-_ ]?(?:param|ft|finetune)|全参/i.test(hay)) { tuning = 'full'; basis.push('tuning'); }
+  if (/megatron/i.test(hay)) { framework = 'megatron'; basis.push('framework'); }
+  else if (/unsloth/i.test(hay)) { framework = 'unsloth'; basis.push('framework'); }
+  else if (/verl|geospo/i.test(hay)) { framework = 'verl'; basis.push('framework'); }
+  else if (/peft/i.test(hay)) { framework = 'peft'; basis.push('framework'); }
+  return { objective, tuning, framework, basis };
+}
+
+/**
  * 评估结果 → TSDB 样本（作业级 gauge）。
  * - 仅当有有限数值时写；缺 P/峰值 → 不写 mfu（由 API/UI 显示缺 X，不写 0）；
  * - labels: jobId / quotaId / model（TSDB 标签是序列级的，step 不进标签，避免每个 step 新建序列）。

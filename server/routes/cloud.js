@@ -34,7 +34,7 @@ import { randomUUID } from 'node:crypto';
 import { EMPTY_RESERVE, reserveScope, readReservePolicy, saveReservePolicy, isReserveNode, sendReserveError } from '../pai/reserve-policy.js';
 import { compareAllocations, modelFacts, explainAllocation } from '../pai/allocation-assistant.js';
 import { getJob, getJobEvents, getJobMetrics, stopJob, getJobPagedLogs, getPodLogs, listJobs } from '../pai/dlc.js';
-import { evaluateTrainingMfu } from '../pai/training-mfu.js';
+import { evaluateTrainingMfu, inferTrainingMode } from '../pai/training-mfu.js';
 import { resolveQuotaGpuType } from '../pai/priority-rules.js';
 import { operateNode, NODE_OPERATIONS, explainNodeOpError } from '../pai/node-ops.js';
 import { buildSchedulePlans, expandPlanSteps, PLAN_RISK, observeQueue } from '../pai/orchestrator.js';
@@ -1796,9 +1796,14 @@ export default function createCloudRouter({ ensureSettings, saveSettings, getTsd
     const body = g.body || {};
     const podId = body.Pods?.[0]?.PodId || '';
     const base = { ok: true, jobId, fetchedAt: new Date().toISOString() };
+    const inferredNoLogs = inferTrainingMode({
+      displayName: String(body.DisplayName || ''),
+      userCommand: String(body.UserCommand || ''),
+      image: String(body.Image || ''),
+    });
     if (!podId) {
       return res.json({
-        ...base, available: false, code: 'NO_POD',
+        ...base, available: false, code: 'NO_POD', emptyKind: 'NO_LOGS', inferred: inferredNoLogs,
         reason: '任务还没有 Pod（排队/启动中），读不到日志', tokensPerSec: null, mfu: null, samples: 0,
       });
     }
@@ -1823,7 +1828,27 @@ export default function createCloudRouter({ ensureSettings, saveSettings, getTsd
       displayName: String(body.DisplayName || ''),
       gpuName,
     });
-    res.json({ ...base, podId, quotaId, gpuName, ...ev });
+    const inferred = inferTrainingMode({
+      displayName: String(body.DisplayName || ''),
+      userCommand: String(body.UserCommand || ''),
+      image: String(body.Image || ''),
+      text,
+    });
+    const jobStatus = String(body.Status || '');
+    const classifyEmpty = (e) => {
+      if (!e || e.available) return null;
+      if (e.code === 'NO_PERF_LINES' || e.code === 'NO_VALID_SAMPLES') {
+        if (/^(?:Creating|EnvPreparing|Queuing|Pending|Starting)$/i.test(jobStatus)) return 'NO_LOGS';
+        if (/^Running$/i.test(jobStatus)) return 'RUNNING_NO_PERF';
+        return 'HISTORICAL_NO_STRUCTURED';
+      }
+      return 'PERF_MISSING_FIELDS';
+    };
+    ev.emptyKind = classifyEmpty(ev);
+    if (Array.isArray(ev.stages)) {
+      ev.stages = ev.stages.map((st) => ({ ...st, emptyKind: classifyEmpty(st) }));
+    }
+    res.json({ ...base, podId, quotaId, gpuName, inferred, ...ev });
   });
 
   /**
@@ -1857,6 +1882,8 @@ export default function createCloudRouter({ ensureSettings, saveSettings, getTsd
         user: w.user || '',
         quotaId: rq.quotaId,
         synthetic: /(?:probe-mlp|mfu-probe)/i.test(`${w.id || ''} ${w.name || ''}`),
+        inferred: inferTrainingMode({ displayName: String(w.name || '') }),
+        mfuStatus: null,
       }))
       .sort((a, b) => (a.type === 'dlc' ? 0 : 1) - (b.type === 'dlc' ? 0 : 1) || a.id.localeCompare(b.id));
     res.json({ ok: true, quotaId: rq.quotaId, workloads, complete: r.complete, fetchedAt: new Date().toISOString() });
@@ -1900,6 +1927,8 @@ export default function createCloudRouter({ ensureSettings, saveSettings, getTsd
         startedAt: j.GmtRunningTime || null,
         finishedAt: j.GmtFinishTime || null,
         synthetic: /(?:probe-mlp|mfu-probe)/i.test(`${j.JobId || ''} ${j.DisplayName || ''}`),
+        inferred: inferTrainingMode({ displayName: String(j.DisplayName || '') }),
+        mfuStatus: null,
       }))
       .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')) || a.id.localeCompare(b.id));
     const totalCount = Number.isFinite(Number(r.totalCount)) ? Number(r.totalCount) : jobs.length;

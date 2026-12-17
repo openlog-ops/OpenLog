@@ -143,3 +143,33 @@ describe('AllWorkloadsSection（B 文案 + C 最近作业）', () => {
     expect(container.querySelector('[data-testid="recent-jobs"]')?.textContent).toContain('读取失败：boom');
   });
 });
+
+describe('AllWorkloadsSection（C2：mode chip + 状态点，不加聚合 MFU 列）', () => {
+  it('活跃/最近作业显示「推断·待确认」mode chip 与 有 MFU/缺 X/多阶段·看详情 状态点；表头无 MFU 列', async () => {
+    const rows = [
+      { id: 'dlc-a', name: 'text2cad_qwen38_27b_v95_unsloth', type: 'dlc', status: 'Running', gpuCards: 16, inferred: { objective: 'sft', tuning: 'lora', framework: 'unsloth' }, mfuStatus: 'has' },
+      { id: 'dlc-b', name: 'point2cad-sft-9b', type: 'dlc', status: 'Running', gpuCards: 8, inferred: { objective: 'sft', tuning: 'lora' }, mfuStatus: 'missing' },
+    ] as unknown as WorkloadRow[];
+    const recent = [
+      { id: 'dlc36osuj7pashve', name: 'mfu-probe-1card', status: 'Succeeded', gpuCards: 1, synthetic: true, inferred: { framework: 'megatron' }, mfuStatus: 'multi' },
+    ];
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(createElement(AllWorkloadsSection, {
+        rows, loading: false, error: '', onRefresh: vi.fn(), onOpenJob: vi.fn(), onOpenDsw: vi.fn(),
+        recentJobs: recent, recentLoading: false, recentError: '', onRefreshRecent: vi.fn(), recentTotalCount: 1,
+      }));
+    });
+    const chips = Array.from(container.querySelectorAll('[data-testid="mode-chip"]')).map((x) => x.textContent);
+    expect(chips.some((c) => (c || '').includes('推断·待确认 SFT · LoRA · unsloth'))).toBe(true);
+    expect(chips.some((c) => (c || '').includes('推断·待确认 megatron'))).toBe(true);
+    expect(container.querySelector('[data-testid="mfu-status-has"]')?.textContent).toBe('有 MFU');
+    expect(container.querySelector('[data-testid="mfu-status-missing"]')?.textContent).toBe('缺 X');
+    expect(container.querySelector('[data-testid="mfu-status-multi"]')?.textContent).toBe('多阶段·看详情');
+    // 表头不新增聚合 MFU 列
+    const headers = Array.from(container.querySelectorAll('th')).map((x) => x.textContent || '');
+    expect(headers.some((h) => h.includes('MFU'))).toBe(false);
+  });
+});

@@ -22,8 +22,8 @@ interface JobLogs {
   pageNumber?: number; pageSize?: number; warning?: string;
   code?: string; error?: string; permission?: { hint: string } | null;
 }
-interface JobMfu {
-  ok: boolean;
+export interface JobMfu {
+  ok?: boolean;
   jobId?: string;
   available?: boolean;
   code?: string | null;
@@ -47,6 +47,20 @@ interface JobMfu {
   caveat?: string | null;
   synthetic?: boolean;
   syntheticLabel?: string | null;
+  objective?: string;
+  tuning?: string;
+  framework?: string;
+  stage?: string;
+  role?: string;
+  mfuCaliber?: '6p' | 'flops' | null;
+  mfuReferenceOnly?: boolean;
+  flopsSource?: string | null;
+  flopsSamples?: number;
+  flopsCoverage?: number;
+  paramsTrainableB?: number | null;
+  emptyKind?: string | null;
+  stages?: JobMfu[];
+  inferred?: { objective?: string | null; tuning?: string | null; framework?: string | null } | null;
   fetchedAt?: string;
   gpuName?: string;
   runs?: number;
@@ -67,6 +81,199 @@ interface JobDetail {
   events: JobEvent[] | null;
   gaps: Array<{ api: string; code?: string; error?: string; permission?: { action: string; hint: string } | null }>;
   capabilities?: { canRead: boolean; canStop: boolean; stopReason: string };
+}
+
+function fmtMfuPct(v: number | null | undefined): string {
+  if (v == null) return '—';
+  return v === 0 ? '0.0%' : `${v}%`;
+}
+
+const MFU_EMPTY_KIND: Record<string, { label: string; hint: string }> = {
+  NO_LOGS: { label: 'EnvPreparing / 未开始：暂无日志', hint: '等任务进入运行并输出 PERF 行后再查看' },
+  RUNNING_NO_PERF: { label: '运行中尚未打 PERF', hint: '需训练侧按规范在训练脚本中打印 PERF 行（tokens/seconds/step/cards/model/dtype/params_active）' },
+  PERF_MISSING_FIELDS: { label: '有 PERF 但缺字段/口径', hint: '按缺项补齐日志字段/口径后重新查看' },
+  HISTORICAL_NO_STRUCTURED: { label: '历史作业无结构化打点（无法补算）', hint: '无 PERF 的历史日志不能回溯计算；后续作业按规范打点即可' },
+};
+
+function mfuNextStep(m: JobMfu): string {
+  const code = String(m.code || '');
+  if (code === 'MISSING_STAGE') return '需训练侧补 stage（RL 作业必须：sft / train / rollout）';
+  if (code === 'MISSING_FLOPS') return 'rollout 的 MFU 需训练侧补 flops（flops_source=measured/framework/estimated）；否则只显示生成吞吐 tokens/s';
+  if (code === 'MISSING_P') return '需训练侧在 PERF 行补 params_active（B）或登记模型参数';
+  if (code === 'MISSING_PEAK') return '需管理员/训练侧确认该 GPU/精度的峰值（fp8 需 fp8 峰值）';
+  if (code === 'MISSING_CARDS') return '需在 PERF 行补 cards（或作业 RequestGPU）';
+  if (code === 'MISSING_INPUTS') return '按上面缺项补齐后重试';
+  if (code === 'MULTI_STAGE') return '查看各阶段（stage）分开的结果';
+  return '';
+}
+
+function MfuMetrics({ mfu, showStageMeta = false, collapseDetails = false, inferred = null }: {
+  mfu: JobMfu;
+  showStageMeta?: boolean;
+  collapseDetails?: boolean;
+  inferred?: JobMfu['inferred'] | null;
+}) {
+  const mfuOver100 = Boolean(mfu.flags?.includes('MFU_GT_100'));
+  const refOnly = Boolean(mfu.mfuReferenceOnly);
+  const peakSrcText = mfu.peakSource === 'admin-ppt-2026-12-16' ? '管理员 PPT（2026-12-16）'
+    : mfu.peakSource === 'admin-spec-2026-12-16' ? '管理员规格表（2026-12-16）'
+      : mfu.peakSource === 'vendor-spec' ? '厂商规格'
+        : (mfu.peakSource || '来源未知');
+  const peakConfText = mfu.peakConfidence === 'rated-unverified' ? '待官方复核'
+    : mfu.peakConfidence === 'rated' ? '额定' : '';
+  const mfuCorrected = mfu.mfu != null ? Math.round(mfu.mfu * 5.875 / 6 * 100) / 100 : null;
+  const calLabel = refOnly
+    ? '全参等效参考（非实际 MFU，不用于排序/告警/KPI）'
+    : mfu.mfuCaliber === 'flops'
+      ? 'MFU（FLOPs 口径）'
+      : mfu.mfuCaliber === '6p'
+        ? 'MFU（6×P 通用口径）'
+        : 'MFU';
+  const kind = mfu.emptyKind ? MFU_EMPTY_KIND[mfu.emptyKind] : null;
+  const nextStep = kind ? kind.hint : mfuNextStep(mfu);
+  const inf = inferred || {};
+  const inferredParts: string[] = [];
+  if (inf.objective && !mfu.objective) inferredParts.push(String(inf.objective).toUpperCase());
+  if (inf.tuning && !mfu.tuning) inferredParts.push(inf.tuning === 'lora' ? 'LoRA' : String(inf.tuning));
+  if (inf.framework && !mfu.framework) inferredParts.push(String(inf.framework));
+
+  const formulaContent = (
+    <>
+      {mfu.paramsSource === 'name' && (
+        <p data-testid="job-mfu-p-hint" className="text-[10px] text-amber-300/60">P 来自模型名推断，数值待确认</p>
+      )}
+      {mfu.available && mfu.mfu != null && (
+        mfu.mfuCaliber === 'flops' ? (
+          <p className="text-[10px] text-dark-500">
+            FLOPs 口径 · flops {mfu.flopsSamples ?? 0}/{mfu.samples ?? 0} 样本 · flops_source {mfu.flopsSource || '未提供'} · 峰值 {mfu.peakTflops ?? '—'} TFLOPS{mfu.peakSource ? `（${peakSrcText}${peakConfText ? `，${peakConfText}` : ''}）` : ''}
+          </p>
+        ) : (
+          <p className="text-[10px] text-dark-500">
+            训练 6× 公式 · 峰值 {mfu.peakTflops ?? '—'} TFLOPS{mfu.peakSource ? `（${peakSrcText}${peakConfText ? `，${peakConfText}` : ''}）` : ''} · dtype {mfu.dtype ? mfu.dtype : '未知（按 bf16 峰值算）'} · P {mfu.paramsActiveB ?? '—'} B（
+            {mfu.paramsSource === 'line' ? '日志行内 params_active' : mfu.paramsSource === 'table' ? '模型参数表' : mfu.paramsSource === 'name' ? '模型名解析' : '未知来源'}）
+          </p>
+        )
+      )}
+    </>
+  );
+
+  return (
+    <div data-testid="job-mfu" className="rounded-lg border border-dark-700/60 bg-dark-800/40 px-3 py-2 text-[11px] text-dark-300 space-y-0.5">
+      {showStageMeta && (
+        <p data-testid="job-mfu-stage-meta" className="text-[10px] text-dark-500">
+          stage {mfu.stage || 'train'} · role {mfu.role || 'actor'} · 口径 {refOnly ? '全参等效参考（6×P）' : mfu.mfuCaliber === 'flops' ? 'FLOPs' : '6×P 通用'}
+        </p>
+      )}
+      {inferredParts.length > 0 && (
+        <p data-testid="job-mfu-inferred" title="只读推断：来自 UserCommand / DisplayName / Image / 日志；PERF 声明优先；仅供辅助，不参与公式选择"
+          className="inline-flex items-center rounded border border-dashed border-dark-600 px-1.5 py-0.5 text-[10px] text-dark-400">
+          推断·待确认：{inferredParts.join(' · ')}
+        </p>
+      )}
+      {mfu.synthetic && (
+        <p data-testid="job-mfu-synthetic" className="text-[10px] text-sky-300/80">{mfu.syntheticLabel || '合成基准（非真实训练）'}</p>
+      )}
+      <div className="flex justify-between">
+        <span>tokens/s</span>
+        <span className="font-mono text-dark-200">{mfu.tokensPerSec != null ? mfu.tokensPerSec : '—'}</span>
+      </div>
+      <div className="flex justify-between gap-2">
+        <span data-testid="job-mfu-label" className="shrink-0">{calLabel}</span>
+        {mfu.available && mfu.mfu != null ? (
+          <span data-testid="job-mfu-value" data-reference={refOnly ? '1' : undefined}
+            className={`font-mono ${mfuOver100 ? 'text-amber-300' : refOnly ? 'text-dark-300' : 'text-emerald-300'}`}>
+            {fmtMfuPct(mfu.mfu)}{mfuOver100 ? ' ⚠' : ''}
+          </span>
+        ) : (
+          <span data-testid="job-mfu-unavailable" className="text-right text-dark-400">MFU 暂不可用：{mfu.reason || mfu.code || '缺输入'}</span>
+        )}
+      </div>
+      {!(mfu.available && mfu.mfu != null) && kind && (
+        <p data-testid="job-mfu-empty-kind" className="text-[10px] text-dark-400">{kind.label}</p>
+      )}
+      {!(mfu.available && mfu.mfu != null) && nextStep && (
+        <p data-testid="job-mfu-next-step" className="text-[10px] text-dark-400">下一步：{nextStep}</p>
+      )}
+      {mfuOver100 && (
+        <>
+          <p data-testid="job-mfu-over-100" className="text-[10px] text-amber-300/80">
+            {mfu.caveat || 'MFU 超过额定峰值 → 峰值分母或口径待复核，不代表训练超过物理极限'}
+          </p>
+          {mfu.achievedTflops != null && (
+            <p data-testid="job-mfu-achieved" className="text-[10px] text-amber-300/80">
+              实测 {mfu.achievedTflops} TFLOPS ÷ 额定峰值 {mfu.peakTflops ?? '—'} TFLOPS（来源：{peakSrcText}{peakConfText ? `，${peakConfText}` : ''}）
+            </p>
+          )}
+          {mfu.synthetic && mfuCorrected != null && (
+            <details data-testid="job-mfu-caliber-details" className="text-[10px] text-dark-500">
+              <summary className="cursor-pointer select-none text-dark-400">口径详情</summary>
+              <p className="mt-0.5">
+                探针修正口径 {mfuCorrected}%（按 5.875×P 计算，首层无 grad_input；仅限本合成 GEMM 探针 L=16，不用于一般训练）。
+              </p>
+            </details>
+          )}
+        </>
+      )}
+      {collapseDetails ? (
+        <details data-testid="job-mfu-stage-details" className="text-[10px] text-dark-500">
+          <summary className="cursor-pointer select-none text-dark-400">公式 / 峰值 / P 来源</summary>
+          <div className="mt-0.5">{formulaContent}</div>
+        </details>
+      ) : formulaContent}
+      <p className="text-[10px] text-dark-500">
+        样本 {mfu.samples ?? 0} · step {mfu.firstStep ?? '—'}–{mfu.lastStep ?? '—'} · 数据新鲜度 {mfu.fetchedAt ? mfu.fetchedAt.slice(11, 19) : '—'}
+        {mfu.cards ? ` · ${mfu.cards} 卡` : ''}
+      </p>
+    </div>
+  );
+}
+
+export function JobMfuPanel({ mfu, loading, error }: { mfu: JobMfu | null; loading: boolean; error: string }) {
+  const [stageKey, setStageKey] = useState('');
+  const stages = Array.isArray(mfu?.stages) && (mfu?.stages?.length || 0) > 1 ? mfu.stages : null;
+  const preferred = stages
+    ? (stages.find((st) => String(st.stage || '').toLowerCase() === 'train') || stages[0])
+    : null;
+  const activeStage = stages
+    ? (stages.find((st) => `${st.role || 'actor'}:${st.stage || ''}` === stageKey) || preferred)
+    : null;
+
+  return (
+    <section data-testid="job-mfu-section">
+      <h3 className="text-[11px] text-dark-500 mb-1.5">训练 MFU</h3>
+      {loading ? (
+        <p className="text-[11px] text-dark-500">读取中…</p>
+      ) : error ? (
+        <p className="text-[11px] text-amber-300/80">MFU 读取失败：{error}</p>
+      ) : mfu ? (
+        stages && activeStage ? (
+          <div data-testid="job-mfu-multi">
+            <p className="text-[11px] text-dark-400 mb-1.5">多阶段作业：不合成单一 MFU（rollout 与 train 不混算），请选择阶段查看</p>
+            <div role="tablist" aria-label="训练阶段" className="flex flex-wrap gap-1 mb-1.5">
+              {stages.map((st) => {
+                const key = `${st.role || 'actor'}:${st.stage || ''}`;
+                const active = key === `${activeStage.role || 'actor'}:${activeStage.stage || ''}`;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setStageKey(key)}
+                    data-testid={`job-mfu-stage-tab-${key}`}
+                    className={`rounded border px-2 py-0.5 text-[10px] ${active ? 'border-accent-500 bg-accent-500/10 text-accent-300 font-medium' : 'border-dark-700 text-dark-400 hover:bg-dark-800'}`}
+                  >{st.role || 'actor'}:{st.stage || '未知 stage'}</button>
+                );
+              })}
+            </div>
+            <MfuMetrics mfu={activeStage} showStageMeta collapseDetails inferred={mfu.inferred} />
+          </div>
+        ) : (
+          <MfuMetrics mfu={mfu} showStageMeta inferred={mfu.inferred} />
+        )
+      ) : null}
+    </section>
+  );
 }
 
 export default function JobDrawer({ jobId, onClose }: { jobId: string; onClose: () => void }) {
@@ -170,15 +377,6 @@ export default function JobDrawer({ jobId, onClose }: { jobId: string; onClose: 
     : j?.Status === 'Succeeded' ? 'text-sky-300'
       : /Failed|Stopped/i.test(j?.Status || '') ? 'text-red-300' : 'text-dark-400';
 
-  const mfuOver100 = Boolean(mfu?.flags?.includes('MFU_GT_100'));
-  const peakSrcText = mfu?.peakSource === 'admin-ppt-2026-12-16' ? '管理员 PPT（2026-12-16）'
-    : mfu?.peakSource === 'admin-spec-2026-12-16' ? '管理员规格表（2026-12-16）'
-      : mfu?.peakSource === 'vendor-spec' ? '厂商规格'
-        : (mfu?.peakSource || '来源未知');
-  const peakConfText = mfu?.peakConfidence === 'rated-unverified' ? '待官方复核'
-    : mfu?.peakConfidence === 'rated' ? '额定' : '';
-  const mfuCorrected = mfu?.mfu != null ? Math.round(mfu.mfu * 5.875 / 6 * 100) / 100 : null;
-
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-black/60" onClick={onClose}>
       <div
@@ -220,68 +418,7 @@ export default function JobDrawer({ jobId, onClose }: { jobId: string; onClose: 
               )}
             </section>
 
-      {/* 训练 MFU（第 1 批 2026-12-16）：通用 PERF 行解析；缺 P/峰值显示缺 X，不写 0 */}
-      <section data-testid="job-mfu-section">
-        <h3 className="text-[11px] text-dark-500 mb-1.5">训练 MFU</h3>
-        {mfuLoading ? (
-          <p className="text-[11px] text-dark-500">读取中…</p>
-        ) : mfuErr ? (
-          <p className="text-[11px] text-amber-300/80">MFU 读取失败：{mfuErr}</p>
-        ) : mfu ? (
-          <div data-testid="job-mfu" className="rounded-lg border border-dark-700/60 bg-dark-800/40 px-3 py-2 text-[11px] text-dark-300 space-y-0.5">
-            <div className="flex justify-between">
-              <span>tokens/s</span>
-              <span className="font-mono text-dark-200">{mfu.tokensPerSec != null ? mfu.tokensPerSec : '—'}</span>
-            </div>
-            {mfu.synthetic && (
-              <p data-testid="job-mfu-synthetic" className="text-[10px] text-sky-300/80">{mfu.syntheticLabel || '合成基准（非真实训练）'}</p>
-            )}
-            <div className="flex justify-between gap-2">
-              <span className="shrink-0">{mfuOver100 ? 'MFU（6×P 通用口径）' : 'MFU'}</span>
-              {mfu.available && mfu.mfu != null ? (
-                <span data-testid="job-mfu-value" className={`font-mono ${mfuOver100 ? 'text-amber-300' : 'text-emerald-300'}`}>
-                  {mfu.mfu}%{mfuOver100 ? ' ⚠' : ''}
-                </span>
-              ) : (
-                <span data-testid="job-mfu-unavailable" className="text-right text-amber-300/80">MFU 暂不可用：{mfu.reason || mfu.code || '缺输入'}</span>
-              )}
-            </div>
-            {mfuOver100 && (
-              <>
-                <p data-testid="job-mfu-over-100" className="text-[10px] text-amber-300/80">
-                  {mfu.caveat || 'MFU 超过额定峰值 → 峰值分母或口径待复核，不代表训练超过物理极限'}
-                </p>
-                {mfu.achievedTflops != null && (
-                  <p data-testid="job-mfu-achieved" className="text-[10px] text-amber-300/80">
-                    实测 {mfu.achievedTflops} TFLOPS ÷ 额定峰值 {mfu.peakTflops ?? '—'} TFLOPS（来源：{peakSrcText}{peakConfText ? `，${peakConfText}` : ''}）
-                  </p>
-                )}
-                {mfu.synthetic && mfuCorrected != null && (
-                  <details data-testid="job-mfu-caliber-details" className="text-[10px] text-dark-500">
-                    <summary className="cursor-pointer select-none text-dark-400">口径详情</summary>
-                    <p className="mt-0.5">
-                      探针修正口径 {mfuCorrected}%（按 5.875×P 计算，首层无 grad_input；仅限本合成 GEMM 探针 L=16，不用于一般训练）。
-                    </p>
-                  </details>
-                )}
-              </>
-            )}
-            {mfu.available && mfu.mfu != null && (
-              <p className="text-[10px] text-dark-500">
-                训练 6× 公式 · 峰值 {mfu.peakTflops ?? '—'} TFLOPS{mfu.peakSource ? `（${peakSrcText}${peakConfText ? `，${peakConfText}` : ''}）` : ''} · dtype {mfu.dtype ? mfu.dtype : '未知（按 bf16 峰值算）'} · P {mfu.paramsActiveB ?? '—'} B（
-                {mfu.paramsSource === 'line' ? '日志行内 params_active' : mfu.paramsSource === 'table' ? '模型参数表' : mfu.paramsSource === 'name' ? '模型名解析' : '未知来源'}）
-              </p>
-            )}
-            {mfu.paramsSource === 'name' && (
-              <p data-testid="job-mfu-p-hint" className="text-[10px] text-amber-300/60">P 来自模型名推断，数值待确认</p>
-            )}
-            <p className="text-[10px] text-dark-500">
-              样本 {mfu.samples ?? 0} · step {mfu.firstStep ?? '—'}–{mfu.lastStep ?? '—'} · 数据新鲜度 {mfu.fetchedAt ? mfu.fetchedAt.slice(11, 19) : '—'}
-              {mfu.cards ? ` · ${mfu.cards} 卡` : ''}
-            </p>
-          </div>
-        ) : null}
-      </section>
+      <JobMfuPanel mfu={mfu} loading={mfuLoading} error={mfuErr} />
 
             {j?.UserCommand && (
               <section>

@@ -6,7 +6,7 @@ import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  evaluateTrainingMfu, parsePerfSamples, segmentPerfSamples, resolveActiveParamsB,
+  evaluateTrainingMfu, inferTrainingMode, parsePerfSamples, segmentPerfSamples, resolveActiveParamsB,
   tsdbSamplesFromEvaluation, DLC_TOKENS_METRIC, DLC_MFU_METRIC,
 } from '../training-mfu.js';
 import { lookupPeakTflops, parseModelParamsB, lookupModelActiveParamsBTable } from '../../gpu-mfu.js';
@@ -336,5 +336,20 @@ describe('规范 v1.1：objective/tuning/framework/stage/role/flops/多阶段（
     expect(lora.mfuReferenceOnly).toBe(true);
     const s2 = tsdbSamplesFromEvaluation({ jobId: 'j-lora', quotaId: 'q', model: 'm', evaluation: lora, timestamp: 124 });
     expect(s2.map((x) => x.name)).toEqual([DLC_TOKENS_METRIC]); // 不写 mfu（参考值不进趋势/KPI）
+  });
+});
+
+describe('inferTrainingMode（只读辅助推断，非权威）', () => {
+  it('unsloth/lora → sft+lora+unsloth；GeoSPO/verl+rl → rl+verl；sftrl → rl；Megatron；未知为空', () => {
+    expect(inferTrainingMode({ displayName: 'text2cad_qwen38_27b_v95_unsloth', userCommand: 'bash launch_dlc.sh --lora' }))
+      .toMatchObject({ objective: 'sft', tuning: 'lora', framework: 'unsloth' });
+    expect(inferTrainingMode({ displayName: 'text2cad-rl-9b-clean', userCommand: 'cd /mnt/nas/GeoSPO/v7-rl-clean && bash rl_epoch3.sh' }))
+      .toMatchObject({ objective: 'rl', tuning: null, framework: 'verl' });
+    expect(inferTrainingMode({ displayName: 'text2cad-sftrl-9b-clean', userCommand: 'bash train.sh' }))
+      .toMatchObject({ objective: 'rl' });
+    expect(inferTrainingMode({ displayName: 'CADEditor-训练-A1Megatron单步' }))
+      .toMatchObject({ framework: 'megatron' });
+    expect(inferTrainingMode({ displayName: 'unknown-job' }))
+      .toMatchObject({ objective: null, tuning: null, framework: null });
   });
 });

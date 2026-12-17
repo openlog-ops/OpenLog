@@ -18,6 +18,8 @@ export interface WorkloadRow {
   user?: string;
   quotaId?: string;
   synthetic?: boolean;
+  inferred?: { objective?: string | null; tuning?: string | null; framework?: string | null } | null;
+  mfuStatus?: 'has' | 'missing' | 'multi' | null;
 }
 
 export interface RecentJobRow {
@@ -29,6 +31,34 @@ export interface RecentJobRow {
   startedAt?: string | null;
   finishedAt?: string | null;
   synthetic?: boolean;
+  inferred?: { objective?: string | null; tuning?: string | null; framework?: string | null } | null;
+  mfuStatus?: 'has' | 'missing' | 'multi' | null;
+}
+
+function ModeChip({ inferred }: { inferred?: { objective?: string | null; tuning?: string | null; framework?: string | null } | null }) {
+  const parts: string[] = [];
+  if (inferred?.objective) parts.push(String(inferred.objective).toUpperCase());
+  if (inferred?.tuning) parts.push(inferred.tuning === 'lora' ? 'LoRA' : String(inferred.tuning));
+  if (inferred?.framework) parts.push(String(inferred.framework));
+  if (parts.length === 0) return null;
+  return (
+    <span data-testid="mode-chip" title="推断·待确认：来自任务名（只读推断）；PERF 行声明优先，不参与公式选择"
+      className="ml-1 px-1 py-0.5 rounded border border-dashed border-dark-600 text-[9px] text-dark-400 align-middle">
+      推断·待确认 {parts.join(' · ')}
+    </span>
+  );
+}
+
+function MfuStatusDot({ status }: { status?: 'has' | 'missing' | 'multi' | null }) {
+  const map = status === 'has' ? { label: '有 MFU', cls: 'text-emerald-300 border-emerald-500/40' }
+    : status === 'missing' ? { label: '缺 X', cls: 'text-dark-400 border-dark-600' }
+      : status === 'multi' ? { label: '多阶段·看详情', cls: 'text-amber-300 border-amber-500/40' }
+        : { label: '看详情', cls: 'text-dark-500 border-dark-700' };
+  return (
+    <span data-testid={`mfu-status-${status || 'unknown'}`} className={`ml-1 px-1 py-0.5 rounded border text-[9px] align-middle ${map.cls}`}>
+      {map.label}
+    </span>
+  );
 }
 
 function fmtTime(s: string | null | undefined): string {
@@ -108,6 +138,8 @@ export default function AllWorkloadsSection({
                   <tr key={w.id} data-testid={`all-workload-${w.id}`} className="border-b border-dark-800/60 last:border-0">
                     <td className="py-1.5 pr-3 text-dark-300 truncate max-w-[260px]" title={w.id}>
                       {w.name || w.id}
+                      <ModeChip inferred={w.inferred} />
+                      <MfuStatusDot status={w.mfuStatus} />
                       {w.synthetic && <span data-testid={`all-workload-synthetic-${w.id}`} className="ml-1 px-1 py-0.5 rounded text-[9px] bg-sky-500/15 text-sky-300 align-middle">合成基准</span>}
                     </td>
                     <td className="py-1.5 pr-3">
@@ -175,6 +207,8 @@ export default function AllWorkloadsSection({
                     <td className="py-1.5 pr-3 text-dark-300 max-w-[300px]">
                       <span className="truncate block" title={j.name || j.id}>
                         {j.name || j.id}
+                        <ModeChip inferred={j.inferred} />
+                        <MfuStatusDot status={j.mfuStatus} />
                         {j.synthetic && <span data-testid={`recent-job-synthetic-${j.id}`} className="ml-1 px-1 py-0.5 rounded text-[9px] bg-sky-500/15 text-sky-300 align-middle" title="合成基准（非真实训练）">合成基准</span>}
                       </span>
                       <span className="block text-[10px] text-dark-600 font-mono">{j.id}</span>

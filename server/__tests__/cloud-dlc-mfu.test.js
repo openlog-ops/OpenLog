@@ -106,7 +106,7 @@ describe('B 批：>100 展示 / 峰值来源 / 合成基准（UI）', () => {
   it('JobDrawer：主值带 6×P 口径+⚠、次行 achieved/额定峰值/来源、口径详情仅探针、合成基准标注、峰值来源显示', () => {
     expect(DRAWER).toContain('MFU_GT_100');
     expect(DRAWER).toContain('MFU（6×P 通用口径）');
-    expect(DRAWER).toContain('%{mfuOver100 ? \' ⚠\' : \'\'}');
+    expect(DRAWER).toContain("{mfuOver100 ? ' ⚠' : ''}");
     expect(DRAWER).toContain('job-mfu-over-100');
     expect(DRAWER).toContain('job-mfu-achieved');
     expect(DRAWER).toContain('额定峰值');
@@ -119,5 +119,32 @@ describe('B 批：>100 展示 / 峰值来源 / 合成基准（UI）', () => {
     expect(DRAWER).toContain('合成基准（非真实训练）');
     expect(DRAWER).toContain('管理员 PPT');
     expect(DRAWER).toContain('5.875 / 6');
+  });
+});
+
+describe('C2：UI 多阶段/缺 X/LoRA/推断（源码断言）', () => {
+  it('JobDrawer/JobMfuPanel：多阶段 tabs、stage meta、缺 X 分类+下一步、LoRA 参考/FLOPs、推断 chip', () => {
+    expect(DRAWER).toContain('export function JobMfuPanel');
+    expect(DRAWER).toContain('job-mfu-multi');
+    expect(DRAWER).toContain('多阶段作业：不合成单一 MFU');
+    expect(DRAWER).toContain('job-mfu-stage-meta');
+    expect(DRAWER).toContain('全参等效参考（非实际 MFU，不用于排序/告警/KPI）');
+    expect(DRAWER).toContain('MFU（FLOPs 口径）');
+    expect(DRAWER).toContain('MFU（6×P 通用口径）');
+    expect(DRAWER).toContain('job-mfu-inferred');
+    expect(DRAWER).toContain('推断·待确认：');
+    expect(DRAWER).toContain('运行中尚未打 PERF');
+    expect(DRAWER).toContain('历史作业无结构化打点（无法补算）');
+    expect(DRAWER).toContain('下一步：');
+    expect(DRAWER).toContain('fmtMfuPct');
+    expect(DRAWER).toContain('0.0%');
+  });
+  it('AllWorkloadsSection：mode chip + 状态点，不新增 MFU 列', () => {
+    expect(ALL_WL).toContain('data-testid="mode-chip"');
+    expect(ALL_WL).toContain('推断·待确认');
+    expect(ALL_WL).toContain('mfu-status-');
+    expect(ALL_WL).toContain('有 MFU');
+    expect(ALL_WL).toContain('缺 X');
+    expect(ALL_WL).toContain('多阶段·看详情');
   });
 });
