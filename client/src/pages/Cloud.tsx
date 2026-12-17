@@ -28,6 +28,9 @@ import { renderMarkdownToHtml } from '../utils/markdown';
 import InstanceDrawer from './cloud/InstanceDrawer';
 import JobDrawer from './cloud/JobDrawer';
 import AllWorkloadsSection, { type WorkloadRow, type RecentJobRow } from './cloud/AllWorkloadsSection';
+import NodeCapacityLine from './cloud/NodeCapacityLine';
+import { capacityParts, NODE_CAPACITY_TITLE } from './cloud/nodeCapacity';
+import { buildQuotaScopeCopy } from './cloud/quotaScope';
 import AllocationPlan from './cloud/AllocationPlan';
 import { useRole } from '../hooks/useRole';
 import { Bar, MetricCardSkeleton, TableSkeleton, SectionSkeleton } from './cloud/Skeleton';
@@ -64,6 +67,13 @@ interface LiveNode {
   nodeId: string; allocatedCards: number;
   sampledCards: number; zeroUtilCards: number;
   avgUtilization: number | null;
+  totalCards?: number | null;
+  allocatableCards?: number | null;
+  remainingCards?: number | null;
+  capacitySource?: string | null;
+  nodeType?: string | null;
+  gpuType?: string | null;
+  capacityAt?: string | null;
 }
 interface LiveSnapshot {
   ok: boolean;
@@ -80,6 +90,7 @@ interface LiveSnapshot {
   summary?: { nodeCount: number; allocatedCardsSum: number; sampledCards: number; zeroUtilCards: number; zeroUtilRatio: number | null };
   waste?: { zeroUtilCards: number; effectiveIdleCards: number | null };
   nodes?: LiveNode[];
+  nodeCapacityAt?: string | null;
   cached?: boolean;
   error?: string;
 }
@@ -242,9 +253,6 @@ export default function CloudPage() {
   const [quotaLoading, setQuotaLoading] = useState(true);
   const quotaRef = useRef(quota);
   quotaRef.current = quota;
-  const defaultQuotaId = quotaOptions.find((q) => q.isDefault)?.id || quotaOptions[0]?.id || '';
-  /** 非默认配额：第 1 步只接了 live/归因，趋势/日报显示「尚未接入」空态（不显示 0） */
-  const quotaUncollected = Boolean(quota && defaultQuotaId && quota !== defaultQuotaId);
   /** 只展示属于当前选中配额的 live（旧配额数据不能当新配额的显示） */
   const liveFresh = Boolean(live?.ok && (!live.quotaId || live.quotaId === quota));
   /** 非默认配额的查询参数（治理/调度/预测/日报请求都用它） */
@@ -255,6 +263,8 @@ export default function CloudPage() {
   const selectedQuotaLabel = selectedQuotaOption
     ? `${selectedQuotaOption.name}${selectedQuotaOption.gpuSpec ? ` · ${selectedQuotaOption.gpuSpec}` : ''}`
     : (quota || '默认配额');
+  /** 顶部主提示/规则提示文案（按真实配额与状态生成；不按机型/是否默认配额硬编码） */
+  const quotaScopeCopy = buildQuotaScopeCopy({ quotaId: quota, option: selectedQuotaOption, quotaError });
   const [attr, setAttr] = useState<Attribution | null>(null);
   const [attrLoading, setAttrLoading] = useState(false);
   const [preview, setPreview] = useState<ActionPreview | null>(null);
@@ -928,14 +938,15 @@ export default function CloudPage() {
           {quotaError}
         </div>
       )}
-      {!quotaError && (
-        <div data-testid="quota-partial-notice" className="min-h-[52px] rounded-lg border border-dark-700/60 bg-dark-800/40 px-3 py-2 text-[11px] text-dark-400">
-          当前查看「{quotaOptions.find((q) => q.id === quota)?.name || quota}」—— 实时利用率、归因、每日趋势与日报均跟随所选配额。
-            {quotaUncollected
-              ? 'v0.4 规则仅适用于 GP7V（自动治理 / 智能调度 / 资源需求预估只读，不展示 GP7V 结论）；节点表的停调度/恢复/清空是 PAI 节点级操作，按当前选中的配额节点执行。'
-              : 'v0.4 规则适用于 GP7V；节点表的停调度/恢复/清空是 PAI 节点级操作，按当前选中的配额节点执行。'}
-        </div>
-      )}
+      <div data-testid="quota-partial-notice" className="min-h-[52px] rounded-lg border border-dark-700/60 bg-dark-800/40 px-3 py-2 text-[11px] text-dark-400">
+        <p data-testid="quota-scope-line" className="text-dark-300">
+          {quotaScopeCopy.nameLine}
+          <span className="text-dark-500"> · {quotaScopeCopy.dataLine}</span>
+        </p>
+        <p data-testid="quota-rule-note" className="mt-1 inline-flex items-center rounded border border-dark-700 px-1.5 py-0.5 text-[10px] text-dark-500">
+          {quotaScopeCopy.ruleLine}
+        </p>
+      </div>
 
 
 
@@ -1083,31 +1094,47 @@ export default function CloudPage() {
             </div>
           </div>
 
-          {live.nodes && live.nodes.length > 0 && (
-            <div className="mt-3 space-y-1.5">
-              {live.nodes.map((n) => {
-                const util = n.avgUtilization; // number | null：无采样是 null，不能当 0
-                return (
-                  <div key={n.nodeId} className="flex items-center gap-3 text-[11px]">
-                    <span className="font-mono text-dark-400 w-40 truncate" title={n.nodeId}>
-                      {n.nodeId.replace(/^lingj[a-z0-9]+-/, '…-')}
-                    </span>
-                    <div className="flex-1 h-1.5 rounded-full bg-dark-700 overflow-hidden">
-                      <div
-                        className={`h-full ${util == null ? 'bg-dark-600' : util < 40 ? 'bg-red-500' : util < 70 ? 'bg-amber-500' : 'bg-emerald-500'}`}
-                        style={{ width: util == null ? '0%' : `${Math.min(100, util)}%` }}
-                      />
+                      {live.nodes && live.nodes.length > 0 && (
+              <div className="mt-3 space-y-2">
+                <p data-testid="live-node-source" className="text-[10px] text-dark-600">
+                  总卡：PAI 节点列表{live.nodeCapacityAt ? `（容量更新于 ${new Date(live.nodeCapacityAt).toLocaleString('zh-CN', { hour12: false })}）` : ''}；已申请/利用率：云监控 · 利用率为 GPU duty cycle（不是 MFU）
+                </p>
+                {live.nodes.map((n) => {
+                  const util = n.avgUtilization; // number | null：无采样是 null，不能当 0
+                  const sampled = Number(n.sampledCards) || 0;
+                  const zeroCount = Number(n.zeroUtilCards) || 0;
+                  return (
+                    <div key={n.nodeId} className="text-[11px]">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-dark-400 w-40 truncate" title={n.nodeId}>
+                          {n.nodeId.replace(/^lingj[a-z0-9]+-/, '…-')}
+                        </span>
+                        {util == null ? (
+                          <span className="flex-1 min-w-[80px] text-dark-600 text-[10px]" title="无采样：不能当 0%">GPU 利用率 —（暂无采样）</span>
+                        ) : (
+                          <>
+                            <div className="flex-1 min-w-[80px] h-1.5 rounded-full bg-dark-700 overflow-hidden">
+                              <div
+                                className={`h-full ${util < 40 ? 'bg-red-500' : util < 70 ? 'bg-amber-500' : 'bg-emerald-500'}`}
+                                style={{ width: `${Math.min(100, util)}%` }}
+                              />
+                            </div>
+                            <span className="w-14 text-right font-mono text-dark-400">{util.toFixed(1)}%</span>
+                          </>
+                        )}
+                        <span className="text-[10px] text-dark-500 whitespace-nowrap">
+                          {sampled === 0 ? '—' : `采样 ${sampled} 卡 · ${zeroCount} 卡 GPU 利用率为 0%`}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 pl-1">
+                        <NodeCapacityLine node={n} />
+                      </div>
                     </div>
-                    <span className="w-14 text-right font-mono text-dark-400">{util == null ? '—' : `${util.toFixed(1)}%`}</span>
-                    <span className={`w-16 text-right font-mono ${n.zeroUtilCards > 0 ? 'text-red-300' : 'text-dark-600'}`}>
-                      {n.sampledCards === 0 ? '—' : `${n.zeroUtilCards} × 0%`}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </section>
+                  );
+                })}
+              </div>
+            )}
+          </section>
       )}
         </div>
 
@@ -1154,7 +1181,7 @@ export default function CloudPage() {
       {/* 自动治理：闲置自动停止 */}
       <section data-testid="gov-auto-culler" hidden={activeTab !== 'govern'} className="glass rounded-xl p-5 min-h-[120px]">
         {!quotaIsGp7v && (
-          <p data-testid="v04-inline-gov-auto-culler" className="text-xs text-dark-300">v0.4 规则仅适用于 GP7V —— 当前配额（{selectedQuotaLabel}）不适用；自动治理只读，不展示 GP7V 结论。节点表的停调度/恢复/清空是 PAI 节点级操作，按当前选中的配额节点执行。</p>
+          <p data-testid="v04-inline-gov-auto-culler" className="text-xs text-dark-300">v0.4 规则仅适用于 GP7V —— 当前配额（{selectedQuotaLabel}）不适用；自动治理只读，不展示 GP7V 结论。</p>
         )}
         <div hidden={!quotaIsGp7v}>
         <div className="flex items-start justify-between mb-3">
@@ -1241,7 +1268,7 @@ export default function CloudPage() {
       {/* 资源需求预估 */}
       <section data-testid="gov-forecast" hidden={activeTab !== 'attrib'} className="glass rounded-xl p-5 min-h-[120px]">
         {!quotaIsGp7v && (
-          <p data-testid="v04-inline-gov-forecast" className="text-xs text-dark-300">v0.4 规则仅适用于 GP7V —— 当前配额（{selectedQuotaLabel}）不适用；资源需求预估只读，不展示 GP7V 结论。节点表的停调度/恢复/清空是 PAI 节点级操作，按当前选中的配额节点执行。</p>
+          <p data-testid="v04-inline-gov-forecast" className="text-xs text-dark-300">v0.4 规则仅适用于 GP7V —— 当前配额（{selectedQuotaLabel}）不适用；资源需求预估只读，不展示 GP7V 结论。</p>
         )}
         <div hidden={!quotaIsGp7v}>
         <div className="flex items-start justify-between mb-3">
@@ -1340,7 +1367,7 @@ export default function CloudPage() {
       {/* 智能调度 */}
       <section data-testid="gov-schedule" hidden={activeTab !== 'govern'} className="glass rounded-xl p-5 min-h-[120px]">
         {!quotaIsGp7v && (
-          <p data-testid="v04-inline-gov-schedule" className="text-xs text-dark-300">v0.4 规则仅适用于 GP7V —— 当前配额（{selectedQuotaLabel}）不适用；智能调度只读，不展示 GP7V 结论。节点表的停调度/恢复/清空是 PAI 节点级操作，按当前选中的配额节点执行。</p>
+          <p data-testid="v04-inline-gov-schedule" className="text-xs text-dark-300">v0.4 规则仅适用于 GP7V —— 当前配额（{selectedQuotaLabel}）不适用；智能调度只读，不展示 GP7V 结论。</p>
         )}
         <div hidden={!quotaIsGp7v}>
         <div className="flex items-center justify-between mb-3">
@@ -1883,8 +1910,11 @@ export default function CloudPage() {
         <section className="glass rounded-xl p-5 min-h-[340px]">
           <div className="flex items-center justify-between mb-3">
             <h2 className="text-sm font-semibold text-dark-200">节点（{live.nodes?.length} 台）</h2>
-            <span className="text-[11px] text-dark-600">来自云监控 —— 只有卡数与利用率，CPU/内存明细需导入控制台表格</span>
+            <span className="text-[11px] text-dark-600">总卡：PAI 节点列表；已申请/利用率：云监控{live.nodeCapacityAt ? `；容量更新于 ${new Date(live.nodeCapacityAt).toLocaleString('zh-CN', { hour12: false })}` : ''}</span>
           </div>
+          <p data-testid="node-op-note-live" className="text-[10px] text-dark-600 mb-2">
+            {selectedQuotaIsEcs ? '当前配额为 ECS 资源，停调度 / 恢复 / 清空仅支持 PAI 节点，此处不适用。' : '停调度 / 恢复 / 清空仅作用于当前配额下的 PAI 节点，不影响其他配额。'}
+          </p>
           {nodeMsg && (
             <p className={`mb-2 text-[11px] ${nodeMsg.ok ? 'text-emerald-300' : 'text-amber-300'}`}>{nodeMsg.text}</p>
           )}
@@ -1893,7 +1923,9 @@ export default function CloudPage() {
               <thead>
                 <tr className="text-dark-500 border-b border-dark-700/60">
                   <th className="text-left py-2 pr-3 font-normal">节点</th>
-                  <th className="text-right py-2 pr-3 font-normal" title="该节点已分配的卡数">占用卡数</th>
+                  <th className="text-right py-2 pr-3 font-normal" title={NODE_CAPACITY_TITLE}>总卡</th>
+                  <th className="text-right py-2 pr-3 font-normal" title="云监控 allocatedCards（已申请/调度量）；不是利用率">已申请</th>
+                  <th className="text-right py-2 pr-3 font-normal" title="未申请 = 总卡 - 已申请；不代表可立即调度">未申请</th>
                   <th className="text-right py-2 pr-3 font-normal" title="云监控 GPU 设备使用率（duty cycle）的卡级均值；不是 MFU">GPU 设备使用率均值</th>
                   <th className="text-right py-2 pr-3 font-normal" title="最近一次采样 GPU 使用率为 0 的卡；无采样显示 —">0% 利用率卡</th>
                   <th className="text-right py-2 font-normal">调度管控</th>
@@ -1902,19 +1934,26 @@ export default function CloudPage() {
               <tbody>
                 {(live.nodes || []).map((n) => {
                   const util = n.avgUtilization; // number | null：无采样是 null，不能当 0
+                  const cap = capacityParts(n);
                   return (
                     <tr key={n.nodeId} className="border-b border-dark-800/60 last:border-0">
                       <td className="py-2 pr-3 font-mono text-dark-300 truncate max-w-[280px]" title={n.nodeId}>
                         {n.nodeId.replace(/^lingj[a-z0-9]+-/, '…-')}
                       </td>
-                      <td className="py-2 pr-3 text-right font-mono text-dark-200">{n.allocatedCards}</td>
+                      <td className="py-2 pr-3 text-right font-mono text-dark-300">{cap.totalText}</td>
+                      <td className="py-2 pr-3 text-right font-mono text-dark-300">{cap.allocText}</td>
+                      <td className={`py-2 pr-3 text-right font-mono ${cap.mismatch ? 'text-amber-300/80' : 'text-dark-300'}`} title={cap.mismatch ? '已申请超过总卡：数据不一致' : NODE_CAPACITY_TITLE}>{cap.remainText}</td>
                       <td className="py-2 pr-3 text-right">
-                        <div className="flex items-center justify-end gap-2">
-                          <div className="w-16 h-1.5 rounded-full bg-dark-700 overflow-hidden">
-                            <div className={`h-full ${util == null ? 'bg-dark-600' : util < 40 ? 'bg-red-500' : util < 70 ? 'bg-amber-500' : 'bg-emerald-500'}`} style={{ width: util == null ? '0%' : `${Math.min(100, util)}%` }} />
+                        {util == null ? (
+                          <span className="font-mono text-dark-500" title="无采样：不能当 0%">—（暂无采样）</span>
+                        ) : (
+                          <div className="flex items-center justify-end gap-2">
+                            <div className="w-16 h-1.5 rounded-full bg-dark-700 overflow-hidden">
+                              <div className={`h-full ${util < 40 ? 'bg-red-500' : util < 70 ? 'bg-amber-500' : 'bg-emerald-500'}`} style={{ width: `${Math.min(100, util)}%` }} />
+                            </div>
+                            <span className="font-mono text-dark-400 w-12 text-right">{util.toFixed(1)}%</span>
                           </div>
-                          <span className="font-mono text-dark-400 w-12 text-right">{util == null ? '—' : `${util.toFixed(1)}%`}</span>
-                        </div>
+                        )}
                       </td>
                       <td className={`py-2 pr-3 text-right font-mono ${n.zeroUtilCards > 0 ? 'text-red-300' : 'text-dark-600'}`}>{n.sampledCards === 0 ? '—' : n.zeroUtilCards}</td>
                       <td className="py-2 text-right whitespace-nowrap">
@@ -1962,6 +2001,9 @@ export default function CloudPage() {
       {nodes.length > 0 && (
         <section className="glass rounded-xl p-5">
           <h2 className="text-sm font-semibold text-dark-200 mb-3">节点（{nodes.length} 台）</h2>
+          <p data-testid="node-op-note-console" className="text-[10px] text-dark-600 mb-2">
+            {selectedQuotaIsEcs ? '当前配额为 ECS 资源，停调度 / 恢复 / 清空仅支持 PAI 节点，此处不适用。' : '停调度 / 恢复 / 清空仅作用于当前配额下的 PAI 节点，不影响其他配额。'}
+          </p>
           <div className="overflow-x-auto">
             <table className="w-full text-xs">
               <thead>

@@ -17,6 +17,7 @@
 
 import { computeFreshness } from './cms.js';
 import { collectQuotaSnapshot } from './cms.js';
+import { listNodes } from './quota.js';
 
 const CACHE_TTL_MS = 60_000;
 
@@ -39,6 +40,36 @@ export function describeCredentials(cred) {
     accessKeyIdMasked: `${String(cred.accessKeyId).slice(0, 8)}***`,
     isSts: Boolean(cred.securityToken),
   };
+}
+
+/**
+ * 给云监控节点补「总卡 / 已申请 / 未申请」容量信息（只读；PAI ListNodes join）。
+ * - 总卡 totalCards = PAI allocatableGpu（缺失回退 totalGpu）；allocatableCards = allocatableGpu（可 null）
+ * - 已申请 allocatedCards = 云监控 allocatedCards（不是利用率，也不是空闲卡；不使用 PAI allocatedGpu，实测不可靠）
+ * - 未申请 remainingCards = totalCards - allocatedCards（两值都有效时；可负 → UI 显示数据不一致）
+ * - PAI 节点未匹配/ListNodes 失败 → 容量字段 null（UI 显示 —（待核实），不猜），不影响 live 其它数据
+ */
+export function attachNodeCapacity(nodes, paiNodes, at = null) {
+  const byId = new Map((Array.isArray(paiNodes) ? paiNodes : [])
+    .filter((n) => n && n.nodeId)
+    .map((n) => [String(n.nodeId), n]));
+  const numOrNull = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : (typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v)) ? Number(v) : null));
+  return (Array.isArray(nodes) ? nodes : []).map((n) => {
+    const p = byId.get(String(n.nodeId));
+    const allocatable = p ? numOrNull(p.allocatableGpu) : null;
+    const totalCards = p ? (allocatable ?? numOrNull(p.totalGpu)) : null;
+    const allocated = numOrNull(n.allocatedCards);
+    return {
+      ...n,
+      totalCards,
+      allocatableCards: allocatable,
+      remainingCards: totalCards != null && allocated != null ? totalCards - allocated : null,
+      capacitySource: p ? 'pai-list-nodes' : null,
+      nodeType: p?.nodeType ?? null,
+      gpuType: p?.gpuType ?? null,
+      capacityAt: p ? at : null,
+    };
+  });
 }
 
 /**
@@ -86,6 +117,18 @@ export async function getLiveSnapshot({
     };
   }
 
+  // PAI ListNodes：拿每节点总卡（allocatableGpu/fallback totalGpu），与云监控按 nodeId join。
+  // 失败只降级容量字段为 null，不影响 live 其它数据（不拖垮整块）。
+  let paiNodes = null;
+  let nodeCapacityAt = null;
+  try {
+    const nr = await listNodes({ credentials: cred, regionId, quotaId, pageSize: 100, timeoutMs: 10_000 });
+    if (nr && nr.ok && Array.isArray(nr.nodes)) {
+      paiNodes = nr.nodes;
+      nodeCapacityAt = new Date(now).toISOString();
+    }
+  } catch { /* 降级：容量字段 null */ }
+
   const value = {
     ok: true,
     source: 'cms',
@@ -96,7 +139,7 @@ export async function getLiveSnapshot({
     totalCards: snap.totalCards,
     utilizationPercent: snap.utilizationPercent,
     summary: snap.summary,
-    nodes: snap.nodes.map((n) => {
+    nodes: attachNodeCapacity(snap.nodes.map((n) => {
       const cards = snap.cards.filter((c) => c.nodeId === n.nodeId);
       const zero = cards.filter((c) => c.utilization <= 0).length;
       return {
@@ -108,7 +151,8 @@ export async function getLiveSnapshot({
           ? Math.round((cards.reduce((s, c) => s + c.utilization, 0) / cards.length) * 10) / 10
           : null,
       };
-    }),
+    }), paiNodes, nodeCapacityAt),
+    nodeCapacityAt,
     cards: snap.cards,
     /**
      * 新鲜度自检（与归因页同一套口径）。

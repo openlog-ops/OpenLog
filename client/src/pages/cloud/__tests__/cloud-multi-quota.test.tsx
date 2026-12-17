@@ -272,8 +272,7 @@ describe('节点操作 · resourceGroupId 跟随选中配额', () => {
     const el = await renderPage();
     const txt = el.textContent || '';
     expect(txt).not.toContain('治理/调度/预测对非 GP7V 只读');
-    expect(txt).toContain('PAI 节点级操作');
-    expect(txt).toContain('按当前选中的配额节点执行');
+    expect(txt).toContain('停调度 / 恢复 / 清空仅作用于当前配额下的 PAI 节点，不影响其他配额。');
   });
 });
 
@@ -312,7 +311,9 @@ describe('P2-3 节点表空值 / 口径', () => {
     // 表头口径
     expect(text).toContain('GPU 设备使用率均值');
     expect(text).toContain('0% 利用率卡');
-    expect(text).toContain('占用卡数');
+    expect(text).toContain('总卡');
+    expect(text).toContain('已申请');
+    expect(text).toContain('未申请');
     expect(text).not.toContain('平均利用率');
     // 行级：null 行不出现 0.0%
     const rowOf = (name: string) => [...el.querySelectorAll('tr')].find((tr) => (tr.textContent || '').includes(name));
@@ -371,5 +372,83 @@ describe('归因 tab 修复（自动加载 + 布局顺序）', () => {
     // AllWorkloads 不再夹在 tabs 与归因内容之间
     const between = (el.querySelector('[data-testid="recent-jobs"]') as HTMLElement);
     expect(between.compareDocumentPosition(attribBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+});
+
+describe('T1/T2 云服务页截图反馈（红框文案 + 绿框节点容量）', () => {
+  const liveWithCapacity = () => ({
+    ok: true,
+    nodeCapacityAt: '2026-12-17T12:00:00Z',
+    nodes: [
+      { nodeId: 'lingj1yz91qieqpm-node1', allocatedCards: 12, totalCards: 16, allocatableCards: 16, remainingCards: 4, capacitySource: 'pai-list-nodes', sampledCards: 8, zeroUtilCards: 1, avgUtilization: 50 },
+      { nodeId: 'lingj1yz91qieqpm-node2', allocatedCards: 8, totalCards: null, allocatableCards: null, remainingCards: null, capacitySource: null, sampledCards: 0, zeroUtilCards: 0, avgUtilization: null },
+      { nodeId: 'lingj1yz91qieqpm-node3', allocatedCards: 10, totalCards: 8, allocatableCards: 8, remainingCards: -2, capacitySource: 'pai-list-nodes', sampledCards: 4, zeroUtilCards: 0, avgUtilization: 0 },
+    ],
+    cards: [], summary: {}, waste: {}, window: {},
+  });
+
+  it('红框：顶部当前配额/数据接入状态 + 独立规则提示；切换配额文案随真实 option 变化（GP7V→A100→ECS）', async () => {
+    apiFetchMock.mockImplementation(async (url: string) => {
+      const u = String(url);
+      if (u.startsWith('/api/cloud/aliyun/quotas')) return { ok: true, quotas: QUOTAS };
+      if (u.startsWith('/api/cloud/aliyun/state')) return { available: false };
+      if (u.startsWith('/api/cloud/aliyun/live')) return liveWithCapacity();
+      if (u.startsWith('/api/cloud/aliyun/attribution')) return { ok: true, summary: {}, byWorkload: [], byUser: [] };
+      if (u.startsWith('/api/cloud/aliyun/policy')) return { policy: null };
+      if (u.startsWith('/api/cloud/aliyun/usage-daily')) return { ok: true, days: 7, items: [] };
+      if (u.startsWith('/api/cloud/aliyun/reports')) return { ok: true, items: [], total: 0 };
+      if (u.startsWith('/api/cloud/aliyun/schedule/plan')) return { ok: true, plans: [], recommended: [], summary: {}, warnings: [] };
+      if (u.startsWith('/api/cloud/aliyun/culler-status')) return { ok: true, total: 0, configured: 0, unconfigured: 0, unconfiguredCards: 0, items: [] };
+      if (u.startsWith('/api/cloud/aliyun/forecast')) return { ok: true, headroom: {}, users: [], tasks: [], explanation: {} };
+      return {};
+    });
+    const el = await renderPage();
+    const scope = () => el.querySelector('[data-testid="quota-scope-line"]')?.textContent || '';
+    const rule = () => el.querySelector('[data-testid="quota-rule-note"]')?.textContent || '';
+    expect(scope()).toContain('当前配额：ai_pai_quota（GP7V）');
+    expect(scope()).toContain('数据接入：');
+    expect(scope()).toContain('按所选配额');
+    expect(scope()).not.toContain('均跟随');
+    expect(rule()).toBe('规则：v0.4 仅适用于 GP7V');
+    expect(el.textContent).not.toContain('节点表的停调度/恢复/清空是 PAI 节点级操作');
+    expect(el.querySelector('[data-testid="node-op-note-live"]')?.textContent).toContain('仅作用于当前配额下的 PAI 节点');
+
+    await act(async () => { setSelect(el, 'q-b'); await Promise.resolve(); });
+    expect(scope()).toContain('当前配额：Experiment（A100-80G）');
+    expect(rule()).toBe('规则：v0.4 仅适用于 GP7V，当前配额不适用');
+
+    await act(async () => { setSelect(el, 'q-c'); await Promise.resolve(); });
+    expect(scope()).toContain('当前配额：Inference-L20（L20 · ECS）');
+    expect(rule()).toBe('规则：v0.4 仅适用于 GP7V，当前 ECS 配额不适用');
+    // ECS 场景节点操作说明明确不适用
+    expect(el.querySelector('[data-testid="node-op-note-live"]')?.textContent).toContain('当前配额为 ECS 资源');
+  });
+
+  it('绿框：每节点容量三数字（正常/未知/不一致）+ 新采样文案 + 节点表总卡/已申请/未申请 + 来源时间；无「× 0%」', async () => {
+    apiFetchMock.mockImplementation(async (url: string) => {
+      const u = String(url);
+      if (u.startsWith('/api/cloud/aliyun/quotas')) return { ok: true, quotas: QUOTAS };
+      if (u.startsWith('/api/cloud/aliyun/state')) return { available: false };
+      if (u.startsWith('/api/cloud/aliyun/live')) return liveWithCapacity();
+      if (u.startsWith('/api/cloud/aliyun/attribution')) return { ok: true, summary: {}, byWorkload: [], byUser: [] };
+      if (u.startsWith('/api/cloud/aliyun/policy')) return { policy: null };
+      if (u.startsWith('/api/cloud/aliyun/usage-daily')) return { ok: true, days: 7, items: [] };
+      if (u.startsWith('/api/cloud/aliyun/reports')) return { ok: true, items: [], total: 0 };
+      return {};
+    });
+    const el = await renderPage();
+    const text = el.textContent || '';
+    expect(text).toContain('总卡 16 · 已申请 12 · 未申请 4');
+    expect(text).toContain('采样 8 卡 · 1 卡 GPU 利用率为 0%');
+    expect(text).toContain('总卡 —（待核实） · 已申请 8 · 未申请 —（待核实）');
+    expect(text).toContain('数据不一致（总卡 8 / 已申请 10 · 未申请 —）');
+    expect(text).toContain('GPU 利用率 —（暂无采样）');
+    expect(text).not.toContain('× 0%');
+    expect(text).toContain('总卡：PAI 节点列表');
+    expect(text).toContain('已申请/利用率：云监控');
+    // 节点表头同步
+    expect(text).toContain('总卡');
+    expect(text).toContain('已申请');
+    expect(text).toContain('未申请');
   });
 });
