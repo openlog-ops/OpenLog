@@ -25,6 +25,7 @@ vi.mock('../pai/quota.js', () => ({
   listQuotaWorkloads: mocks.listQuotaWorkloads, listQuotas: mocks.listQuotas,
 }));
 
+import { _clearMfuStatusCache } from '../pai/mfu-status-cache.js';
 import createCloudRouter from '../routes/cloud.js';
 
 const store = { cloudAccounts: [] };
@@ -44,6 +45,7 @@ const dlLines = dlcm9.samples.map((s) => `QWEN4_PERF ${JSON.stringify(s)}`);
 const probeLines = probe.samples.map((s) => `QWEN4_PERF ${JSON.stringify(s)}`);
 
 beforeEach(() => {
+  _clearMfuStatusCache();
   process.env.ALIBABA_CLOUD_ACCESS_KEY_ID = 'test-ak';
   process.env.ALIBABA_CLOUD_ACCESS_KEY_SECRET = 'test-sk';
   process.env.OPENLOG_PAI_QUOTA = 'q-gp7v';
@@ -308,6 +310,42 @@ describe('C2：inferred / emptyKind 分类 / 列表 inferred', () => {
       const b = await r.json();
       expect(b.jobs[0].inferred).toMatchObject({ objective: 'sft', tuning: 'lora', framework: 'unsloth' });
       expect(b.jobs[0].mfuStatus).toBeNull();
+    } finally { await h.close(); }
+  });
+});
+
+describe('C2 补：mfuStatus 轻量缓存（评估入口写 / 列表读）', () => {
+  it('/mfu 写入 has/missing/multi；/workloads 与 /recent-jobs 读缓存；无缓存 null', async () => {
+    const hasLogs = 'PERF ' + JSON.stringify({ step: 1, tokens: 1000, seconds: 2, cards: 1, model: 'qwen3.6-35b-a3b', dtype: 'bf16', params_active: 3 });
+    const multiLogs = [
+      'PERF ' + JSON.stringify({ step: 1, tokens: 1000, seconds: 2, cards: 1, model: 'qwen3.6-35b-a3b', dtype: 'bf16', params_active: 3, objective: 'rl', stage: 'train' }),
+      'PERF ' + JSON.stringify({ step: 1, tokens: 1000, seconds: 2, cards: 1, model: 'qwen3.6-35b-a3b', dtype: 'bf16', params_active: 3, objective: 'rl', stage: 'rollout', flops: 6.24e12, flops_source: 'measured' }),
+    ].join('\n');
+    const logsByJob = { 'dlc-has': hasLogs, 'dlc-miss': '', 'dlc-multi': multiLogs };
+    mocks.getJob.mockImplementation(async (opts) => ({ ok: true, body: { Pods: [{ PodId: `pod-${opts.jobId}` }], Status: opts.jobId === 'dlc-miss' ? 'Running' : 'Succeeded', DisplayName: `job-${opts.jobId}`, RequestGPU: 1, ResourceId: 'q' } }));
+    mocks.getPodLogs.mockImplementation(async (opts) => ({ ok: true, body: { Logs: logsByJob[opts.jobId] ?? '' } }));
+    mocks.resolveQuotaGpuType.mockResolvedValue('GP7V');
+    const h = await start();
+    try {
+      // 评估入口写缓存（3 个：has / missing / multi）；dlc-null 从未打开详情 → 无缓存
+      await fetch(`${h.base}/api/cloud/aliyun/jobs/dlc-has/mfu`);
+      await fetch(`${h.base}/api/cloud/aliyun/jobs/dlc-miss/mfu`);
+      await fetch(`${h.base}/api/cloud/aliyun/jobs/dlc-multi/mfu`);
+
+      const wl = ['dlc-has', 'dlc-miss', 'dlc-multi', 'dlc-null'].map((id) => ({ id, name: id, type: 'dlc', status: 'Running', gpuCards: 1, queuePosition: null, user: '' }));
+      mocks.listQuotaWorkloads.mockResolvedValue({ ok: true, body: { Workloads: wl.map((w) => ({ WorkloadId: w.id, WorkloadName: w.name, WorkloadType: w.type, WorkloadStatus: w.status })), TotalCount: 4 }, workloads: wl, total: 4 });
+      let r = await fetch(`${h.base}/api/cloud/aliyun/workloads?quotaId=q-gp7v`);
+      let b = await r.json();
+      expect(r.status).toBe(200);
+      const wm = Object.fromEntries(b.workloads.map((w) => [w.id, w.mfuStatus]));
+      expect(wm).toMatchObject({ 'dlc-has': 'has', 'dlc-miss': 'missing', 'dlc-multi': 'multi', 'dlc-null': null });
+
+      mocks.listJobs.mockResolvedValue({ ok: true, totalCount: 4, jobs: ['dlc-has', 'dlc-miss', 'dlc-multi', 'dlc-null'].map((id) => ({ JobId: id, DisplayName: id, Status: 'Succeeded', RequestGPU: 1, GmtCreateTime: '2026-12-17T00:00:00Z' })) });
+      r = await fetch(`${h.base}/api/cloud/aliyun/recent-jobs`);
+      b = await r.json();
+      expect(r.status).toBe(200);
+      const rm = Object.fromEntries(b.jobs.map((j) => [j.id, j.mfuStatus]));
+      expect(rm).toMatchObject({ 'dlc-has': 'has', 'dlc-miss': 'missing', 'dlc-multi': 'multi', 'dlc-null': null });
     } finally { await h.close(); }
   });
 });

@@ -4,6 +4,7 @@
 import { describe, it, expect } from 'vitest';
 import { createDlcMfuCollector } from '../dlc-mfu-collector.js';
 import { DLC_TOKENS_METRIC, DLC_MFU_METRIC } from '../training-mfu.js';
+import { getMfuStatus, _clearMfuStatusCache } from '../mfu-status-cache.js';
 
 const perfText = [
   'QWEN4_PERF {"step":1,"tokens":4096,"seconds":0.0271,"cards":1,"params_active":134217728,"dtype":"autocast_bf16","model":"probe-mlp"}',
@@ -110,5 +111,16 @@ describe('dlc-mfu-collector', () => {
     expect(writes.some((x) => x.labels.stage === 'train' && x.name === DLC_MFU_METRIC)).toBe(true);
     expect(writes.some((x) => x.labels.stage === 'rollout' && x.name === DLC_MFU_METRIC)).toBe(true);
     expect(writes.filter((x) => x.labels.stage == null)).toEqual([]);
+  });
+  it('评估后写 mfuStatus 缓存（available 且非参考 → has）', async () => {
+    _clearMfuStatusCache();
+    const c = createDlcMfuCollector({
+      listJobs: async () => [{ id: 'dlc-cache', name: 'probe-mlp', gpuCards: 1, quotaId: 'q', gpuName: 'GP7V' }],
+      getJobText: async () => ({ ok: true, text: perfText }),
+      writeSamples: async (samples) => ({ written: samples.length }),
+      logger: quiet, now: () => 3000,
+    });
+    await c.tick();
+    expect(getMfuStatus('dlc-cache')).toBe('has');
   });
 });

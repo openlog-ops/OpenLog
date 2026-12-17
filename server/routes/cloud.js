@@ -35,6 +35,7 @@ import { EMPTY_RESERVE, reserveScope, readReservePolicy, saveReservePolicy, isRe
 import { compareAllocations, modelFacts, explainAllocation } from '../pai/allocation-assistant.js';
 import { getJob, getJobEvents, getJobMetrics, stopJob, getJobPagedLogs, getPodLogs, listJobs } from '../pai/dlc.js';
 import { evaluateTrainingMfu, inferTrainingMode } from '../pai/training-mfu.js';
+import { recordMfuStatus, getMfuStatus } from '../pai/mfu-status-cache.js';
 import { resolveQuotaGpuType } from '../pai/priority-rules.js';
 import { operateNode, NODE_OPERATIONS, explainNodeOpError } from '../pai/node-ops.js';
 import { buildSchedulePlans, expandPlanSteps, PLAN_RISK, observeQueue } from '../pai/orchestrator.js';
@@ -1802,6 +1803,7 @@ export default function createCloudRouter({ ensureSettings, saveSettings, getTsd
       image: String(body.Image || ''),
     });
     if (!podId) {
+      recordMfuStatus(jobId, { available: false, code: 'NO_POD' });
       return res.json({
         ...base, available: false, code: 'NO_POD', emptyKind: 'NO_LOGS', inferred: inferredNoLogs,
         reason: '任务还没有 Pod（排队/启动中），读不到日志', tokensPerSec: null, mfu: null, samples: 0,
@@ -1848,6 +1850,7 @@ export default function createCloudRouter({ ensureSettings, saveSettings, getTsd
     if (Array.isArray(ev.stages)) {
       ev.stages = ev.stages.map((st) => ({ ...st, emptyKind: classifyEmpty(st) }));
     }
+    recordMfuStatus(jobId, ev);
     res.json({ ...base, podId, quotaId, gpuName, inferred, ...ev });
   });
 
@@ -1883,7 +1886,7 @@ export default function createCloudRouter({ ensureSettings, saveSettings, getTsd
         quotaId: rq.quotaId,
         synthetic: /(?:probe-mlp|mfu-probe)/i.test(`${w.id || ''} ${w.name || ''}`),
         inferred: inferTrainingMode({ displayName: String(w.name || '') }),
-        mfuStatus: null,
+        mfuStatus: getMfuStatus(String(w.id || '')),
       }))
       .sort((a, b) => (a.type === 'dlc' ? 0 : 1) - (b.type === 'dlc' ? 0 : 1) || a.id.localeCompare(b.id));
     res.json({ ok: true, quotaId: rq.quotaId, workloads, complete: r.complete, fetchedAt: new Date().toISOString() });
@@ -1928,7 +1931,7 @@ export default function createCloudRouter({ ensureSettings, saveSettings, getTsd
         finishedAt: j.GmtFinishTime || null,
         synthetic: /(?:probe-mlp|mfu-probe)/i.test(`${j.JobId || ''} ${j.DisplayName || ''}`),
         inferred: inferTrainingMode({ displayName: String(j.DisplayName || '') }),
-        mfuStatus: null,
+        mfuStatus: getMfuStatus(String(j.JobId || j.id || '')),
       }))
       .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')) || a.id.localeCompare(b.id));
     const totalCount = Number.isFinite(Number(r.totalCount)) ? Number(r.totalCount) : jobs.length;

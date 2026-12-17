@@ -17,6 +17,7 @@
  *   间隔默认 300s（`OPENLOG_PAI_DLC_MFU_INTERVAL_MS`）。
  */
 import { evaluateTrainingMfu, tsdbSamplesFromEvaluation } from './training-mfu.js';
+import { recordMfuStatus } from './mfu-status-cache.js';
 
 export const DEFAULT_COLLECT_INTERVAL_MS = 300_000;
 
@@ -81,6 +82,7 @@ export function createDlcMfuCollector({
             displayName: String(job.name || ''),
             gpuName: String(job.gpuName || ''),
           });
+          recordMfuStatus(id, ev);
           const samples = tsdbSamplesFromEvaluation({
             jobId: id,
             quotaId: job.quotaId || '',
