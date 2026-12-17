@@ -446,9 +446,69 @@ describe('T1/T2 云服务页截图反馈（红框文案 + 绿框节点容量）'
     expect(text).not.toContain('× 0%');
     expect(text).toContain('总卡：PAI 节点列表');
     expect(text).toContain('已申请/利用率：云监控');
+    // 绿框与节点表同源一致性：node1 绿框行 = 总卡16/已申请12/未申请4；节点表对应 tr 的三个容量单元格一致
+    const lineNode1 = el.querySelector('[data-testid="node-capacity-line"][data-node-id="lingj1yz91qieqpm-node1"]');
+    expect(lineNode1?.textContent).toBe('总卡 16 · 已申请 12 · 未申请 4');
+    const tableRowNode1 = [...el.querySelectorAll('tr')].find((tr) => (tr.textContent || '').includes('node1'));
+    expect(tableRowNode1).toBeTruthy();
+    const cells = [...tableRowNode1!.querySelectorAll('td')].map((td) => (td.textContent || '').trim());
+    expect(cells.slice(1, 4)).toEqual(['16', '12', '4']); // 节点/总卡/已申请/未申请
+    // 无采样节点：绿框 GPU 利用率 —（暂无采样）、容量仍显示（与节点表一致）
+    const lineNode2 = el.querySelector('[data-testid="node-capacity-line"][data-node-id="lingj1yz91qieqpm-node2"]');
+    expect(lineNode2?.textContent).toContain('总卡 —（待核实） · 已申请 8 · 未申请 —（待核实）');
+
     // 节点表头同步
     expect(text).toContain('总卡');
     expect(text).toContain('已申请');
     expect(text).toContain('未申请');
+  });
+});
+
+describe('归因 tab 补强：配额切换乱序响应与 loading 保持', () => {
+  const findBtn = (el: HTMLElement, text: string) =>
+    [...el.querySelectorAll('button')].find((b) => (b.textContent || '').trim() === text) as HTMLButtonElement;
+  it('旧配额归因响应晚到：不覆盖新配额数据，也不提前关闭新请求的 loading；新响应落地后显示新值', async () => {
+    let resolveA: (v: unknown) => void = () => {};
+    let resolveB: (v: unknown) => void = () => {};
+    window.history.replaceState({}, '', '/cloud?quota=q-a');
+    apiFetchMock.mockImplementation((url: string) => {
+      const u = String(url);
+      if (u.startsWith('/api/cloud/aliyun/quotas')) return Promise.resolve({ ok: true, quotas: QUOTAS });
+      if (u.startsWith('/api/cloud/aliyun/state')) return Promise.resolve({ available: false });
+      if (u.startsWith('/api/cloud/aliyun/live')) return Promise.resolve({ ok: true, nodes: [], cards: [], summary: {}, waste: {}, window: {} });
+      if (u.startsWith('/api/cloud/aliyun/attribution')) {
+        if (u.includes('quotaId=q-a')) return new Promise((r) => { resolveA = r; });
+        if (u.includes('quotaId=q-b')) return new Promise((r) => { resolveB = r; });
+        return Promise.resolve({ ok: true, summary: {}, byWorkload: [], byUser: [] });
+      }
+      if (u.startsWith('/api/cloud/aliyun/policy')) return Promise.resolve({ policy: null });
+      if (u.startsWith('/api/cloud/aliyun/usage-daily')) return Promise.resolve({ ok: true, days: 7, items: [] });
+      if (u.startsWith('/api/cloud/aliyun/reports')) return Promise.resolve({ ok: true, items: [], total: 0 });
+      if (u.startsWith('/api/cloud/aliyun/schedule/plan')) return Promise.resolve({ ok: true, plans: [], recommended: [], summary: {}, warnings: [] });
+      if (u.startsWith('/api/cloud/aliyun/culler-status')) return Promise.resolve({ ok: true, total: 0, configured: 0, unconfigured: 0, unconfiguredCards: 0, items: [] });
+      if (u.startsWith('/api/cloud/aliyun/forecast')) return Promise.resolve({ ok: true, headroom: {}, users: [], tasks: [], explanation: {} });
+      return Promise.resolve({});
+    });
+    const el = await renderPage();
+    const attribBtn = findBtn(el, '归因');
+    await act(async () => { attribBtn.click(); await Promise.resolve(); });
+    await act(async () => { await Promise.resolve(); });
+    await act(async () => { setSelect(el, 'q-b'); await Promise.resolve(); });
+    await act(async () => { await Promise.resolve(); });
+    await act(async () => { await Promise.resolve(); });
+    await act(async () => {
+      resolveA({ ok: true, summary: { idleCards: 9, attributedCards: 111, workloadsWithIdle: 1 }, byWorkload: [], byUser: [] });
+      await Promise.resolve();
+    });
+    expect(el.textContent).not.toContain('111');
+    expect(el.textContent).toContain('归因中');
+    await act(async () => {
+      resolveB({ ok: true, summary: { idleCards: 7, attributedCards: 222, workloadsWithIdle: 2 }, byWorkload: [], byUser: [] });
+      await Promise.resolve();
+    });
+    await act(async () => { await Promise.resolve(); });
+    expect(el.textContent).toContain('222');
+    expect(el.textContent).not.toContain('111');
+    expect(el.textContent).not.toContain('归因中');
   });
 });

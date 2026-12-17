@@ -112,3 +112,23 @@ describe('ModelConnectionTest（jsdom）', () => {
     expect(host!.textContent).toContain('API 连接成功！');
   });
 });
+
+describe('ModelConnectionTest 401 组件展示', () => {
+  it('保存成功但 analyze 401：结果行显示鉴权失败（401）与 API Key 提示', async () => {
+    mocks.apiJson.mockImplementation(async (url: string, method?: string) => {
+      if (url === '/api/settings' && method === 'PUT') return {};
+      if (url === '/api/logs/analyze') {
+        throw apiErr('API Key 无效或已过期。请检查配置。', 500, {
+          error: 'API Key 无效或已过期。请检查配置。', detail: '401 Unauthorized',
+        });
+      }
+      return {};
+    });
+    await render();
+    await clickTest();
+    const text = host!.textContent || '';
+    expect(text).toContain('配置已保存，但测试失败：');
+    expect(text).toContain('鉴权失败（401）');
+    expect(text).toContain('API Key');
+  });
+});

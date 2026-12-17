@@ -1,0 +1,94 @@
+{
+  "meta": {
+    "date": "2026-12-18",
+    "gpu": "NVIDIA A100-SXM4-80GB",
+    "image": "docker.m.daocloud.io/pytorch/pytorch:1.10.0-cuda11.3-cudnn8-runtime",
+    "note": "16 PERF lines per case; generated from real A100 probe logs (synthetic probe-mlp)"
+  },
+  "cases": {
+    "sft_full": {
+      "displayName": "mfu-probe-a100-sft-full-cn-20261217175032",
+      "lines": [
+        "PERF {\"step\":1,\"tokens\":131072,\"seconds\":0.943107,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"sft\",\"tuning\":\"full\",\"framework\":\"synthetic\",\"stage\":\"train\"}",
+        "PERF {\"step\":2,\"tokens\":131072,\"seconds\":0.942703,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"sft\",\"tuning\":\"full\",\"framework\":\"synthetic\",\"stage\":\"train\"}",
+        "PERF {\"step\":3,\"tokens\":131072,\"seconds\":0.945661,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"sft\",\"tuning\":\"full\",\"framework\":\"synthetic\",\"stage\":\"train\"}",
+        "PERF {\"step\":4,\"tokens\":131072,\"seconds\":0.946897,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"sft\",\"tuning\":\"full\",\"framework\":\"synthetic\",\"stage\":\"train\"}",
+        "PERF {\"step\":5,\"tokens\":131072,\"seconds\":0.948782,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"sft\",\"tuning\":\"full\",\"framework\":\"synthetic\",\"stage\":\"train\"}",
+        "PERF {\"step\":6,\"tokens\":131072,\"seconds\":0.946522,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"sft\",\"tuning\":\"full\",\"framework\":\"synthetic\",\"stage\":\"train\"}",
+        "PERF {\"step\":7,\"tokens\":131072,\"seconds\":0.948065,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"sft\",\"tuning\":\"full\",\"framework\":\"synthetic\",\"stage\":\"train\"}",
+        "PERF {\"step\":8,\"tokens\":131072,\"seconds\":0.949612,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"sft\",\"tuning\":\"full\",\"framework\":\"synthetic\",\"stage\":\"train\"}",
+        "PERF {\"step\":9,\"tokens\":131072,\"seconds\":0.950409,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"sft\",\"tuning\":\"full\",\"framework\":\"synthetic\",\"stage\":\"train\"}",
+        "PERF {\"step\":10,\"tokens\":131072,\"seconds\":0.950162,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"sft\",\"tuning\":\"full\",\"framework\":\"synthetic\",\"stage\":\"train\"}",
+        "PERF {\"step\":11,\"tokens\":131072,\"seconds\":0.951862,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"sft\",\"tuning\":\"full\",\"framework\":\"synthetic\",\"stage\":\"train\"}",
+        "PERF {\"step\":12,\"tokens\":131072,\"seconds\":0.952208,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"sft\",\"tuning\":\"full\",\"framework\":\"synthetic\",\"stage\":\"train\"}",
+        "PERF {\"step\":13,\"tokens\":131072,\"seconds\":0.951897,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"sft\",\"tuning\":\"full\",\"framework\":\"synthetic\",\"stage\":\"train\"}",
+        "PERF {\"step\":14,\"tokens\":131072,\"seconds\":0.951946,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"sft\",\"tuning\":\"full\",\"framework\":\"synthetic\",\"stage\":\"train\"}",
+        "PERF {\"step\":15,\"tokens\":131072,\"seconds\":0.954448,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"sft\",\"tuning\":\"full\",\"framework\":\"synthetic\",\"stage\":\"train\"}",
+        "PERF {\"step\":16,\"tokens\":131072,\"seconds\":0.953081,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"sft\",\"tuning\":\"full\",\"framework\":\"synthetic\",\"stage\":\"train\"}"
+      ]
+    },
+    "lora_nof": {
+      "displayName": "mfu-probe-a100-lora-nof-cn-20261217175627",
+      "lines": [
+        "PERF {\"step\":1,\"tokens\":131072,\"seconds\":0.938923,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"sft\",\"tuning\":\"lora\",\"framework\":\"synthetic\",\"stage\":\"train\",\"params_trainable\":0.01}",
+        "PERF {\"step\":2,\"tokens\":131072,\"seconds\":0.937502,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"sft\",\"tuning\":\"lora\",\"framework\":\"synthetic\",\"stage\":\"train\",\"params_trainable\":0.01}",
+        "PERF {\"step\":3,\"tokens\":131072,\"seconds\":0.941585,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"sft\",\"tuning\":\"lora\",\"framework\":\"synthetic\",\"stage\":\"train\",\"params_trainable\":0.01}",
+        "PERF {\"step\":4,\"tokens\":131072,\"seconds\":0.941093,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"sft\",\"tuning\":\"lora\",\"framework\":\"synthetic\",\"stage\":\"train\",\"params_trainable\":0.01}",
+        "PERF {\"step\":5,\"tokens\":131072,\"seconds\":0.94189,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"sft\",\"tuning\":\"lora\",\"framework\":\"synthetic\",\"stage\":\"train\",\"params_trainable\":0.01}",
+        "PERF {\"step\":6,\"tokens\":131072,\"seconds\":0.960545,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"sft\",\"tuning\":\"lora\",\"framework\":\"synthetic\",\"stage\":\"train\",\"params_trainable\":0.01}",
+        "PERF {\"step\":7,\"tokens\":131072,\"seconds\":0.946763,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"sft\",\"tuning\":\"lora\",\"framework\":\"synthetic\",\"stage\":\"train\",\"params_trainable\":0.01}",
+        "PERF {\"step\":8,\"tokens\":131072,\"seconds\":0.940887,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"sft\",\"tuning\":\"lora\",\"framework\":\"synthetic\",\"stage\":\"train\",\"params_trainable\":0.01}",
+        "PERF {\"step\":9,\"tokens\":131072,\"seconds\":0.942122,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"sft\",\"tuning\":\"lora\",\"framework\":\"synthetic\",\"stage\":\"train\",\"params_trainable\":0.01}",
+        "PERF {\"step\":10,\"tokens\":131072,\"seconds\":0.944831,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"sft\",\"tuning\":\"lora\",\"framework\":\"synthetic\",\"stage\":\"train\",\"params_trainable\":0.01}",
+        "PERF {\"step\":11,\"tokens\":131072,\"seconds\":0.945439,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"sft\",\"tuning\":\"lora\",\"framework\":\"synthetic\",\"stage\":\"train\",\"params_trainable\":0.01}",
+        "PERF {\"step\":12,\"tokens\":131072,\"seconds\":0.945048,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"sft\",\"tuning\":\"lora\",\"framework\":\"synthetic\",\"stage\":\"train\",\"params_trainable\":0.01}",
+        "PERF {\"step\":13,\"tokens\":131072,\"seconds\":0.943577,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"sft\",\"tuning\":\"lora\",\"framework\":\"synthetic\",\"stage\":\"train\",\"params_trainable\":0.01}",
+        "PERF {\"step\":14,\"tokens\":131072,\"seconds\":0.944869,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"sft\",\"tuning\":\"lora\",\"framework\":\"synthetic\",\"stage\":\"train\",\"params_trainable\":0.01}",
+        "PERF {\"step\":15,\"tokens\":131072,\"seconds\":0.945994,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"sft\",\"tuning\":\"lora\",\"framework\":\"synthetic\",\"stage\":\"train\",\"params_trainable\":0.01}",
+        "PERF {\"step\":16,\"tokens\":131072,\"seconds\":0.947081,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"sft\",\"tuning\":\"lora\",\"framework\":\"synthetic\",\"stage\":\"train\",\"params_trainable\":0.01}"
+      ]
+    },
+    "lora_flops": {
+      "displayName": "mfu-probe-a100-lora-flops-cn-20261217175732",
+      "lines": [
+        "PERF {\"step\":1,\"tokens\":131072,\"seconds\":0.941139,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"sft\",\"tuning\":\"lora\",\"framework\":\"synthetic\",\"stage\":\"train\",\"params_trainable\":0.01,\"flops\":211106232532992.0,\"flops_source\":\"estimated\"}",
+        "PERF {\"step\":2,\"tokens\":131072,\"seconds\":0.939548,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"sft\",\"tuning\":\"lora\",\"framework\":\"synthetic\",\"stage\":\"train\",\"params_trainable\":0.01,\"flops\":211106232532992.0,\"flops_source\":\"estimated\"}",
+        "PERF {\"step\":3,\"tokens\":131072,\"seconds\":0.941343,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"sft\",\"tuning\":\"lora\",\"framework\":\"synthetic\",\"stage\":\"train\",\"params_trainable\":0.01,\"flops\":211106232532992.0,\"flops_source\":\"estimated\"}",
+        "PERF {\"step\":4,\"tokens\":131072,\"seconds\":0.941692,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"sft\",\"tuning\":\"lora\",\"framework\":\"synthetic\",\"stage\":\"train\",\"params_trainable\":0.01,\"flops\":211106232532992.0,\"flops_source\":\"estimated\"}",
+        "PERF {\"step\":5,\"tokens\":131072,\"seconds\":0.941702,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"sft\",\"tuning\":\"lora\",\"framework\":\"synthetic\",\"stage\":\"train\",\"params_trainable\":0.01,\"flops\":211106232532992.0,\"flops_source\":\"estimated\"}",
+        "PERF {\"step\":6,\"tokens\":131072,\"seconds\":0.943696,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"sft\",\"tuning\":\"lora\",\"framework\":\"synthetic\",\"stage\":\"train\",\"params_trainable\":0.01,\"flops\":211106232532992.0,\"flops_source\":\"estimated\"}",
+        "PERF {\"step\":7,\"tokens\":131072,\"seconds\":0.951003,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"sft\",\"tuning\":\"lora\",\"framework\":\"synthetic\",\"stage\":\"train\",\"params_trainable\":0.01,\"flops\":211106232532992.0,\"flops_source\":\"estimated\"}",
+        "PERF {\"step\":8,\"tokens\":131072,\"seconds\":0.956659,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"sft\",\"tuning\":\"lora\",\"framework\":\"synthetic\",\"stage\":\"train\",\"params_trainable\":0.01,\"flops\":211106232532992.0,\"flops_source\":\"estimated\"}",
+        "PERF {\"step\":9,\"tokens\":131072,\"seconds\":0.943941,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"sft\",\"tuning\":\"lora\",\"framework\":\"synthetic\",\"stage\":\"train\",\"params_trainable\":0.01,\"flops\":211106232532992.0,\"flops_source\":\"estimated\"}",
+        "PERF {\"step\":10,\"tokens\":131072,\"seconds\":0.945527,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"sft\",\"tuning\":\"lora\",\"framework\":\"synthetic\",\"stage\":\"train\",\"params_trainable\":0.01,\"flops\":211106232532992.0,\"flops_source\":\"estimated\"}",
+        "PERF {\"step\":11,\"tokens\":131072,\"seconds\":0.945893,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"sft\",\"tuning\":\"lora\",\"framework\":\"synthetic\",\"stage\":\"train\",\"params_trainable\":0.01,\"flops\":211106232532992.0,\"flops_source\":\"estimated\"}",
+        "PERF {\"step\":12,\"tokens\":131072,\"seconds\":0.945607,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"sft\",\"tuning\":\"lora\",\"framework\":\"synthetic\",\"stage\":\"train\",\"params_trainable\":0.01,\"flops\":211106232532992.0,\"flops_source\":\"estimated\"}",
+        "PERF {\"step\":13,\"tokens\":131072,\"seconds\":0.946049,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"sft\",\"tuning\":\"lora\",\"framework\":\"synthetic\",\"stage\":\"train\",\"params_trainable\":0.01,\"flops\":211106232532992.0,\"flops_source\":\"estimated\"}",
+        "PERF {\"step\":14,\"tokens\":131072,\"seconds\":0.947014,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"sft\",\"tuning\":\"lora\",\"framework\":\"synthetic\",\"stage\":\"train\",\"params_trainable\":0.01,\"flops\":211106232532992.0,\"flops_source\":\"estimated\"}",
+        "PERF {\"step\":15,\"tokens\":131072,\"seconds\":0.945448,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"sft\",\"tuning\":\"lora\",\"framework\":\"synthetic\",\"stage\":\"train\",\"params_trainable\":0.01,\"flops\":211106232532992.0,\"flops_source\":\"estimated\"}",
+        "PERF {\"step\":16,\"tokens\":131072,\"seconds\":0.945805,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"sft\",\"tuning\":\"lora\",\"framework\":\"synthetic\",\"stage\":\"train\",\"params_trainable\":0.01,\"flops\":211106232532992.0,\"flops_source\":\"estimated\"}"
+      ]
+    },
+    "rl_multi": {
+      "displayName": "mfu-probe-a100-rl-multi-cn-20261217175837",
+      "lines": [
+        "PERF {\"step\":1,\"tokens\":131072,\"seconds\":0.94008,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"rl\",\"tuning\":\"full\",\"framework\":\"synthetic\",\"stage\":\"rollout\",\"role\":\"actor\"}",
+        "PERF {\"step\":2,\"tokens\":131072,\"seconds\":0.938597,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"rl\",\"tuning\":\"full\",\"framework\":\"synthetic\",\"stage\":\"train\",\"role\":\"actor\"}",
+        "PERF {\"step\":3,\"tokens\":131072,\"seconds\":0.941743,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"rl\",\"tuning\":\"full\",\"framework\":\"synthetic\",\"stage\":\"rollout\",\"role\":\"actor\"}",
+        "PERF {\"step\":4,\"tokens\":131072,\"seconds\":0.941349,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"rl\",\"tuning\":\"full\",\"framework\":\"synthetic\",\"stage\":\"train\",\"role\":\"actor\"}",
+        "PERF {\"step\":5,\"tokens\":131072,\"seconds\":0.942704,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"rl\",\"tuning\":\"full\",\"framework\":\"synthetic\",\"stage\":\"rollout\",\"role\":\"actor\"}",
+        "PERF {\"step\":6,\"tokens\":131072,\"seconds\":0.942105,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"rl\",\"tuning\":\"full\",\"framework\":\"synthetic\",\"stage\":\"train\",\"role\":\"actor\"}",
+        "PERF {\"step\":7,\"tokens\":131072,\"seconds\":0.942146,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"rl\",\"tuning\":\"full\",\"framework\":\"synthetic\",\"stage\":\"rollout\",\"role\":\"actor\"}",
+        "PERF {\"step\":8,\"tokens\":131072,\"seconds\":0.959974,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"rl\",\"tuning\":\"full\",\"framework\":\"synthetic\",\"stage\":\"train\",\"role\":\"actor\"}",
+        "PERF {\"step\":9,\"tokens\":131072,\"seconds\":0.945977,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"rl\",\"tuning\":\"full\",\"framework\":\"synthetic\",\"stage\":\"rollout\",\"role\":\"actor\"}",
+        "PERF {\"step\":10,\"tokens\":131072,\"seconds\":0.944309,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"rl\",\"tuning\":\"full\",\"framework\":\"synthetic\",\"stage\":\"train\",\"role\":\"actor\"}",
+        "PERF {\"step\":11,\"tokens\":131072,\"seconds\":0.942552,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"rl\",\"tuning\":\"full\",\"framework\":\"synthetic\",\"stage\":\"rollout\",\"role\":\"actor\"}",
+        "PERF {\"step\":12,\"tokens\":131072,\"seconds\":0.945584,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"rl\",\"tuning\":\"full\",\"framework\":\"synthetic\",\"stage\":\"train\",\"role\":\"actor\"}",
+        "PERF {\"step\":13,\"tokens\":131072,\"seconds\":0.94696,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"rl\",\"tuning\":\"full\",\"framework\":\"synthetic\",\"stage\":\"rollout\",\"role\":\"actor\"}",
+        "PERF {\"step\":14,\"tokens\":131072,\"seconds\":0.946051,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"rl\",\"tuning\":\"full\",\"framework\":\"synthetic\",\"stage\":\"train\",\"role\":\"actor\"}",
+        "PERF {\"step\":15,\"tokens\":131072,\"seconds\":0.946826,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"rl\",\"tuning\":\"full\",\"framework\":\"synthetic\",\"stage\":\"rollout\",\"role\":\"actor\"}",
+        "PERF {\"step\":16,\"tokens\":131072,\"seconds\":0.947483,\"cards\":1,\"model\":\"probe-mlp\",\"dtype\":\"bf16\",\"params_active\":0.268435456,\"objective\":\"rl\",\"tuning\":\"full\",\"framework\":\"synthetic\",\"stage\":\"train\",\"role\":\"actor\"}"
+      ]
+    }
+  }
+}

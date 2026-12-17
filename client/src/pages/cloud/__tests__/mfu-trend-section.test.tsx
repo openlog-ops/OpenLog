@@ -96,3 +96,20 @@ describe('T4 MfuTrendSection（jsdom）', () => {
     expect(host!.querySelector('[data-testid="mfu-trend-error"]')?.textContent).toContain('读取 MFU 历史失败：TSDB 未启用');
   });
 });
+
+describe('T4 补强：>4 序列截断提示（固定 ≤4 色）', () => {
+  it('5 个序列只画前 4 条并提示「仅显示前 4 个序列（共 5 个）」', async () => {
+    const many = {
+      ok: true, jobId: 'j-many', range: '24h', start: 0, end: 1000000, stage: null,
+      stages: ['s1', 's2', 's3', 's4', 's5'],
+      series: ['s1', 's2', 's3', 's4', 's5'].map((st, i) => ({
+        metric: 'mfu', stage: st, role: 'actor', points: [{ ts: 0, value: i + 1 }, { ts: 300000, value: i + 2 }],
+      })),
+    };
+    mocks.apiFetch.mockResolvedValue(many);
+    await render();
+    expect(host!.querySelectorAll('[data-testid="mfu-trend-line-0"], [data-testid="mfu-trend-line-1"], [data-testid="mfu-trend-line-2"], [data-testid="mfu-trend-line-3"]').length).toBe(4);
+    expect(host!.querySelector('[data-testid="mfu-trend-line-4"]')).toBeNull();
+    expect(host!.textContent).toContain('仅显示前 4 个序列（共 5 个）');
+  });
+});

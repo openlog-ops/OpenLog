@@ -135,3 +135,25 @@ describe('T7 job-log-cache（/mfu 日志短 TTL 缓存）', () => {
     expect(fetcher).toHaveBeenCalledTimes(4);
   });
 });
+
+describe('T7 退避覆盖：429 / timeout 同样进入限流退避窗口', () => {
+  it.each([
+    ['429', { ok: false, code: 'TooManyRequests', error: 'HTTP 429 Too Many Requests' }],
+    ['timeout', { ok: false, code: 'Timeout', error: '请求超时（10000ms）' }],
+  ])('%s 失败后窗口内不重复打上游并返 backoff/retryAfterMs', async (_name, failure) => {
+    let t = 0;
+    const fetcher = vi.fn().mockResolvedValueOnce(failure).mockResolvedValueOnce(okRes());
+    const cache = createJobLogCache({ ttlMs: 60_000, rateLimitBackoffMs: 5000, now: () => t });
+    const r1 = await cache.fetch('k-' + _name, fetcher);
+    expect(r1.ok).toBe(false);
+    t = 2000;
+    const r2 = await cache.fetch('k-' + _name, fetcher);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(r2.backoff).toBe(true);
+    expect(r2.retryAfterMs).toBe(3000);
+    t = 5000;
+    const r3 = await cache.fetch('k-' + _name, fetcher);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(r3.ok).toBe(true);
+  });
+});

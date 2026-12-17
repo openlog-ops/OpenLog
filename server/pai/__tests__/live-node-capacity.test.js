@@ -74,3 +74,24 @@ describe('T2 /live 集成：PAI ListNodes 成功/失败降级', () => {
     expect(r.nodeCapacityAt).toBeTruthy();
   });
 });
+
+describe('T1/T2 补强：部分节点 PAI 未匹配（部分降级）与 API 字段', () => {
+  it('两个云监控节点只有其一心跳 PAI 节点：匹配的填容量、未匹配的保持 null（不拖垮整块）', () => {
+    const out = attachNodeCapacity([
+      { nodeId: 'n-a', allocatedCards: 8 },
+      { nodeId: 'n-b', allocatedCards: 4 },
+    ], [{ nodeId: 'n-a', allocatableGpu: 16, totalGpu: 16 }], '2026-12-18T00:00:00Z');
+    expect(out[0]).toMatchObject({ totalCards: 16, allocatedCards: 8, remainingCards: 8, capacitySource: 'pai-list-nodes' });
+    expect(out[1]).toMatchObject({ totalCards: null, allocatableCards: null, remainingCards: null, capacitySource: null });
+  });
+  it('getLiveSnapshot 成功路径带全部 API 字段（totalCards/allocatableCards/remainingCards/capacitySource/capacityAt/nodeCapacityAt）', async () => {
+    mocks.listNodes.mockResolvedValue({ ok: true, nodes: [{ nodeId: 'n1', allocatableGpu: 16, totalGpu: 16, nodeType: 't1', gpuType: 'GP7V' }] });
+    const r = await getLiveSnapshot({ quotaId: 'q-t2-fields', regionId: 'cn-wulanchabu', credentials: cred, force: true });
+    expect(r.ok).toBe(true);
+    expect(r.nodeCapacityAt).toBeTruthy();
+    expect(r.nodes[0]).toMatchObject({
+      totalCards: 16, allocatableCards: 16, remainingCards: 4, capacitySource: 'pai-list-nodes',
+      nodeType: 't1', gpuType: 'GP7V', capacityAt: r.nodeCapacityAt,
+    });
+  });
+});

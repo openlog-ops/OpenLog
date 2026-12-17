@@ -302,6 +302,7 @@ export default function CloudPage() {
   const [activeTab, setActiveTab] = useState<'govern' | 'attrib'>('govern');
   /** 归因自动加载标记：同一配额首次切到「归因」自动拉一次；已有结果后切回不重复请求（手动按钮可刷新） */
   const attribAutoLoadedQuotaRef = useRef<string | null>(null);
+  const attribSeqRef = useRef(0);
   const tabsRef = useRef<HTMLDivElement | null>(null);
   const [actionMsg, setActionMsg] = useState<{ ok: boolean; text: string } | null>(null);
   /** 全部工作负载（不按空转卡过滤）—— DLC 的 JobDrawer 稳定入口 */
@@ -689,15 +690,17 @@ export default function CloudPage() {
   const loadAttribution = useCallback(async (force = false) => {
     setAttrLoading(true);
     const myQuota = quota;
+    const mySeq = ++attribSeqRef.current;
+    const isCurrent = () => quotaRef.current === myQuota && attribSeqRef.current === mySeq;
     try {
       const q = new URLSearchParams({ windowMinutes: '60' });
       if (myQuota) q.set('quotaId', myQuota);
       if (force) q.set('force', '1');
       const data = await apiFetch<Attribution>(`/api/cloud/aliyun/attribution?${q}`);
-      if (quotaRef.current !== myQuota) return;
+      if (!isCurrent()) return;
       setAttr(data);
     } catch (err) {
-      if (quotaRef.current !== myQuota) return;
+      if (!isCurrent()) return;
       if (err instanceof ApiError && err.status === 400) {
         setQuotaError(err.message);
         setAttr(null);
@@ -705,7 +708,8 @@ export default function CloudPage() {
       }
       setAttr({ ok: false, error: err instanceof Error ? err.message : String(err) });
     } finally {
-      setAttrLoading(false);
+      // 旧配额/旧序请求晚到时不能把新请求的 loading 关掉（否则骨架提前消失、按钮变可点）
+      if (isCurrent()) setAttrLoading(false);
     }
   }, [quota]);
 

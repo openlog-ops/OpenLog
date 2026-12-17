@@ -424,3 +424,102 @@ describe('T7 可配 TTL：OPENLOG_PAI_JOB_LOG_CACHE_TTL_MS=0 关闭成功缓存'
     }
   });
 });
+
+describe('T7 测试补强：路由级 TTL 过期/并发 singleflight/普通失败不缓存/限流退避', () => {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  function mockJobAndLogs(podId, logs = probeLines) {
+    mocks.getJob.mockResolvedValue({ ok: true, body: {
+      Pods: [{ PodId: podId }], RequestGPU: 1, DisplayName: probe.job.displayName, Status: 'Succeeded', ResourceId: 'q-gp7v',
+    } });
+    mocks.resolveQuotaGpuType.mockResolvedValue('GP7V');
+    return logs;
+  }
+
+  it('TTL 过期后再打上游（路由级）：TTL=60ms，第一次 false/第二次 80ms 后 cached=false 且 getPodLogs=2', async () => {
+    const old = process.env.OPENLOG_PAI_JOB_LOG_CACHE_TTL_MS;
+    process.env.OPENLOG_PAI_JOB_LOG_CACHE_TTL_MS = '60';
+    mockJobAndLogs('pod-ttl-expire');
+    mocks.getPodLogs.mockResolvedValue({ ok: true, body: { Logs: probeLines } });
+    const h = await start();
+    try {
+      const r1 = await fetch(`${h.base}/api/cloud/aliyun/jobs/dlc-ttl-expire/mfu`);
+      const b1 = await r1.json();
+      expect(b1.logCached).toBe(false);
+      expect(mocks.getPodLogs).toHaveBeenCalledTimes(1);
+      await sleep(100);
+      const r2 = await fetch(`${h.base}/api/cloud/aliyun/jobs/dlc-ttl-expire/mfu`);
+      const b2 = await r2.json();
+      expect(r2.status).toBe(200);
+      expect(b2.logCached).toBe(false);
+      expect(mocks.getPodLogs).toHaveBeenCalledTimes(2);
+    } finally {
+      await h.close();
+      if (old === undefined) delete process.env.OPENLOG_PAI_JOB_LOG_CACHE_TTL_MS; else process.env.OPENLOG_PAI_JOB_LOG_CACHE_TTL_MS = old;
+    }
+  });
+
+  it('3 个并发 /mfu singleflight：getPodLogs 只打 1 次，其他请求带 coalesced 或 cached 标记', async () => {
+    mockJobAndLogs('pod-concurrent');
+    mocks.getPodLogs.mockImplementation(async () => {
+      await sleep(80);
+      return { ok: true, body: { Logs: probeLines } };
+    });
+    const h = await start();
+    try {
+      const rs = await Promise.all([
+        fetch(`${h.base}/api/cloud/aliyun/jobs/dlc-concurrent/mfu`),
+        fetch(`${h.base}/api/cloud/aliyun/jobs/dlc-concurrent/mfu`),
+        fetch(`${h.base}/api/cloud/aliyun/jobs/dlc-concurrent/mfu`),
+      ]);
+      const bs = await Promise.all(rs.map((r) => r.json()));
+      expect(rs.every((r) => r.status === 200)).toBe(true);
+      expect(bs.every((b) => b.ok === true)).toBe(true);
+      expect(mocks.getPodLogs).toHaveBeenCalledTimes(1);
+      const reused = bs.filter((b) => b.logCached === true || b.logCoalesced === true).length;
+      expect(reused).toBeGreaterThanOrEqual(2);
+      expect(bs.some((b) => b.logCoalesced === true)).toBe(true);
+    } finally { await h.close(); }
+  });
+
+  it('普通失败不缓存为成功：第一次 502，第二次重新打上游并 200（cached=false）', async () => {
+    mockJobAndLogs('pod-fail-once');
+    mocks.getPodLogs
+      .mockResolvedValueOnce({ ok: false, code: 'SOME_ERR', error: 'upstream boom' })
+      .mockResolvedValueOnce({ ok: true, body: { Logs: probeLines } });
+    const h = await start();
+    try {
+      const r1 = await fetch(`${h.base}/api/cloud/aliyun/jobs/dlc-fail-once/mfu`);
+      const b1 = await r1.json();
+      expect(r1.status).toBe(502);
+      expect(b1.logBackoff).toBe(false);
+      expect(b1.code).toBe('SOME_ERR');
+      const r2 = await fetch(`${h.base}/api/cloud/aliyun/jobs/dlc-fail-once/mfu`);
+      const b2 = await r2.json();
+      expect(r2.status).toBe(200);
+      expect(b2.ok).toBe(true);
+      expect(b2.logCached).toBe(false);
+      expect(mocks.getPodLogs).toHaveBeenCalledTimes(2);
+    } finally { await h.close(); }
+  });
+
+  it('限流失败退避窗口内不打上游：两次 /mfu 只打一次 getPodLogs，第二次 502 + logBackoff=true + retryAfterMs', async () => {
+    mockJobAndLogs('pod-ratelimit');
+    mocks.getPodLogs.mockResolvedValue({ ok: false, code: 'ExceedQuota', error: 'Too many queued queries' });
+    const h = await start();
+    try {
+      const r1 = await fetch(`${h.base}/api/cloud/aliyun/jobs/dlc-ratelimit/mfu`);
+      const b1 = await r1.json();
+      expect(r1.status).toBe(502);
+      expect(b1.logBackoff).toBe(false);
+      expect(b1.code).toBe('ExceedQuota');
+      const r2 = await fetch(`${h.base}/api/cloud/aliyun/jobs/dlc-ratelimit/mfu`);
+      const b2 = await r2.json();
+      expect(r2.status).toBe(502);
+      expect(b2.code).toBe('ExceedQuota');
+      expect(b2.logBackoff).toBe(true);
+      expect(b2.logRetryAfterMs).toBeGreaterThan(0);
+      expect(b2.logCached).toBe(false);
+      expect(mocks.getPodLogs).toHaveBeenCalledTimes(1);
+    } finally { await h.close(); }
+  });
+});
