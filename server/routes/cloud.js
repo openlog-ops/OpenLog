@@ -37,6 +37,7 @@ import { getJob, getJobEvents, getJobMetrics, stopJob, getJobPagedLogs, getPodLo
 import { evaluateTrainingMfu, inferTrainingMode } from '../pai/training-mfu.js';
 import { fetchMfuHistory } from '../pai/mfu-history.js';
 import { recordMfuStatus, getMfuStatus, loadMfuStatuses } from '../pai/mfu-status-cache.js';
+import { createJobLogCache, DEFAULT_JOB_LOG_CACHE_TTL_MS, DEFAULT_JOB_LOG_RATE_LIMIT_BACKOFF_MS, DEFAULT_JOB_LOG_CACHE_MAX_ENTRIES } from '../pai/job-log-cache.js';
 import { resolveQuotaGpuType } from '../pai/priority-rules.js';
 import { operateNode, NODE_OPERATIONS, explainNodeOpError } from '../pai/node-ops.js';
 import { buildSchedulePlans, expandPlanSteps, PLAN_RISK, observeQueue } from '../pai/orchestrator.js';
@@ -78,6 +79,16 @@ function publicAccount(acc) {
 
 export default function createCloudRouter({ ensureSettings, saveSettings, getTsdbStore = null }) {
   const router = express.Router();
+  const envNonNegMs = (name, fallback) => {
+    const n = Number(process.env[name]);
+    return Number.isFinite(n) && n >= 0 ? n : fallback;
+  };
+  // 仅 /mfu 的 getPodLogs 短 TTL 缓存（成功命中标 cached；限流退避；不影响 /jobs/:id/logs 日志查看器）
+  const jobLogCache = createJobLogCache({
+    ttlMs: envNonNegMs('OPENLOG_PAI_JOB_LOG_CACHE_TTL_MS', DEFAULT_JOB_LOG_CACHE_TTL_MS),
+    rateLimitBackoffMs: envNonNegMs('OPENLOG_PAI_JOB_LOG_RATE_LIMIT_BACKOFF_MS', DEFAULT_JOB_LOG_RATE_LIMIT_BACKOFF_MS),
+    maxEntries: envNonNegMs('OPENLOG_PAI_JOB_LOG_CACHE_MAX_ENTRIES', DEFAULT_JOB_LOG_CACHE_MAX_ENTRIES),
+  });
 
   const writeEnabled = () => process.env.OPENLOG_CLOUD_WRITE === '1';
 
@@ -1810,11 +1821,15 @@ export default function createCloudRouter({ ensureSettings, saveSettings, getTsd
         reason: '任务还没有 Pod（排队/启动中），读不到日志', tokensPerSec: null, mfu: null, samples: 0,
       });
     }
-    const pl = await getPodLogs({ credentials, regionId, workspaceId, jobId, podId, line: 2000 });
+    const logKey = `${jobId}|${podId}|2000`;
+    const pl = await jobLogCache.fetch(logKey, () => getPodLogs({ credentials, regionId, workspaceId, jobId, podId, line: 2000 }));
     if (!pl.ok) {
       return res.status(502).json({
         ok: false, jobId, podId, code: pl.code, error: pl.error,
         permission: explainPermission(pl.error),
+        logCached: Boolean(pl.cached), logCoalesced: Boolean(pl.coalesced),
+        logBackoff: Boolean(pl.backoff), logRetryAfterMs: pl.retryAfterMs ?? null,
+        logFetchedAt: pl.fetchedAt || null,
       });
     }
     const raw = pl.body || {};
@@ -1852,7 +1867,11 @@ export default function createCloudRouter({ ensureSettings, saveSettings, getTsd
       ev.stages = ev.stages.map((st) => ({ ...st, emptyKind: classifyEmpty(st) }));
     }
     recordMfuStatus(jobId, ev);
-    res.json({ ...base, podId, quotaId, gpuName, inferred, ...ev });
+    res.json({
+      ...base, podId, quotaId, gpuName, inferred, ...ev,
+      logCached: Boolean(pl.cached), logCachedAt: pl.cachedAt || null, logCacheAgeMs: pl.cacheAgeMs ?? 0,
+      logCoalesced: Boolean(pl.coalesced), logBackoff: false,
+    });
   });
 
   /**

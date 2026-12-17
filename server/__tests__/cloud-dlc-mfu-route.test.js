@@ -377,3 +377,50 @@ describe('T6 recent-jobs 读取持久化状态（多实例/重启）', () => {
     }
   });
 });
+
+describe('T7 /mfu 日志短 TTL 缓存（同 key 复用 + 标记 cached/at）', () => {
+  it('同一作业连续两次 /mfu：getPodLogs 只打一次；第二次 logCached=true 且 logCachedAt 有值', async () => {
+    mocks.getJob.mockResolvedValue({ ok: true, body: {
+      Pods: [{ PodId: 'pod-cache-1' }], RequestGPU: 1, DisplayName: probe.job.displayName, Status: 'Succeeded', ResourceId: 'q-gp7v',
+    } });
+    mocks.getPodLogs.mockResolvedValue({ ok: true, body: { Logs: probeLines } });
+    mocks.resolveQuotaGpuType.mockResolvedValue('GP7V');
+    const h = await start();
+    try {
+      const r1 = await fetch(`${h.base}/api/cloud/aliyun/jobs/dlc-cache-test/mfu`);
+      const b1 = await r1.json();
+      expect(r1.status).toBe(200);
+      expect(b1.ok).toBe(true);
+      expect(b1.logCached).toBe(false);
+      expect(b1.logCachedAt).toBeTruthy();
+      expect(mocks.getPodLogs).toHaveBeenCalledTimes(1);
+
+      const r2 = await fetch(`${h.base}/api/cloud/aliyun/jobs/dlc-cache-test/mfu`);
+      const b2 = await r2.json();
+      expect(r2.status).toBe(200);
+      expect(b2.ok).toBe(true);
+      expect(b2.logCached).toBe(true);
+      expect(b2.logCachedAt).toBe(b1.logCachedAt);
+      expect(mocks.getPodLogs).toHaveBeenCalledTimes(1);
+    } finally { await h.close(); }
+  });
+});
+
+describe('T7 可配 TTL：OPENLOG_PAI_JOB_LOG_CACHE_TTL_MS=0 关闭成功缓存', () => {
+  it('两次 /mfu 各打一次 getPodLogs（TTL=0）', async () => {
+    const old = process.env.OPENLOG_PAI_JOB_LOG_CACHE_TTL_MS;
+    process.env.OPENLOG_PAI_JOB_LOG_CACHE_TTL_MS = '0';
+    mocks.getJob.mockResolvedValue({ ok: true, body: { Pods: [{ PodId: 'pod-ttl0' }], RequestGPU: 1, DisplayName: 'probe-mlp', Status: 'Succeeded', ResourceId: 'q-gp7v' } });
+    mocks.getPodLogs.mockResolvedValue({ ok: true, body: { Logs: probeLines } });
+    mocks.resolveQuotaGpuType.mockResolvedValue('GP7V');
+    const h = await start();
+    try {
+      await fetch(`${h.base}/api/cloud/aliyun/jobs/dlc-ttl0/mfu`);
+      await fetch(`${h.base}/api/cloud/aliyun/jobs/dlc-ttl0/mfu`);
+      expect(mocks.getPodLogs).toHaveBeenCalledTimes(2);
+    } finally {
+      await h.close();
+      if (old === undefined) delete process.env.OPENLOG_PAI_JOB_LOG_CACHE_TTL_MS; else process.env.OPENLOG_PAI_JOB_LOG_CACHE_TTL_MS = old;
+    }
+  });
+});

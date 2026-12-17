@@ -24,6 +24,9 @@ describe('DLC 训练 MFU', () => {
     expect(CLOUD).toMatch(/available:\s*false/);
     expect(CLOUD).toContain('MFU') ;
     expect(CLOUD).toContain('await loadMfuStatuses();');
+    expect(CLOUD).toContain('createJobLogCache');
+    expect(CLOUD).toContain('OPENLOG_PAI_JOB_LOG_CACHE_TTL_MS');
+    expect(CLOUD).toContain('logCached');
   });
 
   it('权限沿用 /api/cloud/* 的 cloud.view', () => {
