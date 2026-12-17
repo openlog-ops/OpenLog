@@ -13,6 +13,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, Loader2, X } from 'lucide-react';
 import { apiFetch } from '../../api/client';
+import MfuTrendSection from './MfuTrendSection';
 import { useRole } from '../../hooks/useRole';
 
 interface JobEvent { Time?: string; Reason?: string; Message?: string; Type?: string }
@@ -421,6 +422,8 @@ export default function JobDrawer({ jobId, onClose }: { jobId: string; onClose: 
             </section>
 
       <JobMfuPanel mfu={mfu} loading={mfuLoading} error={mfuErr} />
+
+      <MfuTrendSection key={jobId} jobId={jobId} />
 
             {j?.UserCommand && (
               <section>

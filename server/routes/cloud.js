@@ -35,6 +35,7 @@ import { EMPTY_RESERVE, reserveScope, readReservePolicy, saveReservePolicy, isRe
 import { compareAllocations, modelFacts, explainAllocation } from '../pai/allocation-assistant.js';
 import { getJob, getJobEvents, getJobMetrics, stopJob, getJobPagedLogs, getPodLogs, listJobs } from '../pai/dlc.js';
 import { evaluateTrainingMfu, inferTrainingMode } from '../pai/training-mfu.js';
+import { fetchMfuHistory } from '../pai/mfu-history.js';
 import { recordMfuStatus, getMfuStatus } from '../pai/mfu-status-cache.js';
 import { resolveQuotaGpuType } from '../pai/priority-rules.js';
 import { operateNode, NODE_OPERATIONS, explainNodeOpError } from '../pai/node-ops.js';
@@ -1936,6 +1937,31 @@ export default function createCloudRouter({ ensureSettings, saveSettings, getTsd
       .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')) || a.id.localeCompare(b.id));
     const totalCount = Number.isFinite(Number(r.totalCount)) ? Number(r.totalCount) : jobs.length;
     res.json({ ok: true, workspaceId, pageNumber, pageSize, totalCount, complete: pageNumber * pageSize >= totalCount, jobs });
+  });
+
+  /**
+   * 训练 MFU 历史（只读 TSDB）：GET /api/cloud/aliyun/jobs/:id/mfu/history?range=&stage=
+   * 数据来自既有 pai_dlc_mfu / pai_dlc_tokens_per_second 序列（采集器每 5 分钟写入）。
+   * 旧单阶段无 stage 标签的序列按 train 兼容；不给插值/补 0；TSDB 无数据返回 ok:true + series:[]（UI 显示空态）。
+   */
+  router.get('/api/cloud/aliyun/jobs/:id/mfu/history', async (req, res) => {
+    const store = typeof getTsdbStore === 'function' ? getTsdbStore() : null;
+    if (!store) return res.status(503).json({ ok: false, error: 'TSDB 未启用', code: 'TSDB_DISABLED' });
+    try {
+      const out = await fetchMfuHistory({
+        store,
+        jobId: String(req.params.id || ''),
+        range: String(req.query.range || '24h'),
+        stage: String(req.query.stage || ''),
+        ...(Number.isFinite(Number(req.query.end)) ? { end: Number(req.query.end) } : {}),
+      });
+      res.json(out);
+    } catch (e) {
+      if (e?.code === 'BAD_RANGE' || e?.code === 'BAD_JOB_ID') {
+        return res.status(400).json({ ok: false, code: e.code, error: e.message });
+      }
+      res.status(500).json({ ok: false, code: 'MFU_HISTORY_FAILED', error: '读取 MFU 历史失败：' + String(e?.message || e) });
+    }
   });
 
   // ── 导入控制台文本 ──
