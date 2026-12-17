@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   classifyMfuStatus, recordMfuStatus, getMfuStatus, _clearMfuStatusCache,
-  configureMfuStatusPersistence, loadMfuStatuses, flushMfuStatusPersistence,
+  configureMfuStatusPersistence, createMfuStatusPersistenceAdapter, loadMfuStatuses, flushMfuStatusPersistence,
   MFU_STATUS_KV_KEY, MFU_STATUS_CACHE_MAX,
 } from '../mfu-status-cache.js';
 
@@ -121,5 +121,38 @@ describe('T6 mfu-status-cache 持久化/多副本', () => {
     expect(r2.ok).toBe(true); // 自动重试并成功
     configureMfuStatusPersistence(null);
     expect(await loadMfuStatuses({ force: true })).toMatchObject({ ok: true, skipped: true });
+  });
+});
+
+describe('T6 残留：生产适配器（严格写）失败 → dirty 保留 → 重试成功', () => {
+  afterEach(() => { configureMfuStatusPersistence(null); _clearMfuStatusCache(); });
+
+  it('createMfuStatusPersistenceAdapter 不吞写失败；record 主流程不受影响，dirty 重试后落库', async () => {
+    let fail = true;
+    let writes = 0;
+    const persisted = {};
+    const adapter = createMfuStatusPersistenceAdapter({
+      read: async (key) => persisted[key] ?? null,
+      write: async (key, value) => {
+        if (fail) throw new Error('kv write failed (strict)');
+        writes++;
+        persisted[key] = JSON.parse(JSON.stringify(value));
+      },
+      logger: vi.fn(),
+    });
+    _clearMfuStatusCache();
+    configureMfuStatusPersistence(adapter);
+    expect(() => recordMfuStatus('dlc-strict', { available: true, mfu: 2.5, mfuReferenceOnly: false }, 500)).not.toThrow();
+    expect(getMfuStatus('dlc-strict')).toBe('has');
+    const f1 = await flushMfuStatusPersistence();
+    expect(f1.ok).toBe(false);
+    expect(f1.error).toContain('kv write failed');
+    expect(getMfuStatus('dlc-strict')).toBe('has'); // 主流程/内存状态不受影响
+    expect(persisted[MFU_STATUS_KV_KEY]).toBeUndefined();
+    fail = false;
+    const f2 = await flushMfuStatusPersistence(); // dirty 保留 → 重试成功
+    expect(f2.ok).toBe(true);
+    expect(writes).toBeGreaterThanOrEqual(1);
+    expect(persisted[MFU_STATUS_KV_KEY]['dlc-strict']).toMatchObject({ status: 'has', at: 500 });
   });
 });

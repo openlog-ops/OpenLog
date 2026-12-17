@@ -39,6 +39,19 @@ export function classifyMfuStatus(ev) {
   return 'missing';
 }
 
+/**
+ * 构造生产/测试用的持久化适配器：write 的异常必须向上传播（不吞错），
+ * 这样 flushMfuStatusPersistence 才能保留 dirty 并在下次重试。
+ */
+export function createMfuStatusPersistenceAdapter({ read, write, logger } = {}) {
+  if (typeof read !== 'function' || typeof write !== 'function') return null;
+  return {
+    read: (key) => read(key),
+    write: (key, value) => Promise.resolve().then(() => write(key, value)),
+    ...(typeof logger === 'function' ? { logger } : {}),
+  };
+}
+
 export function configureMfuStatusPersistence(adapter) {
   persistAdapter = adapter && typeof adapter === 'object' ? adapter : null;
   lastLoadedAt = 0;

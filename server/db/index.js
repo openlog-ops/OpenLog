@@ -1670,6 +1670,25 @@ export function setKv(key, value) {
   return p;
 }
 
+/**
+ * 严格写 KV：与 setKv 相同（先更新内存 + 串行落库），但**不吞写入异常** —— 失败会 reject 给调用方。
+ * 供需要「写失败保留重试」的持久化适配器使用（如 MFU 列表状态）；不改变其它 setKv 调用行为。
+ */
+export async function setKvStrict(key, value) {
+  if (!db) throw new Error('DB not initialized. Call initDb() first.');
+  kvCache.set(key, value);
+  const now = Math.floor(Date.now() / 1000);
+  const str = typeof value === 'string' ? value : JSON.stringify(value);
+  const write = () => db.run(
+    `INSERT INTO kv_store (key, value, updated_at) VALUES (?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`,
+    [key, str, now]
+  );
+  const p = kvFlushChain.then(write, write);
+  kvFlushChain = p.catch(() => {}); // 失败不打断后续写入链
+  await p; // 失败向调用方抛出
+}
+
 export function deleteKv(key) {
   kvCache.delete(key);
   const p = kvFlushChain.then(() => db.run(`DELETE FROM kv_store WHERE key = ?`, key)).catch(err => {
