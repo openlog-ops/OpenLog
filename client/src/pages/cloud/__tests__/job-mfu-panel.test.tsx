@@ -20,8 +20,8 @@ afterEach(() => { if (root) act(() => root!.unmount()); container?.remove(); roo
 const base: any = {
   ok: true, jobId: 'dlc-x', available: true, tokensPerSec: 100, mfu: 3.37, mfuCaliber: '6p',
   samples: 16, step: 16, firstStep: 1, lastStep: 16, cards: 8, model: 'qwen3.8-27b', dtype: 'bf16',
-  paramsActiveB: 27, paramsSource: 'line', peakTflops: 123, peakSource: 'admin-ppt-2026-12-16',
-  peakConfidence: 'rated-unverified', flags: [], synthetic: false, syntheticLabel: null,
+  paramsActiveB: 27, paramsSource: 'line', peakTflops: 123, peakSource: 'official-2026-12-17',
+  peakConfidence: 'verified', flags: [], synthetic: false, syntheticLabel: null,
   objective: 'sft', tuning: 'full', framework: 'megatron', stage: 'train', role: 'actor',
 };
 
@@ -46,6 +46,8 @@ describe('JobMfuPanel（C2）', () => {
     } });
     expect(container!.textContent).toContain('MFU（6×P 通用口径）');
     expect(container!.textContent).toContain('stage train');
+    expect(container!.textContent).toContain('官方规格');
+    expect(container!.textContent).not.toContain('待官方复核');
     expect(container!.textContent).toContain('0.0%');
     expect(container!.querySelector('[data-testid="job-mfu-p-hint"]')?.textContent).toContain('P 来自模型名推断，数值待确认');
     const inferred = container!.querySelector('[data-testid="job-mfu-inferred"]')?.textContent || '';

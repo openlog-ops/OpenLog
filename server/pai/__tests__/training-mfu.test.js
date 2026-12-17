@@ -157,8 +157,8 @@ describe('MFU 元数据 / >100 / 合成基准（B 批）', () => {
     expect(ev.flags).toEqual(['MFU_GT_100']);
     expect(ev.caveat).toContain('额定峰值');
     expect(ev.achievedTflops).toBe(144);
-    expect(ev.peakSource).toBe('admin-ppt-2026-12-16');
-    expect(ev.peakConfidence).toBe('rated-unverified');
+    expect(ev.peakSource).toBe('official-2026-12-17');
+    expect(ev.peakConfidence).toBe('verified');
   });
 
   it('合成探针标注：model=probe-mlp 或 displayName=mfu-probe → synthetic；普通模型 false', () => {

@@ -65,16 +65,16 @@ const GPU_PEAK_FLOPS = [
    * 真武 810E（平台字段 gpuType=GP7V；作业日志里的设备名是 PPU-ZW810E）
    * = 阿里云 **PPU 1.1**（管理员 2026-12-16 确认）。
    *
-   * 来源：阿里云 PPU 1.1 规格（管理员 2026-12-16 提供）：
+   * 来源：阿里云 PPU 1.1 官方规格（管理员 2026-12-17 确认 123 为官方规格）：
    *   96G HBM2e、带宽 2765 GB/s、ICN 700 GB/s；Vector FP32 25、Tensor TP32 61.5、
    *   **BF16/FP16 123 TFLOPS（稠密）**、INT8 246；FP8/FP4 无。
    * 注意：61.5 是 TP32、246 是 INT8 —— **都不能当 BF16**；FP8/FP4 无值 → fp8 保持 null（不填）。
    * MFU 用 BF16/FP16 稠密峰值 123 TFLOPS。
    */
-  { pattern: /真武\s*810\s*E|PPU[-_ ]?ZW\s*810\s*E|\bGP7V\b/i, fp16: 123, fp8: null, source: 'admin-ppt-2026-12-16', confidence: 'rated-unverified' },
+  { pattern: /真武\s*810\s*E|PPU[-_ ]?ZW\s*810\s*E|\bGP7V\b/i, fp16: 123, fp8: null, source: 'official-2026-12-17', confidence: 'verified' },
 ];
 // 拍板：所有 GPU 峰值都要有 source/confidence 元数据（已有显式值保留，其余给默认 vendor-spec/rated）。
-// GP7V 的 123 只有管理员 PPT 一个来源，confidence 标 rated-unverified（不宣称已验证）。
+// GP7V 123 已于 2026-12-17 由管理员确认为官方规格（source=official-2026-12-17, confidence=verified）。
 for (const e of GPU_PEAK_FLOPS) {
   if (!e.source) e.source = 'vendor-spec';
   if (!e.confidence) e.confidence = 'rated';
@@ -114,15 +114,22 @@ const inFlight = new Map();
  *   · 其它 dtype（fp4/fp32 等表里没有对应峰值列）→ null
  *   · 未知 GPU 型号 → null（不猜）
  */
+// 阿里云配额里的 GPU 代号（非市场名）→ 峰值表可识别的名称；仅在查不到峰值时兜底，不改 quota 原始字段/优先级判定。
+const PEAK_GPU_ALIASES = { GU7E: 'A100-80G', GU8IS: 'L20' };
+
 export function lookupPeakInfo(gpuName, dtype = 'fp16') {
   if (typeof gpuName !== 'string' || !gpuName) return { tflops: null, source: null, confidence: null };
   const dt = String(dtype || 'fp16').trim().toLowerCase();
-  for (const e of GPU_PEAK_FLOPS) {
-    if (!e.pattern.test(gpuName)) continue;
-    let tflops = null;
-    if (dt === 'fp8') tflops = e.fp8 ?? null;
-    else if (dt === '' || dt === 'fp16' || dt === 'bf16' || dt === 'bfloat16' || dt === 'float16' || dt === 'half') tflops = e.fp16 ?? null;
-    return { tflops, source: e.source || null, confidence: e.confidence || null };
+  const alias = PEAK_GPU_ALIASES[String(gpuName).trim().toUpperCase()];
+  const candidates = alias ? [gpuName, alias] : [gpuName];
+  for (const name of candidates) {
+    for (const e of GPU_PEAK_FLOPS) {
+      if (!e.pattern.test(name)) continue;
+      let tflops = null;
+      if (dt === 'fp8') tflops = e.fp8 ?? null;
+      else if (dt === '' || dt === 'fp16' || dt === 'bf16' || dt === 'bfloat16' || dt === 'float16' || dt === 'half') tflops = e.fp16 ?? null;
+      return { tflops, source: e.source || null, confidence: e.confidence || null };
+    }
   }
   return { tflops: null, source: null, confidence: null };
 }

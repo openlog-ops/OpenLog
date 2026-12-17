@@ -219,8 +219,8 @@ describe('B 批：MFU 元数据 / >100 / 合成基准（路由）', () => {
       expect(b.flags).toContain('MFU_GT_100');
       expect(b.caveat).toBeTruthy();
       expect(b.achievedTflops).toBe(144);
-      expect(b.peakSource).toBe('admin-ppt-2026-12-16');
-      expect(b.peakConfidence).toBe('rated-unverified');
+      expect(b.peakSource).toBe('official-2026-12-17');
+      expect(b.peakConfidence).toBe('verified');
       expect(b.synthetic).toBe(true);
       expect(b.syntheticLabel).toBe('合成基准（非真实训练）');
     } finally { await h.close(); }

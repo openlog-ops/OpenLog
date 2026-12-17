@@ -102,17 +102,25 @@ export function _resetQuotaGpuTypeCacheForTests() {
  * 优先级：显式 env 覆盖（测试/运维）→ 映射 env → PAI ListQuotas 缓存 → ''（未知）。
  * 未知由 priorityApplicable 按旧行为 GP7V 兼容处理（不误伤旧部署）。
  */
+// 配额 gpuType 代号 → 可读/峰值表可识别的规格名（不动 priorityApplicable：GU7E/GU8IS 仍非 GP7V）
+const QUOTA_GPU_TYPE_ALIASES = { GU7E: 'A100-80G', GU8IS: 'L20' };
+function normalizeQuotaGpuTypeName(raw) {
+  const v = String(raw || '').trim();
+  if (!v) return '';
+  return QUOTA_GPU_TYPE_ALIASES[v.toUpperCase()] || v;
+}
+
 export async function resolveQuotaGpuType({ quotaId, env = process.env, timeoutMs = 5000 } = {}) {
   const id = String(quotaId || '').trim();
   const mapRaw = String(env?.OPENLOG_PAI_QUOTA_GPU_TYPE_MAP || '').trim();
   if (mapRaw) {
     try {
       const map = JSON.parse(mapRaw);
-      if (id && map && typeof map === 'object' && map[id]) return String(map[id]);
+      if (id && map && typeof map === 'object' && map[id]) return normalizeQuotaGpuTypeName(map[id]);
     } catch { /* 非法 map 忽略 */ }
   }
   const explicit = String(env?.OPENLOG_PAI_QUOTA_GPU_TYPE || '').trim();
-  if (explicit) return explicit;
+  if (explicit) return normalizeQuotaGpuTypeName(explicit);
   if (!id) return '';
   const cached = gpuTypeCache.get(id);
   if (cached && Date.now() - cached.at < GPU_TYPE_CACHE_TTL_MS) return cached.gpuType;
@@ -127,7 +135,12 @@ export async function resolveQuotaGpuType({ quotaId, env = process.env, timeoutM
     });
     if (r?.ok && Array.isArray(r.quotas)) {
       const q = r.quotas.find((x) => x && x.quotaId === id);
-      const gpuType = q?.gpuType || '';
+      const rawCode = String(q?.gpuType || '').trim();
+      const spec = String(q?.gpuSpec || '').trim();
+      // 优先用明确规格（A100-80G）；只有代号时按已知别名（GU8IS→L20）兜底；GP7V 保持 GP7V。
+      let gpuType = normalizeQuotaGpuTypeName(rawCode);
+      if (spec && spec !== rawCode) gpuType = normalizeQuotaGpuTypeName(spec);
+      else if (!gpuType && spec) gpuType = normalizeQuotaGpuTypeName(spec);
       gpuTypeCache.set(id, { gpuType, at: Date.now() });
       return gpuType;
     }

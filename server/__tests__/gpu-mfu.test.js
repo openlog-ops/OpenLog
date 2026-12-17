@@ -523,12 +523,22 @@ describe('GPU 峰值来源/置信度（B 批）', () => {
       expect(typeof e.source).toBe('string');
       expect(e.source.length).toBeGreaterThan(0);
       expect(typeof e.confidence).toBe('string');
-      expect(['rated', 'rated-unverified']).toContain(e.confidence);
+      expect(['rated', 'rated-unverified', 'verified']).toContain(e.confidence);
     }
-    expect(lookupPeakInfo('GP7V', 'bf16')).toEqual({ tflops: 123, source: 'admin-ppt-2026-12-16', confidence: 'rated-unverified' });
+    expect(lookupPeakInfo('GP7V', 'bf16')).toEqual({ tflops: 123, source: 'official-2026-12-17', confidence: 'verified' });
     expect(lookupPeakInfo('NVIDIA L20', 'fp8')).toEqual({ tflops: 239, source: 'admin-spec-2026-12-16', confidence: 'rated' });
     expect(lookupPeakInfo('A100')).toEqual({ tflops: 312, source: 'vendor-spec', confidence: 'rated' });
-    expect(lookupPeakInfo('GP7V', 'fp8')).toEqual({ tflops: null, source: 'admin-ppt-2026-12-16', confidence: 'rated-unverified' });
+    expect(lookupPeakInfo('GP7V', 'fp8')).toEqual({ tflops: null, source: 'official-2026-12-17', confidence: 'verified' });
     expect(lookupPeakInfo('unknown-gpu')).toEqual({ tflops: null, source: null, confidence: null });
+  });
+});
+
+describe('T3：配额代号 GU7E/GU8IS → 峰值（A100/L20）', () => {
+  it('lookupPeakInfo 对代号兜底：GU7E→A100(312)、GU8IS→L20(119.5 / fp8 239)', () => {
+    expect(lookupPeakInfo('GU7E', 'bf16')).toEqual({ tflops: 312, source: 'vendor-spec', confidence: 'rated' });
+    expect(lookupPeakInfo('GU8IS', 'bf16')).toEqual({ tflops: 119.5, source: 'admin-spec-2026-12-16', confidence: 'rated' });
+    expect(lookupPeakInfo('GU8IS', 'fp8').tflops).toBe(239);
+    expect(lookupPeakTflops('GU7E', 'bf16')).toBe(312);
+    expect(lookupPeakTflops('GU8IS', 'bf16')).toBe(119.5);
   });
 });

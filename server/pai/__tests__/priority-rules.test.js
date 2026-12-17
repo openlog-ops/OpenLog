@@ -108,3 +108,15 @@ describe('★ priorityApplicableForSnapshot（配额已配置但 gpuType 未知 
     expect(r.message).toContain('无法确认当前配额机型');
   });
 });
+
+describe('T3：resolveQuotaGpuType 代号归一化（不动 priorityApplicable）', () => {
+  it('env map 的 GU7E→A100-80G、GU8IS→L20；GU7E/GU8IS 仍非 GP7V（P0/P2 继续拒绝）', async () => {
+    process.env.OPENLOG_PAI_QUOTA_GPU_TYPE_MAP = JSON.stringify({ 'q-a100': 'GU7E', 'q-l20': 'GU8IS' });
+    expect(await resolveQuotaGpuType({ quotaId: 'q-a100' })).toBe('A100-80G');
+    expect(await resolveQuotaGpuType({ quotaId: 'q-l20' })).toBe('L20');
+    expect(priorityApplicable('GU7E')).toBe(false);
+    expect(priorityApplicable('GU8IS')).toBe(false);
+    expect(priorityApplicableForSnapshot({ quotaId: 'q-a100', gpuType: 'A100-80G' })).toBe(false);
+    expect(priorityApplicableForSnapshot({ quotaId: 'q-l20', gpuType: 'L20' })).toBe(false);
+  });
+});

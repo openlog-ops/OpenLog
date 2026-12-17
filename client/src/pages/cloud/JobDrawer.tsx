@@ -115,12 +115,14 @@ function MfuMetrics({ mfu, showStageMeta = false, collapseDetails = false, infer
 }) {
   const mfuOver100 = Boolean(mfu.flags?.includes('MFU_GT_100'));
   const refOnly = Boolean(mfu.mfuReferenceOnly);
-  const peakSrcText = mfu.peakSource === 'admin-ppt-2026-12-16' ? '管理员 PPT（2026-12-16）'
-    : mfu.peakSource === 'admin-spec-2026-12-16' ? '管理员规格表（2026-12-16）'
-      : mfu.peakSource === 'vendor-spec' ? '厂商规格'
-        : (mfu.peakSource || '来源未知');
-  const peakConfText = mfu.peakConfidence === 'rated-unverified' ? '待官方复核'
-    : mfu.peakConfidence === 'rated' ? '额定' : '';
+  const peakSrcText = mfu.peakSource === 'official-2026-12-17' ? '官方规格（2026-12-17）'
+    : mfu.peakSource === 'admin-ppt-2026-12-16' ? '管理员 PPT（2026-12-16）'
+      : mfu.peakSource === 'admin-spec-2026-12-16' ? '管理员规格表（2026-12-16）'
+        : mfu.peakSource === 'vendor-spec' ? '厂商规格'
+          : (mfu.peakSource || '来源未知');
+  const peakConfText = mfu.peakConfidence === 'verified' ? '已验证'
+    : mfu.peakConfidence === 'rated-unverified' ? '待官方复核'
+      : mfu.peakConfidence === 'rated' ? '额定' : '';
   const mfuCorrected = mfu.mfu != null ? Math.round(mfu.mfu * 5.875 / 6 * 100) / 100 : null;
   const calLabel = refOnly
     ? '全参等效参考（非实际 MFU，不用于排序/告警/KPI）'
