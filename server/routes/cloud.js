@@ -36,7 +36,7 @@ import { compareAllocations, modelFacts, explainAllocation } from '../pai/alloca
 import { getJob, getJobEvents, getJobMetrics, stopJob, getJobPagedLogs, getPodLogs, listJobs } from '../pai/dlc.js';
 import { evaluateTrainingMfu, inferTrainingMode } from '../pai/training-mfu.js';
 import { fetchMfuHistory } from '../pai/mfu-history.js';
-import { recordMfuStatus, getMfuStatus, loadMfuStatuses } from '../pai/mfu-status-cache.js';
+import { recordMfuStatus, getMfuStatusInfo, loadMfuStatuses } from '../pai/mfu-status-cache.js';
 import { createJobLogCache, DEFAULT_JOB_LOG_CACHE_TTL_MS, DEFAULT_JOB_LOG_RATE_LIMIT_BACKOFF_MS, DEFAULT_JOB_LOG_CACHE_MAX_ENTRIES } from '../pai/job-log-cache.js';
 import { resolveQuotaGpuType } from '../pai/priority-rules.js';
 import { operateNode, NODE_OPERATIONS, explainNodeOpError } from '../pai/node-ops.js';
@@ -1249,7 +1249,10 @@ export default function createCloudRouter({ ensureSettings, saveSettings, getTsd
     if (req.body?.explain !== true) return res.json(comparison);
     if (entry.demo) return res.json({ ...comparison, explanation:'演示模式仅展示本地规则结果，未请求模型。' });
     try { return res.json({ ...comparison, explanation:await explainAllocation(ensureSettings(), modelFacts(entry.data,comparison)) }); }
-    catch { return res.status(502).json({ error: '模型未配置、超时或未返回解读。本地规则方案仍然可用。' }); }
+    catch (err) {
+      if (err?.code === 'MODEL_NOT_CONFIGURED') return res.status(400).json({ ok: false, code: err.code, error: `${err.message} 本地规则方案仍然可用。` });
+      return res.status(502).json({ error: '模型未配置、超时或未返回解读。本地规则方案仍然可用。' });
+    }
   });
 
   router.post('/api/cloud/aliyun/allocation-plan', async (req, res) => {
@@ -1908,7 +1911,8 @@ export default function createCloudRouter({ ensureSettings, saveSettings, getTsd
         quotaId: rq.quotaId,
         synthetic: /(?:probe-mlp|mfu-probe)/i.test(`${w.id || ''} ${w.name || ''}`),
         inferred: inferTrainingMode({ displayName: String(w.name || '') }),
-        mfuStatus: getMfuStatus(String(w.id || '')),
+        mfuStatus: getMfuStatusInfo(String(w.id || ''))?.status ?? null,
+        mfuRef: getMfuStatusInfo(String(w.id || ''))?.mfuRef ?? null,
       }))
       .sort((a, b) => (a.type === 'dlc' ? 0 : 1) - (b.type === 'dlc' ? 0 : 1) || a.id.localeCompare(b.id));
     res.json({ ok: true, quotaId: rq.quotaId, workloads, complete: r.complete, fetchedAt: new Date().toISOString() });
@@ -1954,7 +1958,8 @@ export default function createCloudRouter({ ensureSettings, saveSettings, getTsd
         finishedAt: j.GmtFinishTime || null,
         synthetic: /(?:probe-mlp|mfu-probe)/i.test(`${j.JobId || ''} ${j.DisplayName || ''}`),
         inferred: inferTrainingMode({ displayName: String(j.DisplayName || '') }),
-        mfuStatus: getMfuStatus(String(j.JobId || j.id || '')),
+        mfuStatus: getMfuStatusInfo(String(j.JobId || j.id || ''))?.status ?? null,
+        mfuRef: getMfuStatusInfo(String(j.JobId || j.id || ''))?.mfuRef ?? null,
       }))
       .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')) || a.id.localeCompare(b.id));
     const totalCount = Number.isFinite(Number(r.totalCount)) ? Number(r.totalCount) : jobs.length;

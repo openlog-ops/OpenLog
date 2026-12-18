@@ -43,6 +43,9 @@ export interface JobMfu {
   peakTflops?: number | null;
   peakSource?: string | null;
   peakConfidence?: string | null;
+  peakDense?: boolean | null;
+  peakSourceVersion?: string | null;
+  peakUpdatedAt?: string | null;
   achievedTflops?: number | null;
   flags?: string[];
   caveat?: string | null;
@@ -117,13 +120,18 @@ function MfuMetrics({ mfu, showStageMeta = false, collapseDetails = false, infer
   const mfuOver100 = Boolean(mfu.flags?.includes('MFU_GT_100'));
   const refOnly = Boolean(mfu.mfuReferenceOnly);
   const peakSrcText = mfu.peakSource === 'official-2026-12-17' ? '官方规格（2026-12-17）'
-    : mfu.peakSource === 'admin-ppt-2026-12-16' ? '管理员 PPT（2026-12-16）'
-      : mfu.peakSource === 'admin-spec-2026-12-16' ? '管理员规格表（2026-12-16）'
-        : mfu.peakSource === 'vendor-spec' ? '厂商规格'
-          : (mfu.peakSource || '来源未知');
+    : mfu.peakSource === 'nvidia-a100-datasheet' ? 'NVIDIA 官方规格'
+      : mfu.peakSource === 'unverified-public' ? '待核实公开资料（待 NVIDIA 官方复核）'
+        : mfu.peakSource === 'admin-ppt-2026-12-16' ? '历史管理员 PPT（2026-12-16）'
+          : mfu.peakSource === 'vendor-spec' ? '厂商规格'
+            : (mfu.peakSource || '来源未知');
   const peakConfText = mfu.peakConfidence === 'verified' ? '已验证'
-    : mfu.peakConfidence === 'rated-unverified' ? '待官方复核'
-      : mfu.peakConfidence === 'rated' ? '额定' : '';
+    : mfu.peakConfidence === 'official-series' ? '官方系列（具体 SKU 待确认）'
+      : mfu.peakConfidence === 'rated-unverified' ? '待官方复核'
+        : mfu.peakConfidence === 'rated' ? '额定' : '';
+  const peakMetaSuffix = mfu.peakSource
+    ? `（${peakSrcText}${peakConfText ? `，${peakConfText}` : ''}，${mfu.peakDense === false ? '非稠密' : '稠密（dense）'}${mfu.peakSourceVersion ? `，版本：${mfu.peakSourceVersion}` : ''}${mfu.peakUpdatedAt ? `，更新：${mfu.peakUpdatedAt}` : ''}）`
+    : '';
   const mfuCorrected = mfu.mfu != null ? Math.round(mfu.mfu * 5.875 / 6 * 100) / 100 : null;
   const calLabel = refOnly
     ? '全参等效参考（非实际 MFU，不用于排序/告警/KPI）'
@@ -148,11 +156,11 @@ function MfuMetrics({ mfu, showStageMeta = false, collapseDetails = false, infer
       {mfu.available && mfu.mfu != null && (
         mfu.mfuCaliber === 'flops' ? (
           <p className="text-[10px] text-dark-500">
-            FLOPs 口径 · flops {mfu.flopsSamples ?? 0}/{mfu.samples ?? 0} 样本 · flops_source {mfu.flopsSource || '未提供'} · 峰值 {mfu.peakTflops ?? '—'} TFLOPS{mfu.peakSource ? `（${peakSrcText}${peakConfText ? `，${peakConfText}` : ''}）` : ''}
+            FLOPs 口径 · flops {mfu.flopsSamples ?? 0}/{mfu.samples ?? 0} 样本 · flops_source {mfu.flopsSource || '未提供'} · 峰值 {mfu.peakTflops ?? '—'} TFLOPS{peakMetaSuffix}
           </p>
         ) : (
           <p className="text-[10px] text-dark-500">
-            训练 6× 公式 · 峰值 {mfu.peakTflops ?? '—'} TFLOPS{mfu.peakSource ? `（${peakSrcText}${peakConfText ? `，${peakConfText}` : ''}）` : ''} · dtype {mfu.dtype ? mfu.dtype : '未知（按 bf16 峰值算）'} · P {mfu.paramsActiveB ?? '—'} B（
+            训练 6× 公式 · 峰值 {mfu.peakTflops ?? '—'} TFLOPS{peakMetaSuffix} · dtype {mfu.dtype ? mfu.dtype : '未知（按 bf16 峰值算）'} · P {mfu.paramsActiveB ?? '—'} B（
             {mfu.paramsSource === 'line' ? '日志行内 params_active' : mfu.paramsSource === 'table' ? '模型参数表' : mfu.paramsSource === 'name' ? '模型名解析' : '未知来源'}）
           </p>
         )

@@ -43,7 +43,12 @@ const GPU_PEAK_FLOPS = [
   { pattern: /H200/i, fp16: 989, fp8: 1979 },
   { pattern: /H100/i, fp16: 989, fp8: 1979 },
   { pattern: /H800/i, fp16: 989, fp8: 1979 },
-  { pattern: /A100/i, fp16: 312, fp8: null },
+  /**
+   * NVIDIA A100-80G SXM4 官方 Data Sheet：BF16/FP16 Tensor Core 312 TFLOPS（dense；624 sparse）；A100 无 FP8。
+   * 精确 SKU 才标 verified；泛 A100（PCIe/40G 等 SKU 可能不同）只标官方系列、具体 SKU 待确认，不标 verified。
+   */
+  { pattern: /A100[-_ ]?80G(?:B)?\b|A100.*SXM4.*80/i, fp16: 312, fp8: null, source: 'nvidia-a100-datasheet', confidence: 'verified', sourceVersion: 'NVIDIA A100 Tensor Core GPU Data Sheet（A100-80GB SXM4）', updatedAt: '2026-12-18', dense: true },
+  { pattern: /A100/i, fp16: 312, fp8: null, source: 'nvidia-a100-datasheet', confidence: 'official-series', sourceVersion: 'NVIDIA A100 Tensor Core GPU Data Sheet（A100 系列，具体 SKU 待确认）', updatedAt: '2026-12-18', dense: true },
   { pattern: /L40S/i, fp16: 362, fp8: 733 },
   { pattern: /L40\b/i, fp16: 181, fp8: 362 },
   { pattern: /A6000/i, fp16: 154.8, fp8: null },
@@ -53,14 +58,12 @@ const GPU_PEAK_FLOPS = [
   { pattern: /V100/i, fp16: 125, fp8: null },
   { pattern: /H20/i, fp16: 148, fp8: 296 },
   /**
-   * NVIDIA L20（管理员 2026-12-16 提供官方规格表；只填**稠密 Dense** 值）：
-   *   INT4 478 TOPS（稀疏 956）、INT8 239 TOPS（稀疏 478）、**FP8 239 TFLOPS（稀疏 478）**、
-   *   **FP16/BF16 119.5 TFLOPS（Tensor Core；稀疏 239；CUDA 矢量 FP16 59.8 不算）**、
-   *   TF32 59.8、FP32 59.8、FP64 ~0.93。
-   * 注意：不填稀疏值、不填 INT8，别把 239（FP8/INT8）当 BF16；BF16 稠密=119.5。
+   * NVIDIA L20：只填**稠密 Dense** 值，数值保留（FP16/BF16 119.5 TFLOPS、FP8 239 TFLOPS；不使用稀疏/INT8）。
+   * 来源：待核实公开资料（source=unverified-public）；未找到 NVIDIA 官方 L20 独立 Data Sheet，
+   * confidence=rated-unverified（待官方复核），不标 verified/official；后续获得官方 PDF 再升级并记录 URL/日期。
    * pattern 用词边界防止匹配 L200 等其它型号。
    */
-  { pattern: /NVIDIA\s*L20\b|(?:^|[^A-Za-z0-9])L20\b/i, fp16: 119.5, fp8: 239, source: 'admin-spec-2026-12-16', confidence: 'rated' },
+  { pattern: /NVIDIA\s*L20\b|(?:^|[^A-Za-z0-9])L20\b/i, fp16: 119.5, fp8: 239, source: 'unverified-public', confidence: 'rated-unverified', sourceVersion: '待核实公开资料（未找到 NVIDIA 官方 L20 独立 Data Sheet）', updatedAt: '2026-12-18', dense: true },
   /**
    * 真武 810E（平台字段 gpuType=GP7V；作业日志里的设备名是 PPU-ZW810E）
    * = 阿里云 **PPU 1.1**（管理员 2026-12-16 确认）。
@@ -71,13 +74,14 @@ const GPU_PEAK_FLOPS = [
    * 注意：61.5 是 TP32、246 是 INT8 —— **都不能当 BF16**；FP8/FP4 无值 → fp8 保持 null（不填）。
    * MFU 用 BF16/FP16 稠密峰值 123 TFLOPS。
    */
-  { pattern: /真武\s*810\s*E|PPU[-_ ]?ZW\s*810\s*E|\bGP7V\b/i, fp16: 123, fp8: null, source: 'official-2026-12-17', confidence: 'verified' },
+  { pattern: /真武\s*810\s*E|PPU[-_ ]?ZW\s*810\s*E|\bGP7V\b/i, fp16: 123, fp8: null, source: 'official-2026-12-17', confidence: 'verified', sourceVersion: '阿里云 PPU 1.1 官方规格（123 TFLOPS 稠密）', updatedAt: '2026-12-17', dense: true },
 ];
 // 拍板：所有 GPU 峰值都要有 source/confidence 元数据（已有显式值保留，其余给默认 vendor-spec/rated）。
 // GP7V 123 已于 2026-12-17 由管理员确认为官方规格（source=official-2026-12-17, confidence=verified）。
 for (const e of GPU_PEAK_FLOPS) {
   if (!e.source) e.source = 'vendor-spec';
   if (!e.confidence) e.confidence = 'rated';
+  if (e.dense === undefined) e.dense = true; // 表中全部是稠密（dense）峰值；不混用 sparse
 }
 
 /** 单次差分窗口的上下限：过大丢弃旧窗口，过小视为无效采样 */
@@ -118,7 +122,8 @@ const inFlight = new Map();
 const PEAK_GPU_ALIASES = { GU7E: 'A100-80G', GU8IS: 'L20' };
 
 export function lookupPeakInfo(gpuName, dtype = 'fp16') {
-  if (typeof gpuName !== 'string' || !gpuName) return { tflops: null, source: null, confidence: null };
+  const emptyPeak = { tflops: null, source: null, confidence: null, dense: null, sourceVersion: null, updatedAt: null };
+  if (typeof gpuName !== 'string' || !gpuName) return { ...emptyPeak };
   const dt = String(dtype || 'fp16').trim().toLowerCase();
   const alias = PEAK_GPU_ALIASES[String(gpuName).trim().toUpperCase()];
   const candidates = alias ? [gpuName, alias] : [gpuName];
@@ -128,10 +133,10 @@ export function lookupPeakInfo(gpuName, dtype = 'fp16') {
       let tflops = null;
       if (dt === 'fp8') tflops = e.fp8 ?? null;
       else if (dt === '' || dt === 'fp16' || dt === 'bf16' || dt === 'bfloat16' || dt === 'float16' || dt === 'half') tflops = e.fp16 ?? null;
-      return { tflops, source: e.source || null, confidence: e.confidence || null };
+      return { tflops, source: e.source || null, confidence: e.confidence || null, dense: e.dense === true, sourceVersion: e.sourceVersion || null, updatedAt: e.updatedAt || null };
     }
   }
-  return { tflops: null, source: null, confidence: null };
+  return { ...emptyPeak };
 }
 
 /**

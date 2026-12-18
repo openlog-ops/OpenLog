@@ -81,6 +81,7 @@ import { ensureUserSchema, bootstrapFirstAdmin } from './auth/users.js';
 import { isLoopbackAddress } from './security/loopback.js';
 import { migrateWatchSourceFields } from './settings-migrations.js';
 import { initDb, getDb, getDbType, getDbInfo, getRawDb, getSqlitePath, getKv, setKv, readKvFresh, setKvStrict, insertLogRecord, upsertMachine, getAlertConfig, closeDb, pruneOldRecords, checkpoint, ensureBuiltinSkills, isDbReady, setSlowQuerySink } from './db/index.js';
+import { resolveModelConfig } from './model-config.js';
 import { BUILTIN_SKILLS } from './default-skills.js';
 import { resolveDockerTransport } from './docker-transport.js';
 import { getRemoteMfu } from './gpu-mfu.js';
@@ -1065,8 +1066,9 @@ app.use((req, res, next) => {
 const DEFAULT_LOG_PATH = process.env.LOG_PATH || path.join(os.homedir(), 'logs');
 const defaultSettings = {
   openaiApiKey: process.env.OPENAI_API_KEY || '',
-  openaiBaseUrl: process.env.OPENAI_BASE_URL || 'http://localhost:11434/v1',
-  model: process.env.MODEL || 'qwen3.5:9b',
+  // 模型服务必须显式配置（baseUrl + model）；不预置 localhost / qwen 默认，未配置时 AI 入口不发起出站请求
+  openaiBaseUrl: process.env.OPENAI_BASE_URL || '',
+  model: process.env.MODEL || '',
   logPath: DEFAULT_LOG_PATH,
   watchFiles: '*.log',
   refreshInterval: '5000',
@@ -1169,7 +1171,7 @@ let settings = null;
  * 曾经踩过：模块顶层有一句 `applyAcceleratorResourceKeys(ensureSettings()?...)`，
  * 它在 `initDatabase()` 之前执行。那时 `getDb()` 抛错 → `loadSettings()` 返回 null
  * → `settings = defaultSettings` 被永久锁死；等 DB 起来后 `if (!settings)` 不再进入，
- * 于是**每次启动都用默认值**（Ollama 的 localhost:11434），用户手填的中转站地址
+ * 历史教训：此前每次启动都用 Ollama 本地默认值，用户手填的中转站地址
  * 在内存里被覆盖 —— 表现为「配置又没了、默认总跑到 ollama」。
  *
  * 现在：DB 未就绪时返回一份**临时副本**（不赋值给模块变量），等就绪后正常加载。
@@ -1955,31 +1957,20 @@ async function runAnalysis(errorLog, source) {
   const sourceId = source?.id || 'default';
   console.log(`[${sourceId}] 🤖 开始分析: ${errorLog.message.slice(0, 80)}`);
 
-  const apiKey = ensureSettings().openaiApiKey;
-  const baseUrl = ensureSettings().openaiBaseUrl || 'http://localhost:11434/v1';
-  const model = ensureSettings().model;
-  const isLocalModel = baseUrl.includes('localhost') || baseUrl.includes('127.0.0.1') || baseUrl.includes('0.0.0.0');
-
-  if (!apiKey && !isLocalModel) {
+  const cfg = resolveModelConfig(ensureSettings(), { requireApiKey: true });
+  if (!cfg.ok) {
+    console.log(`[${sourceId}] 模型未配置，跳过自动分析（本次不生成，不自动重试）`);
     broadcast({
       type: 'ai_analysis',
       status: 'skipped',
-      message: '未配置 LLM，无法自动分析。请在设置页面配置 API Key。',
+      code: cfg.code,
+      message: `${cfg.error} 本次不生成，不自动重试。`,
       log: errorLog,
       sourceId
     });
     return;
   }
-  if (!model) {
-    broadcast({
-      type: 'ai_analysis',
-      status: 'skipped',
-      message: '未配置 LLM 模型，无法自动分析。',
-      log: errorLog,
-      sourceId
-    });
-    return;
-  }
+  const { apiKey, baseUrl, model } = cfg;
 
   // 通知前端：分析开始
   console.log(`[${sourceId}] 📡 调用 LLM: ${model}`);
@@ -3605,16 +3596,15 @@ async function handleAIShellWebSocket(ws, serverId) {
 
   /** 调用 LLM（流式，把增量推给前端作为「思考中」预览） */
   const callModel = async (messages, signal, taskId) => {
-    const s = ensureSettings();
-    const apiKey = s.openaiApiKey;
-    const baseUrl = s.openaiBaseUrl || 'http://localhost:11434/v1';
-    const model = s.model || 'qwen3.5:9b';
-    const isLocalModel = /localhost|127\.0\.0\.1|0\.0\.0\.0/.test(baseUrl);
-
-    if (!apiKey && !isLocalModel) {
-      throw new Error('未配置 LLM API Key。请在设置页面配置。');
+    const cfg = resolveModelConfig(ensureSettings(), { requireApiKey: true });
+    if (!cfg.ok) {
+      const err = new Error(cfg.error);
+      err.code = cfg.code;
+      err.missing = cfg.missing;
+      throw err;
     }
-
+    const { apiKey, baseUrl, model } = cfg;
+    
     const OpenAI = (await import('openai')).default;
     const openai = new OpenAI({ apiKey: apiKey || 'ollama', baseURL: baseUrl });
     const stream = await openai.chat.completions.create({
@@ -3716,9 +3706,13 @@ async function handleAIShellWebSocket(ws, serverId) {
         try {
           const s = ensureSettings();
           const lp = await import('./llm-provider.js');
-          const baseUrl = lp.normalizeBaseUrl(s.openaiBaseUrl || 'http://localhost:11434/v1');
-          const probed = await lp.probeModelWindowCached(baseUrl, s.openaiApiKey, s.model);
-          // 探测不到（部分离线引擎不暴露窗口）→ 用用户在设置里配的窗口兜底
+          const cfg0 = resolveModelConfig(s, { requireApiKey: false });
+          let probed = null;
+          if (cfg0.ok) {
+            const baseUrl = lp.normalizeBaseUrl(cfg0.baseUrl);
+            probed = await lp.probeModelWindowCached(baseUrl, s.openaiApiKey, cfg0.model);
+          }
+          // 探测不到（部分离线引擎不暴露窗口）或模型未配置 → 用用户在设置里配的窗口兜底；未配置时不发出站请求
           const configured = Number(s.assistantContext?.windowTokens) || 0;
           windowTokens = probed || configured || undefined;
           if (windowTokens) console.log(`[AIShell] 模型窗口 ${windowTokens} tokens（${probed ? '探测' : '配置'}）`);

@@ -239,6 +239,9 @@ function emptyEval(opts = {}) {
     peakTflops: null,
     peakSource: null,
     peakConfidence: null,
+    peakDense: null,
+    peakSourceVersion: null,
+    peakUpdatedAt: null,
     achievedTflops: null,
     flags: [],
     caveat: null,
@@ -358,7 +361,7 @@ function evaluateStage(groupSamples, opts = {}, ctx = {}) {
   // 部分有 flops、部分没有时不逐样本混用两个公式（覆盖度在 flopsCoverage 标出）。
   const path = flopsCount === validCount ? 'flops' : '6p';
   const flopsCoverage = Math.round((flopsCount / validCount) * 100) / 100;
-  const metaOut = { cards: null, model: null, dtype: '', params: null, peakTflops: null, peakSource: null, peakConfidence: null };
+  const metaOut = { cards: null, model: null, dtype: '', params: null, peakTflops: null, peakSource: null, peakConfidence: null, peakDense: null, peakSourceVersion: null, peakUpdatedAt: null };
   const mfuList = [];
   const achievedList = [];
   const missSet = new Set();
@@ -396,6 +399,9 @@ function evaluateStage(groupSamples, opts = {}, ctx = {}) {
         metaOut.peakTflops = r.peak;
         metaOut.peakSource = r.peakInfo.source;
         metaOut.peakConfidence = r.peakInfo.confidence;
+        metaOut.peakDense = r.peakInfo.dense ?? null;
+        metaOut.peakSourceVersion = r.peakInfo.sourceVersion ?? null;
+        metaOut.peakUpdatedAt = r.peakInfo.updatedAt ?? null;
       }
       metaOut.dtype = metaOut.dtype || r.dtype;
     }
@@ -418,6 +424,9 @@ function evaluateStage(groupSamples, opts = {}, ctx = {}) {
     peakTflops: metaOut.peakTflops,
     peakSource: metaOut.peakSource,
     peakConfidence: metaOut.peakConfidence,
+    peakDense: metaOut.peakDense,
+    peakSourceVersion: metaOut.peakSourceVersion,
+    peakUpdatedAt: metaOut.peakUpdatedAt,
     flopsSource: flopsSources.size === 0 ? null : (flopsSources.size === 1 ? [...flopsSources][0] : 'mixed'),
     flopsSamples: flopsCount,
     flopsCoverage,

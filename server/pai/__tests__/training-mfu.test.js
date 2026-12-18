@@ -141,8 +141,9 @@ describe('MFU 元数据 / >100 / 合成基准（B 批）', () => {
   it('L20 结果带 peakSource/peakConfidence/achievedTflops；普通结果 flags 空、caveat null', () => {
     const ev = evaluateTrainingMfu({ samples: [{ step: 1, tokens: 1000, seconds: 2, cards: 1, model: 'qwen3.6-35b-a3b', dtype: 'bf16' }], gpuName: 'NVIDIA L20' });
     expect(ev.available).toBe(true);
-    expect(ev.peakSource).toBe('admin-spec-2026-12-16');
-    expect(ev.peakConfidence).toBe('rated');
+    expect(ev.peakSource).toBe('unverified-public');
+    expect(ev.peakConfidence).toBe('rated-unverified');
+      expect(ev.peakDense).toBe(true);
     expect(ev.achievedTflops).toBe(9);
     expect(ev.flags).toEqual([]);
     expect(ev.caveat).toBeNull();

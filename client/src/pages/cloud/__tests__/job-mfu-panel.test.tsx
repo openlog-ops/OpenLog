@@ -105,3 +105,30 @@ describe('JobMfuPanel（C2）', () => {
     expect(container!.querySelector('[data-testid="job-mfu-value"]')).toBeNull();
   });
 });
+
+describe('B：峰值来源/标注（A100/L20/稠密/版本/更新时间）', () => {
+  it('A100 精确 SKU：NVIDIA 官方规格/已验证/稠密/版本/更新时间可见', async () => {
+    await renderProps({ loading: false, error: '', mfu: {
+      ...base, peakTflops: 312, peakSource: 'nvidia-a100-datasheet', peakConfidence: 'verified', peakDense: true,
+      peakSourceVersion: 'NVIDIA A100 Tensor Core GPU Data Sheet（A100-80GB SXM4）', peakUpdatedAt: '2026-12-18',
+    } });
+    const txt = container!.textContent || '';
+    expect(txt).toContain('NVIDIA 官方规格');
+    expect(txt).toContain('已验证');
+    expect(txt).toContain('稠密（dense）');
+    expect(txt).toContain('版本：NVIDIA A100 Tensor Core GPU Data Sheet（A100-80GB SXM4）');
+    expect(txt).toContain('更新：2026-12-18');
+  });
+  it('L20：待核实公开资料/待官方复核，不出现已验证；仍标稠密', async () => {
+    await renderProps({ loading: false, error: '', mfu: {
+      ...base, peakTflops: 119.5, peakSource: 'unverified-public', peakConfidence: 'rated-unverified', peakDense: true,
+      peakSourceVersion: '待核实公开资料（未找到 NVIDIA 官方 L20 独立 Data Sheet）', peakUpdatedAt: '2026-12-18',
+    } });
+    const txt = container!.textContent || '';
+    expect(txt).toContain('待核实公开资料（待 NVIDIA 官方复核）');
+    expect(txt).toContain('待官方复核');
+    expect(txt).not.toContain('已验证');
+    expect(txt).not.toContain('NVIDIA 官方规格；');
+    expect(txt).toContain('稠密（dense）');
+  });
+});

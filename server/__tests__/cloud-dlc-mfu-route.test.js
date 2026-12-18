@@ -25,7 +25,7 @@ vi.mock('../pai/quota.js', () => ({
   listQuotaWorkloads: mocks.listQuotaWorkloads, listQuotas: mocks.listQuotas,
 }));
 
-import { _clearMfuStatusCache, configureMfuStatusPersistence, MFU_STATUS_KV_KEY } from '../pai/mfu-status-cache.js';
+import { _clearMfuStatusCache, configureMfuStatusPersistence, recordMfuStatus, MFU_STATUS_KV_KEY } from '../pai/mfu-status-cache.js';
 import createCloudRouter from '../routes/cloud.js';
 
 const store = { cloudAccounts: [] };
@@ -520,6 +520,25 @@ describe('T7 测试补强：路由级 TTL 过期/并发 singleflight/普通失�
       expect(b2.logRetryAfterMs).toBeGreaterThan(0);
       expect(b2.logCached).toBe(false);
       expect(mocks.getPodLogs).toHaveBeenCalledTimes(1);
+    } finally { await h.close(); }
+  });
+});
+
+describe('C：recent-jobs 返回 LoRA 无 flops 的 mfuRef 参考值', () => {
+  it('状态仍 missing，但 mfuRef=71.66 随列表返回', async () => {
+    process.env.OPENLOG_PAI_QUOTA = 'q-gp7v';
+    process.env.OPENLOG_PAI_REGION = 'cn-wulanchabu';
+    process.env.OPENLOG_PAI_JOB_WORKSPACE = 'ws-test';
+    recordMfuStatus('dlc-ref-list', { available: true, mfu: 71.66, mfuReferenceOnly: true });
+    mocks.listJobs.mockResolvedValue({ ok: true, totalCount: 1, jobs: [
+      { JobId: 'dlc-ref-list', DisplayName: 'lora-real', Status: 'Succeeded', RequestGPU: 1, GmtCreateTime: '2026-12-18T00:00:00Z' },
+    ] });
+    const h = await start();
+    try {
+      const r = await fetch(`${h.base}/api/cloud/aliyun/recent-jobs?pageSize=20`);
+      const b = await r.json();
+      expect(r.status).toBe(200);
+      expect(b.jobs[0]).toMatchObject({ id: 'dlc-ref-list', mfuStatus: 'missing', mfuRef: 71.66 });
     } finally { await h.close(); }
   });
 });

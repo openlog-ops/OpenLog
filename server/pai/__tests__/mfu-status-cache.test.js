@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   classifyMfuStatus, recordMfuStatus, getMfuStatus, _clearMfuStatusCache,
   configureMfuStatusPersistence, createMfuStatusPersistenceAdapter, loadMfuStatuses, flushMfuStatusPersistence,
-  MFU_STATUS_KV_KEY, MFU_STATUS_CACHE_MAX,
+  getMfuStatusInfo, MFU_STATUS_KV_KEY, MFU_STATUS_CACHE_MAX,
 } from '../mfu-status-cache.js';
 
 describe('mfu-status-cache（列表状态轻量缓存）', () => {
@@ -154,5 +154,26 @@ describe('T6 残留：生产适配器（严格写）失败 → dirty 保留 → 
     expect(f2.ok).toBe(true);
     expect(writes).toBeGreaterThanOrEqual(1);
     expect(persisted[MFU_STATUS_KV_KEY]['dlc-strict']).toMatchObject({ status: 'has', at: 500 });
+  });
+});
+
+describe('C：LoRA 无 flops 列表参考值 mfuRef（缓存/持久化/重启恢复）', () => {
+  afterEach(() => { configureMfuStatusPersistence(null); _clearMfuStatusCache(); });
+  it('record 参考值：状态仍 missing，mfuRef 被缓存并持久化；清内存重启后恢复；非参考覆盖时清掉 mfuRef', async () => {
+    const mem = {};
+    configureMfuStatusPersistence(createMfuStatusPersistenceAdapter({
+      read: async (k) => mem[k] ?? null, write: async (k, v) => { mem[k] = JSON.parse(JSON.stringify(v)); }, logger: vi.fn(),
+    }));
+    _clearMfuStatusCache();
+    expect(recordMfuStatus('dlc-lora-ref', { available: true, mfu: 71.66, mfuReferenceOnly: true }, 100)).toBe('missing');
+    expect(getMfuStatusInfo('dlc-lora-ref')).toEqual({ status: 'missing', mfuRef: 71.66 });
+    await flushMfuStatusPersistence();
+    expect(mem[MFU_STATUS_KV_KEY]['dlc-lora-ref']).toMatchObject({ status: 'missing', at: 100, mfuRef: 71.66 });
+    _clearMfuStatusCache(); // 重启
+    await loadMfuStatuses({ force: true });
+    expect(getMfuStatusInfo('dlc-lora-ref')).toEqual({ status: 'missing', mfuRef: 71.66 });
+    // 之后真实 MFU 可用的结果覆盖 → 不再带 mfuRef
+    recordMfuStatus('dlc-lora-ref', { available: true, mfu: 50, mfuReferenceOnly: false }, 200);
+    expect(getMfuStatusInfo('dlc-lora-ref')).toEqual({ status: 'has', mfuRef: null });
   });
 });

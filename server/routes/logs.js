@@ -14,6 +14,7 @@
  */
 import express from 'express';
 import { errorMessage } from '../errors.js';
+import { resolveModelConfig } from '../model-config.js';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -410,24 +411,11 @@ router.post('/api/logs/analyze', async (req, res) => {
   console.log('[AI] 收到分析请求');
   const { logs: analyzeLogs, prompt } = req.body;
   
-  const apiKey = ensureSettings().openaiApiKey;
-  const baseUrl = ensureSettings().openaiBaseUrl || 'http://localhost:11434/v1';
-  const model = ensureSettings().model || 'qwen3.5:9b';
+  const cfg = resolveModelConfig(ensureSettings(), { requireApiKey: false });
+  if (!cfg.ok) return res.status(400).json({ ok: false, code: cfg.code, error: cfg.error, missing: cfg.missing });
+  const { apiKey, baseUrl, model, isLocalModel } = cfg;
   console.log('[AI] 配置:', { baseUrl, model, apiKey: apiKey ? '[已设置]' : '[未设置]' });
   
-  // 本地模型（Ollama/LM Studio）可能不需要 API Key
-  const isLocalModel = baseUrl.includes('localhost') || baseUrl.includes('127.0.0.1') || baseUrl.includes('0.0.0.0');
-  
-  // 如果 baseUrl 已配置，用户可选择是否需要 API Key
-  // 只有未配置 baseUrl 且不是本地模型时才强制要求 API Key
-  const baseUrlConfigured = baseUrl && baseUrl !== 'http://localhost:11434/v1';
-  if (!apiKey && !isLocalModel && !baseUrlConfigured) {
-    return res.status(400).json({ error: 'API Key 未配置。请在设置页面配置 API Key，或使用本地模型。' });
-  }
-  
-  if (!model) {
-    return res.status(400).json({ error: '模型未配置。请在设置页面选择模型。' });
-  }
   
   try {
     console.log('[AI] 开始调用 API...');
@@ -531,20 +519,14 @@ router.post('/api/logs/fix', async (req, res) => {
   if (isDemoMode()) return res.status(409).json(DEMO_DISABLED);
   const { errorLog, codeContext, filePath } = req.body;
   
-  const apiKey = ensureSettings().openaiApiKey;
-  const baseUrl = ensureSettings().openaiBaseUrl || 'http://localhost:11434/v1';
-  const model = ensureSettings().model || 'qwen3.5:9b';
-  
-  const isLocalModel = baseUrl.includes('localhost') || baseUrl.includes('127.0.0.1');
-  
-  if (!apiKey && !isLocalModel) {
-    return res.status(400).json({ error: 'API Key 未配置' });
-  }
+  const cfg = resolveModelConfig(ensureSettings(), { requireApiKey: true });
+  if (!cfg.ok) return res.status(400).json({ ok: false, code: cfg.code, error: cfg.error, missing: cfg.missing });
+  const { apiKey, baseUrl, model, isLocalModel } = cfg;
   
   try {
     const OpenAI = (await import('openai')).default;
     const openai = new OpenAI({ 
-      apiKey: apiKey || 'sk-dummy',
+      apiKey: apiKey || (isLocalModel ? 'ollama' : 'sk-dummy'),
       baseURL: baseUrl 
     });
     

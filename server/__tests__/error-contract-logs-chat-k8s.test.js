@@ -186,7 +186,7 @@ describe('logs.js 的 5xx 契约', () => {
 
   it('POST /api/logs/analyze 模型不可达 → 500 + LOGS_ANALYZE_FAILED（error 是中文人话）', async () => {
     const app = await withApp(createLogsRouter({
-      logs: [], ensureSettings: () => ({}), saveLog: () => {}, broadcast: () => {},
+      logs: [], ensureSettings: () => ({ openaiApiKey: 'test-key', openaiBaseUrl: 'http://127.0.0.1:9/v1', model: 'test-model' }), saveLog: () => {}, broadcast: () => {},
     }));
     try {
       const res = await app.request('/api/logs/analyze', jsonPost({ logs: [] }));
@@ -204,7 +204,7 @@ describe('logs.js 的 5xx 契约', () => {
 
   it('POST /api/logs/fix 模型不可达 → 500 + LOGS_FIX_FAILED', async () => {
     const app = await withApp(createLogsRouter({
-      logs: [], ensureSettings: () => ({}), saveLog: () => {}, broadcast: () => {},
+      logs: [], ensureSettings: () => ({ openaiApiKey: 'test-key', openaiBaseUrl: 'http://127.0.0.1:9/v1', model: 'test-model' }), saveLog: () => {}, broadcast: () => {},
     }));
     try {
       const res = await app.request('/api/logs/fix', jsonPost({ errorLog: 'boom' }));

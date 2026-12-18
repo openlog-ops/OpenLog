@@ -12,6 +12,7 @@
  * 为什么不能只靠规则：规则能抓「8 卡配 8 核」这种离谱组合，
  * 但抓不出「27B 全参微调用 8 张卡会 OOM」—— 那需要任务语义。
  */
+import { resolveModelConfig } from '../model-config.js';
 import { memoryGiB } from '../pai/allocation-plan.js';
 
 /** AI 复核提示词版本（快照记录；改提示词时递增） */
@@ -139,13 +140,19 @@ export function modelFacts(input, checks) {
 }
 
 export async function adviseWithModel(settings, facts) {
-  if (!settings?.openaiBaseUrl || !settings.model) throw new Error('MODEL_UNCONFIGURED');
+  const cfg = resolveModelConfig(settings, { requireApiKey: false });
+  if (!cfg.ok) {
+    const err = new Error(cfg.error);
+    err.code = cfg.code;
+    err.missing = cfg.missing;
+    throw err;
+  }
   const OpenAI = (await import('openai')).default;
   const client = new OpenAI({
-    baseURL: settings.openaiBaseUrl, apiKey: settings.openaiApiKey || 'not-set', timeout: 25000, maxRetries: 0,
+    baseURL: cfg.baseUrl, apiKey: cfg.apiKey || 'not-set', timeout: 25000, maxRetries: 0,
   });
   const r = await client.chat.completions.create({
-    model: settings.model,
+    model: cfg.model,
     max_tokens: 320,
     messages: [
       {

@@ -1,3 +1,4 @@
+import { resolveModelConfig } from '../model-config.js';
 import { estimateAllocation } from './allocation-plan.js';
 
 // Each scenario explains the same observation. It never generates executable PAI actions.
@@ -37,10 +38,16 @@ export function modelFacts(snapshot, comparison) {
 }
 
 export async function explainAllocation(settings, facts) {
-  if (!settings.openaiBaseUrl || !settings.model) throw new Error('MODEL_UNCONFIGURED');
+  const cfg = resolveModelConfig(settings, { requireApiKey: false });
+  if (!cfg.ok) {
+    const err = new Error(cfg.error);
+    err.code = cfg.code;
+    err.missing = cfg.missing;
+    throw err;
+  }
   const OpenAI = (await import('openai')).default;
-  const client = new OpenAI({ baseURL:settings.openaiBaseUrl, apiKey:settings.openaiApiKey || 'not-set', timeout:25000, maxRetries:0 });
-  const r = await client.chat.completions.create({ model:settings.model, messages:[
+  const client = new OpenAI({ baseURL:cfg.baseUrl, apiKey:cfg.apiKey || 'not-set', timeout:25000, maxRetries:0 });
+  const r = await client.chat.completions.create({ model:cfg.model, messages:[
     {role:'system',content:'你是只读运维规划助手。仅用下列匿名快照解释本地规则结论，保留 N/Q 编号。按焦点用中文给出选择、冲突及下一步，限300字。普通任务不得使用高速节点，各任务单独预检，不得合并候选容量，不把 Ready 说成可调度。不编造释放时间或吞吐，不推荐停机、驱逐或抢占。模拟改卡仅是资源假设。没有工具，不声称已执行。'},
     {role:'user',content:JSON.stringify(facts)} ] });
   const text=r.choices?.[0]?.message?.content?.replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi,'').trim();

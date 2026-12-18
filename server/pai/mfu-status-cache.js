@@ -74,8 +74,10 @@ function normalizeEntries(raw) {
     const status = String(v.status || '');
     const at = Number(v.at);
     if (!VALID.has(status) || !Number.isFinite(at)) continue;
+    const entry = { status, at };
+    if (v.mfuRef != null && Number.isFinite(Number(v.mfuRef))) entry.mfuRef = Number(v.mfuRef);
     const prev = out.get(id);
-    if (!prev || at > prev.at) out.set(id, { status, at });
+    if (!prev || at > prev.at) out.set(id, entry);
   }
   return out;
 }
@@ -95,17 +97,25 @@ export function recordMfuStatus(jobId, ev, at = Date.now()) {
   const id = String(jobId || '').trim();
   if (!id) return null;
   const status = classifyMfuStatus(ev);
-  cache.set(id, { status, at });
+  const entry = { status, at };
+  // LoRA 无 flops：列表 MFU 列仍显示「缺 X」，但旁注/hover 展示全参等效参考值（非实际 MFU）
+  if (ev?.mfuReferenceOnly && ev?.mfu != null && Number.isFinite(Number(ev.mfu))) entry.mfuRef = Number(ev.mfu);
+  cache.set(id, entry);
   trimCache();
   schedulePersist();
   return status;
 }
 
-export function getMfuStatus(jobId) {
+/** 列表展示用：状态 + 可选的 LoRA 全参等效参考值（mfuRef）。 */
+export function getMfuStatusInfo(jobId) {
   const id = String(jobId || '').trim();
   if (!id) return null;
   const v = cache.get(id);
-  return v ? v.status : null;
+  return v ? { status: v.status, mfuRef: v.mfuRef ?? null } : null;
+}
+
+export function getMfuStatus(jobId) {
+  return getMfuStatusInfo(jobId)?.status ?? null;
 }
 
 /**

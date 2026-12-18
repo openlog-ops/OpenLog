@@ -148,9 +148,9 @@ export default function Settings() {
       const shouldAdoptPreset = !prev.openaiBaseUrl || isPreset;
       return {
         ...prev,
+        // 预设只由用户显式选择，且只填 baseUrl；模型必须由用户选择/填写，不自动切换、不固定模型
         openaiBaseUrl: shouldAdoptPreset ? p.baseUrl : prev.openaiBaseUrl,
-        // 模型同理：自定义地址下不动用户的模型名
-        model: shouldAdoptPreset ? (p.models[0] || prev.model) : prev.model,
+        model: prev.model,
       };
     });
     setCustomModel('');

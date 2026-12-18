@@ -30,7 +30,7 @@ function LocalModelTips({ provider, isLocal }: LocalModelTipsProps) {
         <div className="text-sm text-dark-400 space-y-1">
           <p>1. 安装: <code className="text-accent-400">brew install ollama</code></p>
           <p>2. 启动: <code className="text-accent-400">ollama serve</code></p>
-          <p>3. 下载模型: <code className="text-accent-400">ollama pull qwen3.5:9b</code></p>
+          <p>3. 自行准备已配置的模型: <code className="text-accent-400">ollama pull &lt;你选择的模型&gt;</code>（示例占位符，OpenLog 不会自动执行或拉取模型）</p>
           <p>4. 查看已安装: <code className="text-accent-400">ollama list</code></p>
         </div>
       )}

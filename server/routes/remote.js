@@ -11,6 +11,7 @@
  */
 import express from 'express';
 import { errorMessage } from '../errors.js';
+import { resolveModelConfig } from '../model-config.js';
 import {
   evaluateCapacityAlerts,
   resolveCapacityThresholds,
@@ -968,19 +969,10 @@ router.post('/api/remote/:id/aishell', async (req, res) => {
       return res.status(404).json({ error: '服务器不存在' });
     }
 
-    // 获取 LLM 配置
-    const settings = ensureSettings();
-    const apiKey = settings.openaiApiKey;
-    const baseUrl = settings.openaiBaseUrl || 'http://localhost:11434/v1';
-    const model = settings.model;
-    const isLocalModel = baseUrl.includes('localhost') || baseUrl.includes('127.0.0.1') || baseUrl.includes('0.0.0.0');
-
-    if (!apiKey && !isLocalModel) {
-      return res.status(400).json({ error: '未配置 LLM API Key，请在设置中配置' });
-    }
-    if (!model) {
-      return res.status(400).json({ error: '未配置 LLM 模型，请在设置中配置' });
-    }
+    // 获取 LLM 配置（baseUrl + model 必须显式配置；未配置零出站请求）
+    const cfg = resolveModelConfig(ensureSettings(), { requireApiKey: true });
+    if (!cfg.ok) return res.status(400).json({ ok: false, code: cfg.code, error: cfg.error, missing: cfg.missing });
+    const { apiKey, baseUrl, model } = cfg;
 
     // 获取系统信息作为上下文
     let systemContext = '';

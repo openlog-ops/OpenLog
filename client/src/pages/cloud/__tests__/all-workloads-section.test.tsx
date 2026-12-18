@@ -148,10 +148,11 @@ describe('AllWorkloadsSection（C2：mode chip + 状态点，不加聚合 MFU �
   it('活跃/最近作业显示「推断·待确认」mode chip 与 有 MFU/缺 X/多阶段·看详情 状态点；表头无 MFU 列', async () => {
     const rows = [
       { id: 'dlc-a', name: 'text2cad_qwen38_27b_v95_unsloth', type: 'dlc', status: 'Running', gpuCards: 16, inferred: { objective: 'sft', tuning: 'lora', framework: 'unsloth' }, mfuStatus: 'has' },
-      { id: 'dlc-b', name: 'point2cad-sft-9b', type: 'dlc', status: 'Running', gpuCards: 8, inferred: { objective: 'sft', tuning: 'lora' }, mfuStatus: 'missing' },
+      { id: 'dlc-b', name: 'point2cad-sft-9b', type: 'dlc', status: 'Running', gpuCards: 8, inferred: { objective: 'sft', tuning: 'lora' }, mfuStatus: 'missing', mfuRef: 71.66 },
     ] as unknown as WorkloadRow[];
     const recent = [
       { id: 'dlc36osuj7pashve', name: 'mfu-probe-1card', status: 'Succeeded', gpuCards: 1, synthetic: true, inferred: { framework: 'megatron' }, mfuStatus: 'multi' },
+      { id: 'dlc-lora-ref', name: 'lora-real', status: 'Succeeded', gpuCards: 1, mfuStatus: 'missing', mfuRef: 71.66 },
     ];
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -168,6 +169,14 @@ describe('AllWorkloadsSection（C2：mode chip + 状态点，不加聚合 MFU �
     expect(container.querySelector('[data-testid="mfu-status-has"]')?.textContent).toBe('有 MFU');
     expect(container.querySelector('[data-testid="mfu-status-missing"]')?.textContent).toBe('缺 X');
     expect(container.querySelector('[data-testid="mfu-status-multi"]')?.textContent).toBe('多阶段·看详情');
+
+    // C：LoRA 无 flops 列表仍显示缺 X，但旁注 + hover 展示全参等效参考值
+    const notes = Array.from(container.querySelectorAll('[data-testid="mfu-ref-note"]')).map((x) => x.textContent || '');
+    expect(notes.length).toBe(2);
+    expect(notes.every((t) => t.includes('参考 71.66%（全参等效）'))).toBe(true);
+    const missingDot = container.querySelector('[data-testid="mfu-status-missing"]') as HTMLElement;
+    expect(missingDot.title).toContain('全参等效参考 71.66%');
+    expect(missingDot.title).toContain('非实际 MFU');
     // 表头不新增聚合 MFU 列
     const headers = Array.from(container.querySelectorAll('th')).map((x) => x.textContent || '');
     expect(headers.some((h) => h.includes('MFU'))).toBe(false);

@@ -3,19 +3,19 @@
     "name": "A100 bf16",
     "gpuName": "NVIDIA A100-SXM4-80GB",
     "samples": [{ "step": 1, "tokens": 1000, "seconds": 2, "cards": 1, "model": "qwen3.6-35b-a3b", "dtype": "bf16" }],
-    "expect": { "available": true, "peakTflops": 312, "peakSource": "vendor-spec", "peakConfidence": "rated", "tokensPerSec": 500, "mfu": 2.88, "achievedTflops": 9 }
+    "expect": { "available": true, "peakTflops": 312, "peakSource": "nvidia-a100-datasheet", "peakConfidence": "verified", "peakDense": true, "tokensPerSec": 500, "mfu": 2.88, "achievedTflops": 9 }
   },
   {
     "name": "L20 bf16",
     "gpuName": "NVIDIA L20",
     "samples": [{ "step": 1, "tokens": 1000, "seconds": 2, "cards": 1, "model": "qwen3.6-35b-a3b", "dtype": "bf16" }],
-    "expect": { "available": true, "peakTflops": 119.5, "peakSource": "admin-spec-2026-12-16", "peakConfidence": "rated", "tokensPerSec": 500, "mfu": 7.53, "achievedTflops": 9 }
+    "expect": { "available": true, "peakTflops": 119.5, "peakSource": "unverified-public", "peakConfidence": "rated-unverified", "peakDense": true, "tokensPerSec": 500, "mfu": 7.53, "achievedTflops": 9 }
   },
   {
     "name": "L20 fp8",
     "gpuName": "NVIDIA L20",
     "samples": [{ "step": 1, "tokens": 1000, "seconds": 2, "cards": 1, "model": "qwen3.6-35b-a3b", "dtype": "fp8" }],
-    "expect": { "available": true, "peakTflops": 239, "peakSource": "admin-spec-2026-12-16", "peakConfidence": "rated", "tokensPerSec": 500, "mfu": 3.77, "achievedTflops": 9 }
+    "expect": { "available": true, "peakTflops": 239, "peakSource": "unverified-public", "peakConfidence": "rated-unverified", "peakDense": true, "tokensPerSec": 500, "mfu": 3.77, "achievedTflops": 9 }
   },
   {
     "name": "GP7V fp8 缺峰值",

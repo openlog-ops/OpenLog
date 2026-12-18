@@ -53,3 +53,21 @@ describe('模型配置 · 自定义 API（中转站）', () => {
     expect(SRC).toMatch(/\['ollama', 'vllm', 'sglang', 'lmstudio', 'custom'\]\.includes\(provider\)/);
   });
 });
+
+describe('A：模型未配置空态 / LocalModelTips 不固定模型', () => {
+  it('ModelSection 渲染未配置提示（缺失字段 + 不会发起请求/不自动拉取）', () => {
+    expect(SRC).toContain('data-testid="model-unconfigured"');
+    expect(SRC).toContain('模型服务未配置');
+    expect(SRC).toContain('未配置时 AI 功能不会发起任何模型请求');
+    expect(SRC).toContain('不会自动启动/拉取本地模型');
+  });
+  it('LocalModelTips 不再写死 qwen3.5:9b；改为占位符并声明不自动执行/拉取', () => {
+    const tips = fs.readFileSync(path.join(process.cwd(), 'client/src/pages/settings/LocalModelTips.tsx'), 'utf8');
+    expect(tips).not.toContain('qwen3.5:9b');
+    expect(tips).toContain('&lt;你选择的模型&gt;');
+    expect(tips).toContain('OpenLog 不会自动执行或拉取模型');
+  });
+  it('Ollama 预设不再预置固定模型列表（模型由用户填写/选择）', () => {
+    expect(SRC).toMatch(/id: 'ollama'[^\n]*models: \[\]/);
+  });
+});

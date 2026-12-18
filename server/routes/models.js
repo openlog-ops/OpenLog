@@ -10,6 +10,7 @@
 import express from 'express';
 
 import { errorMessage } from '../errors.js';
+import { resolveModelConfig } from '../model-config.js';
 import { listModels, normalizeBaseUrl, guessEngine, ENGINE_HINTS } from '../llm-provider.js';
 import { probeVisionSupport, probeVisionSupportCached, getCachedVisionSupport, setCachedVisionSupport } from '../vision-probe.js';
 
@@ -23,13 +24,17 @@ export function createModelsRouter({ ensureSettings }) {
   router.get('/api/models', async (req, res) => {
     try {
       const settings = ensureSettings();
-      const baseUrl = req.query.baseUrl ? String(req.query.baseUrl) : settings.openaiBaseUrl;
-      const apiKey = req.query.apiKey ? String(req.query.apiKey) : settings.openaiApiKey;
-      const result = await listModels(baseUrl, apiKey);
-      const engine = result.engine && result.engine !== 'unknown' ? result.engine : guessEngine(baseUrl, '');
+      const cfg = resolveModelConfig({
+        ...settings,
+        openaiBaseUrl: req.query.baseUrl ? String(req.query.baseUrl) : settings.openaiBaseUrl,
+        openaiApiKey: req.query.apiKey ? String(req.query.apiKey) : settings.openaiApiKey,
+      }, { requireModel: false });
+      if (!cfg.ok) return res.status(400).json({ ok: false, models: [], code: cfg.code, error: cfg.error, missing: cfg.missing });
+      const result = await listModels(cfg.baseUrl, cfg.apiKey);
+      const engine = result.engine && result.engine !== 'unknown' ? result.engine : guessEngine(cfg.baseUrl, '');
       res.json({
         ...result,
-        baseUrl: normalizeBaseUrl(baseUrl),
+        baseUrl: normalizeBaseUrl(cfg.baseUrl),
         engine,
         engineName: ENGINE_HINTS[engine]?.name || engine,
       });
@@ -42,11 +47,13 @@ export function createModelsRouter({ ensureSettings }) {
   router.get('/api/models/ollama', async (req, res) => {
     try {
       const settings = ensureSettings();
-      const baseUrl = settings.openaiBaseUrl || 'http://localhost:11434/v1';
+      const cfg = resolveModelConfig(settings, { requireModel: false });
+      if (!cfg.ok) return res.status(400).json({ ok: false, models: [], code: cfg.code, error: cfg.error, missing: cfg.missing });
+      const baseUrl = cfg.baseUrl;
       if (!/localhost|127\.0\.0\.1/.test(baseUrl)) {
         return res.json({ models: [], error: '仅支持本地 Ollama' });
       }
-      const result = await listModels(baseUrl, settings.openaiApiKey);
+      const result = await listModels(baseUrl, cfg.apiKey);
       res.json({ models: result.models, error: result.ok ? undefined : result.error });
     } catch (err) {
       res.json({ models: [], error: errorMessage(err) });
@@ -66,9 +73,14 @@ export function createModelsRouter({ ensureSettings }) {
   router.get('/api/models/vision', async (req, res) => {
     try {
       const settings = ensureSettings();
-      const baseUrl = req.query.baseUrl ? String(req.query.baseUrl) : settings.openaiBaseUrl;
-      const apiKey = req.query.apiKey ? String(req.query.apiKey) : settings.openaiApiKey;
-      const model = req.query.model ? String(req.query.model) : settings.model;
+      const cfg = resolveModelConfig({
+        ...settings,
+        openaiBaseUrl: req.query.baseUrl ? String(req.query.baseUrl) : settings.openaiBaseUrl,
+        openaiApiKey: req.query.apiKey ? String(req.query.apiKey) : settings.openaiApiKey,
+        model: req.query.model ? String(req.query.model) : settings.model,
+      }, { requireModel: true });
+      if (!cfg.ok) return res.status(400).json({ ok: false, code: cfg.code, error: cfg.error, missing: cfg.missing });
+      const { baseUrl, apiKey, model } = cfg;
       // fresh=1 强制重新探测（用户换了模型/引擎，或上次结论不可信）
       if (String(req.query.fresh || '') === '1') {
         // 直接用 probeVisionSupport，绕过缓存（ttl=0 那种写法依赖毫秒边界，不可靠）

@@ -518,25 +518,26 @@ describe('sanitizeUrl / buildSampleScript —— 防命令注入', () => {
 });
 
 describe('GPU 峰值来源/置信度（B 批）', () => {
-  it('所有峰值条目都有 source/confidence；GP7V 为 admin-ppt-2026-12-16 + rated-unverified；L20 为 admin-spec + rated', () => {
+  it('所有峰值条目都有 source/confidence（dense 元数据）；GP7V 官方 verified；L20 unverified-public/待复核；A100 精确 SKU verified、泛化 official-series', () => {
     for (const e of _internals.GPU_PEAK_FLOPS) {
       expect(typeof e.source).toBe('string');
       expect(e.source.length).toBeGreaterThan(0);
       expect(typeof e.confidence).toBe('string');
-      expect(['rated', 'rated-unverified', 'verified']).toContain(e.confidence);
+      expect(['rated', 'rated-unverified', 'verified', 'official-series']).toContain(e.confidence);
+      expect(e.dense).toBe(true);
     }
-    expect(lookupPeakInfo('GP7V', 'bf16')).toEqual({ tflops: 123, source: 'official-2026-12-17', confidence: 'verified' });
-    expect(lookupPeakInfo('NVIDIA L20', 'fp8')).toEqual({ tflops: 239, source: 'admin-spec-2026-12-16', confidence: 'rated' });
-    expect(lookupPeakInfo('A100')).toEqual({ tflops: 312, source: 'vendor-spec', confidence: 'rated' });
-    expect(lookupPeakInfo('GP7V', 'fp8')).toEqual({ tflops: null, source: 'official-2026-12-17', confidence: 'verified' });
-    expect(lookupPeakInfo('unknown-gpu')).toEqual({ tflops: null, source: null, confidence: null });
+    expect(lookupPeakInfo('GP7V', 'bf16')).toEqual({ tflops: 123, source: 'official-2026-12-17', confidence: 'verified', dense: true, sourceVersion: '阿里云 PPU 1.1 官方规格（123 TFLOPS 稠密）', updatedAt: '2026-12-17' });
+    expect(lookupPeakInfo('NVIDIA L20', 'fp8')).toEqual({ tflops: 239, source: 'unverified-public', confidence: 'rated-unverified', dense: true, sourceVersion: '待核实公开资料（未找到 NVIDIA 官方 L20 独立 Data Sheet）', updatedAt: '2026-12-18' });
+    expect(lookupPeakInfo('A100')).toEqual({ tflops: 312, source: 'nvidia-a100-datasheet', confidence: 'official-series', dense: true, sourceVersion: 'NVIDIA A100 Tensor Core GPU Data Sheet（A100 系列，具体 SKU 待确认）', updatedAt: '2026-12-18' });
+    expect(lookupPeakInfo('GP7V', 'fp8')).toEqual({ tflops: null, source: 'official-2026-12-17', confidence: 'verified', dense: true, sourceVersion: '阿里云 PPU 1.1 官方规格（123 TFLOPS 稠密）', updatedAt: '2026-12-17' });
+    expect(lookupPeakInfo('unknown-gpu')).toEqual({ tflops: null, source: null, confidence: null, dense: null, sourceVersion: null, updatedAt: null });
   });
 });
 
 describe('T3：配额代号 GU7E/GU8IS → 峰值（A100/L20）', () => {
   it('lookupPeakInfo 对代号兜底：GU7E→A100(312)、GU8IS→L20(119.5 / fp8 239)', () => {
-    expect(lookupPeakInfo('GU7E', 'bf16')).toEqual({ tflops: 312, source: 'vendor-spec', confidence: 'rated' });
-    expect(lookupPeakInfo('GU8IS', 'bf16')).toEqual({ tflops: 119.5, source: 'admin-spec-2026-12-16', confidence: 'rated' });
+    expect(lookupPeakInfo('GU7E', 'bf16')).toEqual({ tflops: 312, source: 'nvidia-a100-datasheet', confidence: 'verified', dense: true, sourceVersion: 'NVIDIA A100 Tensor Core GPU Data Sheet（A100-80GB SXM4）', updatedAt: '2026-12-18' });
+    expect(lookupPeakInfo('GU8IS', 'bf16')).toEqual({ tflops: 119.5, source: 'unverified-public', confidence: 'rated-unverified', dense: true, sourceVersion: '待核实公开资料（未找到 NVIDIA 官方 L20 独立 Data Sheet）', updatedAt: '2026-12-18' });
     expect(lookupPeakInfo('GU8IS', 'fp8').tflops).toBe(239);
     expect(lookupPeakTflops('GU7E', 'bf16')).toBe(312);
     expect(lookupPeakTflops('GU8IS', 'bf16')).toBe(119.5);

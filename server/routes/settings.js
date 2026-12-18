@@ -98,9 +98,9 @@ export const SETTINGS_SCHEMA = {
   /* ── 模型 / AI ─────────────────────────────────────────── */
   // 空字符串 = 清空（本地引擎不需要鉴权）
   openaiApiKey: { type: 'string', label: 'OpenAI API Key', allowEmpty: true, maxLength: 4096, sensitive: true },
-  // 空字符串 = 回落到代码默认 http://localhost:11434/v1（index.js 用 `||` 兜底）
+    // 空字符串 = 未配置（不再回落到 localhost；AI 入口会返回 MODEL_NOT_CONFIGURED 并提示去设置配置）
   openaiBaseUrl: { type: 'url', label: '模型接口地址', allowEmpty: true, maxLength: 2048, protocols: ['http:', 'https:'] },
-  model: { type: 'string', label: '模型名', maxLength: 200 },
+  model: { type: 'string', label: '模型名', allowEmpty: true, maxLength: 200 },
   thinkingEnabled: { type: 'boolean', label: '思考模式开关' },
 
   /* ── 日志文件监控 ──────────────────────────────────────── */

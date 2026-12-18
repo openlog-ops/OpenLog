@@ -43,7 +43,7 @@ export const providers = [
   { id: 'groq', name: 'Groq', baseUrl: 'https://api.groq.com/openai/v1', models: ['llama3-70b-8192', 'llama3-8b-8192', 'mixtral-8x7b-32768'], icon: Cpu },
   { id: 'vllm', name: 'vLLM (本地部署)', baseUrl: 'http://127.0.0.1:8000/v1', models: [], icon: Server },
   { id: 'sglang', name: 'SGLang (本地部署)', baseUrl: 'http://127.0.0.1:30000/v1', models: [], icon: Server },
-  { id: 'ollama', name: 'Ollama (本地)', baseUrl: 'http://localhost:11434/v1', models: ['qwen3.5:9b', 'qwen3:8b', 'qwen2.5:14b', 'qwen2.5:7b', 'llama3.1:8b', 'mistral', 'codellama', 'deepseek-coder'], icon: Server },
+  { id: 'ollama', name: 'Ollama (本地)', baseUrl: 'http://localhost:11434/v1', models: [], icon: Server },
   { id: 'lmstudio', name: 'LM Studio (本地)', baseUrl: 'http://localhost:1234/v1', models: ['local-model'], icon: Server },
   { id: 'custom', name: '自定义 API', baseUrl: '', models: [], icon: Terminal },
 ];
@@ -152,6 +152,13 @@ function ModelSection({
               })}
             </div>
           </div>
+
+          {(!baseUrl || !model) && (
+            <div data-testid="model-unconfigured" className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200 space-y-0.5">
+              <p className="font-medium">模型服务未配置（缺少 {[!baseUrl && 'Base URL', !model && '模型名'].filter(Boolean).join('、')}）</p>
+              <p className="text-amber-200/80">未配置时 AI 功能不会发起任何模型请求，也不会自动启动/拉取本地模型。请填写 Base URL 与模型名并保存。</p>
+            </div>
+          )}
 
           {/* API Key —— 本地引擎（ollama/lmstudio/vllm/sglang）不需要，自定义中转站需要 */}
           {(!isLocal || isCustomApi) && (

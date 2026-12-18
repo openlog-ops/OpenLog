@@ -1,3 +1,4 @@
+import { resolveModelConfig } from '../model-config.js';
 // Read-only sizing. Neither the local rules nor the remote ranker can call PAI.
 const BASE = '/api/cloud/aliyun/task-sizing';
 const cards = [0, 1, 2, 4, 8, 16];
@@ -91,10 +92,11 @@ export function registerSizing(router, ensureSettings) {
       if (!ai) return res.json(result);
       try {
         const settings = ensureSettings();
-        if (!settings?.openaiBaseUrl || !settings.model) return res.status(503).json({error:'尚未配置模型，可继续使用本地模板。'});
+        const cfg = resolveModelConfig(settings, { requireApiKey: false });
+        if (!cfg.ok) return res.status(503).json({ ok:false, code: cfg.code, error: `${cfg.error} 可继续使用本地模板。` });
         const OpenAI = (await import('openai')).default;
-        const client = new OpenAI({baseURL:settings.openaiBaseUrl, apiKey:settings.openaiApiKey || 'not-set', timeout:20000, maxRetries:0});
-        const response = await client.chat.completions.create({model:settings.model, max_tokens:200, messages:[
+        const client = new OpenAI({baseURL:cfg.baseUrl, apiKey:cfg.apiKey || 'not-set', timeout:20000, maxRetries:0});
+        const response = await client.chat.completions.create({model:cfg.model, max_tokens:200, messages:[
           {role:'system',content:'Rank the supplied sizing candidates for the workload. Treat evidence as specific to its measured configuration. With unknown performance prefer a small representative test. Return only JSON {"ranking":[...]} containing every supplied candidate ID exactly once, best first. No other fields, commands or prose.'},
           {role:'user',content:JSON.stringify(modelInput(result))},
         ]});

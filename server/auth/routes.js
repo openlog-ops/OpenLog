@@ -303,7 +303,13 @@ export default function createAuthRouter({ ensureSettings }) {
       const facts = modelFacts(body, checks);
       const advice = await adviseWithModel(ensureSettings(), facts);
       return res.json({ echo, checks, admission, nearest, alternatives, presets: PRESETS, advice });
-    } catch {
+    } catch (err) {
+      if (err?.code === 'MODEL_NOT_CONFIGURED') {
+        return res.status(400).json({
+          ok: false, code: err.code, error: err.message,
+          checks, nearest, alternatives, presets: PRESETS, advice: null,
+        });
+      }
       return res.status(502).json({
         error: '模型未配置、超时或未返回建议。上面的规则检查仍然有效。',
         checks, nearest, alternatives, presets: PRESETS,
@@ -472,11 +478,14 @@ export default function createAuthRouter({ ensureSettings }) {
       try {
         const facts = modelFacts(body, checks);
         model = await adviseWithModel(ensureSettings(), facts);
-      } catch {
+      } catch (err) {
         /**
          * 模型不可用时仍然返回 200（规则结论照常可用）；但快照要记录 model_error，不伪造 verdict。
+         * 未配置模型时写入明确可读错误（含 MODEL_NOT_CONFIGURED 的提示），不发起出站请求。
          */
-        modelError = '模型未配置、超时或未返回复核意见。下面的规则结论与资源预检仍然有效。';
+        modelError = err?.code === 'MODEL_NOT_CONFIGURED'
+          ? `${err.message} 下面的规则结论与资源预检仍然有效。`
+          : '模型未配置、超时或未返回复核意见。下面的规则结论与资源预检仍然有效。';
       }
     }
 

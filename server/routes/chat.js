@@ -13,6 +13,7 @@
  */
 import express from 'express';
 import { errorMessage } from '../errors.js';
+import { resolveModelConfig } from '../model-config.js';
 import * as remote from '../remote.js';
 import { AGENT_TOOLS, classifyToolRisk } from '../agent-tools.js';
 import { METRICS_TOOL_DEFINITION, LIST_METRICS_TOOL_DEFINITION } from '../tsdb/ai-tools.js';
@@ -363,18 +364,13 @@ export default function createChatRouter({
     const settings = ensureSettings();
     // 三级优先级：会话覆盖 > 设置页全局 > 环境变量默认；越界会夹紧并给 warnings
     const resolved = resolveContextConfig(settings, contextOverride);
-    const apiKey = settings.openaiApiKey;
+    // 模型服务必须显式配置（baseUrl + model）；未配置零出站请求
+    const cfg = resolveModelConfig(settings, { requireApiKey: false });
+    if (!cfg.ok) return res.status(400).json({ ok: false, code: cfg.code, error: cfg.error, missing: cfg.missing });
+    const { apiKey, model, isLocalModel } = cfg;
     // 归一成带 /v1 的地址：vLLM / SGLang / Strata / Ollama 都按这个规则
-    const baseUrl = normalizeBaseUrl(settings.openaiBaseUrl || 'http://localhost:11434/v1');
-    const model = settings.model;
-    const isLocalModel = /localhost|127\.0\.0\.1|0\.0\.0\.0/.test(baseUrl);
-    const baseUrlConfigured = baseUrl && baseUrl !== 'http://localhost:11434/v1';
+    const baseUrl = normalizeBaseUrl(cfg.baseUrl);
     const engine = guessEngine(baseUrl, model);
-
-    if (!apiKey && !isLocalModel && !baseUrlConfigured) {
-      return res.status(400).json({ error: '未配置 API Key 或 Base URL' });
-    }
-    if (!model) return res.status(400).json({ error: '未配置模型' });
 
     // 按模型自报窗口自适应预算（探测不到就保持原配置，不猜）
     try {

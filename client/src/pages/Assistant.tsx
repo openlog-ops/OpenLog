@@ -23,6 +23,7 @@ import {
 } from '../utils/contextUsage';
 import { ContextUsageBar, ContextSettingsPanel, ContextAdviceBanner } from '../components/AssistantContextPanel';
 import MarkdownBody from '../components/MarkdownBody';
+import ModelNotConfiguredBanner from '../components/ModelNotConfiguredBanner';
 
 const QUICK_PROMPTS = [
   '如何排查 CPU 飙高问题？',
@@ -736,6 +737,7 @@ export default function Assistant() {
 
       {/* 主区：聊天 */}
       <div className="flex flex-col flex-1 min-w-0">
+        <ModelNotConfiguredBanner />
         {/* 顶栏 */}
         <div className="flex items-center justify-between mb-4 flex-shrink-0">
           <div className="flex items-center gap-3">

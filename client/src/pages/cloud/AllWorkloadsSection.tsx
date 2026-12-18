@@ -20,6 +20,7 @@ export interface WorkloadRow {
   synthetic?: boolean;
   inferred?: { objective?: string | null; tuning?: string | null; framework?: string | null } | null;
   mfuStatus?: 'has' | 'missing' | 'multi' | null;
+  mfuRef?: number | null;
 }
 
 export interface RecentJobRow {
@@ -33,6 +34,7 @@ export interface RecentJobRow {
   synthetic?: boolean;
   inferred?: { objective?: string | null; tuning?: string | null; framework?: string | null } | null;
   mfuStatus?: 'has' | 'missing' | 'multi' | null;
+  mfuRef?: number | null;
 }
 
 function ModeChip({ inferred }: { inferred?: { objective?: string | null; tuning?: string | null; framework?: string | null } | null }) {
@@ -49,14 +51,22 @@ function ModeChip({ inferred }: { inferred?: { objective?: string | null; tuning
   );
 }
 
-function MfuStatusDot({ status }: { status?: 'has' | 'missing' | 'multi' | null }) {
+function MfuStatusDot({ status, mfuRef }: { status?: 'has' | 'missing' | 'multi' | null; mfuRef?: number | null }) {
   const map = status === 'has' ? { label: '有 MFU', cls: 'text-emerald-300 border-emerald-500/40' }
     : status === 'missing' ? { label: '缺 X', cls: 'text-dark-400 border-dark-600' }
       : status === 'multi' ? { label: '多阶段·看详情', cls: 'text-amber-300 border-amber-500/40' }
         : { label: '看详情', cls: 'text-dark-500 border-dark-700' };
+  const refTip = mfuRef != null ? `全参等效参考 ${mfuRef}%（非实际 MFU，不用于排序/告警/KPI）` : undefined;
   return (
-    <span data-testid={`mfu-status-${status || 'unknown'}`} className={`ml-1 px-1 py-0.5 rounded border text-[9px] align-middle ${map.cls}`}>
-      {map.label}
+    <span className="inline-flex items-center gap-1 align-middle">
+      <span data-testid={`mfu-status-${status || 'unknown'}`} title={refTip} className={`ml-1 px-1 py-0.5 rounded border text-[9px] align-middle ${map.cls}`}>
+        {map.label}
+      </span>
+      {status === 'missing' && mfuRef != null && (
+        <span data-testid="mfu-ref-note" title={refTip} className="text-[9px] text-dark-500 align-middle">
+          参考 {mfuRef}%（全参等效）
+        </span>
+      )}
     </span>
   );
 }
@@ -139,7 +149,7 @@ export default function AllWorkloadsSection({
                     <td className="py-1.5 pr-3 text-dark-300 truncate max-w-[260px]" title={w.id}>
                       {w.name || w.id}
                       <ModeChip inferred={w.inferred} />
-                      <MfuStatusDot status={w.mfuStatus} />
+                      <MfuStatusDot status={w.mfuStatus} mfuRef={w.mfuRef} />
                       {w.synthetic && <span data-testid={`all-workload-synthetic-${w.id}`} className="ml-1 px-1 py-0.5 rounded text-[9px] bg-sky-500/15 text-sky-300 align-middle">合成基准</span>}
                     </td>
                     <td className="py-1.5 pr-3">
@@ -208,7 +218,7 @@ export default function AllWorkloadsSection({
                       <span className="truncate block" title={j.name || j.id}>
                         {j.name || j.id}
                         <ModeChip inferred={j.inferred} />
-                        <MfuStatusDot status={j.mfuStatus} />
+                        <MfuStatusDot status={j.mfuStatus} mfuRef={j.mfuRef} />
                         {j.synthetic && <span data-testid={`recent-job-synthetic-${j.id}`} className="ml-1 px-1 py-0.5 rounded text-[9px] bg-sky-500/15 text-sky-300 align-middle" title="合成基准（非真实训练）">合成基准</span>}
                       </span>
                       <span className="block text-[10px] text-dark-600 font-mono">{j.id}</span>

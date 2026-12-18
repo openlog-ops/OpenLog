@@ -17,6 +17,7 @@
  */
 import express from 'express';
 import { errorMessage } from '../errors.js';
+import { resolveModelConfig } from '../model-config.js';
 import { v4 as uuidv4 } from 'uuid';
 import * as docker from '../docker.js';
 import {
@@ -452,13 +453,12 @@ ${logsText}
     // 后台执行 AI 分析
     setImmediate(async () => {
       try {
-        const apiKey = ensureSettings().openaiApiKey;
-        const baseUrl = ensureSettings().openaiBaseUrl || 'http://localhost:11434/v1';
-        const model = ensureSettings().model;
-        const isLocal = baseUrl.includes('localhost') || baseUrl.includes('127.0.0.1');
-
-        if (!apiKey && !isLocal) return;
-        if (!model) return;
+        const cfg = resolveModelConfig(ensureSettings(), { requireApiKey: true });
+        if (!cfg.ok) {
+          broadcast({ type: 'docker_batch_analysis', status: 'skipped', code: cfg.code, containers, message: `${cfg.error} 本次不生成，不自动重试。`, sourceId: 'docker-batch' });
+          return;
+        }
+        const { apiKey, baseUrl, model } = cfg;
 
         const OpenAI = (await import('openai')).default;
         const openai = new OpenAI({ apiKey: apiKey || 'ollama', baseURL: baseUrl });
@@ -544,17 +544,16 @@ router.post('/api/docker/health-check/analyze', async (req, res) => {
         (skipped.length ? `\n- 已过滤：${skipped.join('，')}` : '') });
     }
 
-    const apiKey = ensureSettings().openaiApiKey;
-    const baseUrl = ensureSettings().openaiBaseUrl;
-    const model = ensureSettings().model;
+    const cfg = resolveModelConfig(ensureSettings(), { requireApiKey: true });
+    const { apiKey, baseUrl, model } = cfg.ok ? cfg : { apiKey: '', baseUrl: '', model: '' };
 
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
 
     // 没配模型就别报「未配置 API Key」这种死路了：先把已知事实用规则诊断讲清楚。
-    if (!apiKey) {
+    if (!cfg.ok) {
       sseText(res, buildRuleDiagnosis({
-        title: `容器健康诊断（规则诊断）· ${problems.length} 个问题容器`,
+        title: `容器健康诊断（规则诊断）· ${problems.length} 个问题容器 · ${cfg.error}`,
         lines: problems.map(p =>
           `- **${p.name}**（${p.sourceName || ''}）· ${p.exitType === 'log' ? '日志异常（运行中）' : explainExitCode(p.exitCode)}\n` +
           (p.errors?.length ? `  - 最近异常：${p.errors.slice(-3).join(' / ')}`
@@ -597,7 +596,7 @@ ${problemText}
 ### 🛡️ 预防措施`;
 
     const OpenAI = (await import('openai')).default;
-    const openai = new OpenAI({ apiKey, baseURL: baseUrl });
+    const openai = new OpenAI({ apiKey: apiKey || 'ollama', baseURL: baseUrl });
 
     let fullAnalysis = '';
 
@@ -695,16 +694,15 @@ router.post('/api/docker/patrol/analyze', async (req, res) => {
       return res.status(400).json({ error: '暂无异常日志' });
     }
 
-    const apiKey = ensureSettings().openaiApiKey;
-    const baseUrl = ensureSettings().openaiBaseUrl;
-    const model = ensureSettings().model;
+    const cfg = resolveModelConfig(ensureSettings(), { requireApiKey: true });
+    const { apiKey, baseUrl, model } = cfg.ok ? cfg : { apiKey: '', baseUrl: '', model: '' };
 
     // 没配模型：用规则诊断把巡检结果讲清楚，而不是 400「未配置 API Key」
-    if (!apiKey) {
+    if (!cfg.ok) {
       res.setHeader('Content-Type', 'text/event-stream');
       res.setHeader('Cache-Control', 'no-cache');
       sseText(res, buildRuleDiagnosis({
-        title: `容器日志巡检（规则诊断）· ${results.length} 个容器有异常日志`,
+        title: `容器日志巡检（规则诊断）· ${results.length} 个容器有异常日志 · ${cfg.error}`,
         lines: results.flatMap(r => [
           `- **${r.containerName}**（${r.sourceName}）· ${r.uniqueCount || r.matchCount} 种异常`,
           ...(r.lines || []).slice(-3).map(l => `  - [${l.level || 'ERROR'}] ${(l.content || l.line || '').slice(0, 160)}`),
@@ -738,7 +736,7 @@ ${containerText}
 ### 🛡️ 预防措施`;
 
     const OpenAI = (await import('openai')).default;
-    const openai = new OpenAI({ apiKey, baseURL: baseUrl });
+    const openai = new OpenAI({ apiKey: apiKey || 'ollama', baseURL: baseUrl });
 
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
@@ -815,9 +813,8 @@ router.post('/api/docker/container/:sourceId/:containerId/analyze', async (req, 
   res.flushHeaders?.();
 
   try {
-    const apiKey = ensureSettings().openaiApiKey;
-    const baseUrl = ensureSettings().openaiBaseUrl;
-    const model = ensureSettings().model;
+    const cfg = resolveModelConfig(ensureSettings(), { requireApiKey: true });
+    const { apiKey, baseUrl, model } = cfg.ok ? cfg : { apiKey: '', baseUrl: '', model: '' };
 
     const config = await getDockerConfig(sourceId);
     if (!config) {
@@ -863,9 +860,9 @@ router.post('/api/docker/container/:sourceId/:containerId/analyze', async (req, 
     }
 
     // 没配模型：给规则诊断（退出码解释 + 已知错误日志），别让人卡在「未配置 API Key」
-    if (!apiKey) {
+    if (!cfg.ok) {
       sseText(res, buildRuleDiagnosis({
-        title: `容器 ${facts.name} 诊断（规则诊断）`,
+        title: `容器 ${facts.name} 诊断（规则诊断）· ${cfg.error}`,
         lines: [
           `- 镜像: ${facts.image || '未知'}`,
           `- 当前状态: ${facts.state}`,
@@ -885,7 +882,7 @@ router.post('/api/docker/container/:sourceId/:containerId/analyze', async (req, 
     res.write(`data: ${JSON.stringify({ status: '正在请求模型…' })}\n\n`);
 
     const OpenAI = (await import('openai')).default;
-    const openai = new OpenAI({ apiKey, baseURL: baseUrl });
+    const openai = new OpenAI({ apiKey: apiKey || 'ollama', baseURL: baseUrl });
 
     // 统一走 llm-stream：思考期发心跳、正文照常转发、设置里关掉思考时请求引擎别思考
     // （实测本机 Qwen：正文首字 17s → 0.7s）

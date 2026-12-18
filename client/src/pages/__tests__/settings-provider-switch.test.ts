@@ -31,8 +31,9 @@ describe('切换 provider 的 baseUrl 覆盖规则', () => {
     expect(seg).toMatch(/providers\.some\(/);
   });
 
-  it('模型名也遵守同一规则（自定义地址下不覆盖用户填的模型）', () => {
+  it('预设不自动切换/固定模型：model 始终保持用户当前值（只由用户显式选择/填写）', () => {
     const seg = SRC.slice(SRC.indexOf('const handleProviderChange'), SRC.indexOf('const handleProviderChange') + 1600);
-    expect(seg).toMatch(/shouldAdoptPreset\s*\?\s*\(p\.models\[0\]/);
+    expect(seg).not.toMatch(/p\.models\[0\]/);
+    expect(seg).toMatch(/model:\s*prev\.model/);
   });
 });

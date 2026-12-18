@@ -1,3 +1,4 @@
+import { resolveModelConfig } from './model-config.js';
 import Docker from 'dockerode';
 import { errorMessage } from './errors.js';
 import path from 'path';
@@ -952,10 +953,17 @@ ${combined.map(d => `### ${d.container}${d.success ? '' : ' ⚠️ ' + d.error}`
 请用 Markdown 回复，语言与日志一致。`;
 
   // 调用 LLM（流式返回由调用方处理）
+  const cfg = resolveModelConfig({ openaiApiKey: apiKey, openaiBaseUrl: baseUrl, model }, { requireApiKey: false });
+  if (!cfg.ok) {
+    const err = new Error(cfg.error);
+    err.code = cfg.code;
+    err.missing = cfg.missing;
+    throw err;
+  }
   const { default: OpenAI } = await import('openai');
-  const openai = new OpenAI({ apiKey: apiKey || 'ollama', baseURL: baseUrl });
+  const openai = new OpenAI({ apiKey: cfg.apiKey || 'ollama', baseURL: cfg.baseUrl });
   const response = await openai.chat.completions.create({
-    model: model || 'qwen2.5:7b',
+    model: cfg.model,
     messages: [{ role: 'user', content: prompt }],
     temperature: 0.3,
     timeout: 120_000
