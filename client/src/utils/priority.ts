@@ -48,5 +48,5 @@ export function levelLabel(level?: string | null, rules?: PriorityRules | null):
 
 /** 审批端「将占用」文案 */
 export function levelZoneLabel(level?: string | null): string {
-  return String(level || '').toUpperCase() === 'P0' ? 'P0 专属额度' : '常规池';
+  return String(level || '').toUpperCase() === 'P0' ? 'P0 预留 + 常规池余量' : '常规池';
 }

@@ -8,7 +8,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import {
-  QUOTA_TOTAL, DSW_CARDS, P0_CARDS, NORMAL_POOL_CARDS,
+  QUOTA_TOTAL, DSW_CARDS, P0_CARDS, NORMAL_POOL_CARDS, P0_MAX_REQUEST_CARDS,
   PRIORITY_LEVELS, DEFAULT_PRIORITY_LEVEL, P0_ADMITTED_LEVEL,
   checkZoneAdmission,
 } from '../admission.js';
@@ -23,6 +23,7 @@ describe('分区常量：单一来源且派生值不写死', () => {
   it('★常规池是派生值：96 − 8 − 16 = 72', () => {
     expect(NORMAL_POOL_CARDS).toBe(QUOTA_TOTAL - DSW_CARDS - P0_CARDS);
     expect(NORMAL_POOL_CARDS).toBe(72);
+      expect(P0_MAX_REQUEST_CARDS).toBe(88);
   });
 
   it('★改 P0_CARDS 时常规池跟着变（证明不是写死的 72）', () => {
@@ -50,34 +51,64 @@ describe('优先级等级定义', () => {
   });
 });
 
-describe('R2：P0 区准入', () => {
-  it('P0 请求 16 卡、P0 区空 → 放行', () => {
+describe('R2：P0 准入（16 卡预留 + 常规池余量可叠加，最高 88）', () => {
+  it('P0 请求 16 卡、空载 → 放行', () => {
     const r = checkZoneAdmission({ priorityLevel: 'P0', requestedCards: 16, p0InUseCards: 0 });
     expect(r).toMatchObject({ ok: true, zone: 'p0' });
   });
 
-  it('★P0 请求 17 卡 → 拦截，且报错带规则号与算式', () => {
-    const r = checkZoneAdmission({ priorityLevel: 'P0', requestedCards: 17, p0InUseCards: 0 });
-    expect(r.ok).toBe(false);
-    expect(r.blockers[0].rule).toBe('R2');
-    expect(r.blockers[0].reason).toMatch(/P0 区容量 16 卡/);
-    expect(r.blockers[0].reason).toMatch(/96 − 8 DSW − 72 常规 = 16/);
-  });
-
-  it('P0 区已用 10、再要 8 → 拦截（10+8 > 16）', () => {
-    const r = checkZoneAdmission({ priorityLevel: 'P0', requestedCards: 8, p0InUseCards: 10 });
-    expect(r.ok).toBe(false);
-    expect(r.blockers[0].reason).toMatch(/在占用 10 卡/);
-  });
-
-  it('P0 区已用 10、再要 6 → 放行（恰好 16）', () => {
-    const r = checkZoneAdmission({ priorityLevel: 'P0', requestedCards: 6, p0InUseCards: 10 });
+  it('★P0 请求 17 卡、常规池充足 → 放行（16 预留 + 1 常规）', () => {
+    const r = checkZoneAdmission({ priorityLevel: 'P0', requestedCards: 17, p0InUseCards: 0, normalInUseCards: 0 });
     expect(r.ok).toBe(true);
+    expect(r.usage).toMatchObject({ p0ReservedRemaining: 16, normalCommitted: 0, normalRemaining: 72 });
+  });
+
+  it('★P0 请求 32 卡 → 放行（16 预留 + 16 常规）', () => {
+    const r = checkZoneAdmission({ priorityLevel: 'P0', requestedCards: 32, p0InUseCards: 0, normalInUseCards: 0 });
+    expect(r.ok).toBe(true);
+  });
+
+  it('★P0 请求 88 卡、全空余 → 放行；89 卡 → 静态拦截（P0 申请上限 88）', () => {
+    const ok = checkZoneAdmission({ priorityLevel: 'P0', requestedCards: 88, p0InUseCards: 0, normalInUseCards: 0 });
+    expect(ok.ok).toBe(true);
+    const bad = checkZoneAdmission({ priorityLevel: 'P0', requestedCards: 89, p0InUseCards: 0, normalInUseCards: 0 });
+    expect(bad.ok).toBe(false);
+    expect(bad.blockers[0].rule).toBe('R2');
+    expect(bad.blockers[0].reason).toMatch(/P0 申请上限 88 卡/);
+    expect(bad.blockers[0].reason).toMatch(/P0 预留 16 \+ 常规池 72 = 88/);
+  });
+
+  it('★常规池满（72）时 P0 17 卡拦截（预留 16 + 溢出 1 卡无常规余量）；P0 16 卡仍可只用预留', () => {
+    const bad = checkZoneAdmission({ priorityLevel: 'P0', requestedCards: 17, p0InUseCards: 0, normalInUseCards: 72 });
+    expect(bad.ok).toBe(false);
+    expect(bad.blockers[0].reason).toMatch(/常规池/);
+    const ok16 = checkZoneAdmission({ priorityLevel: 'P0', requestedCards: 16, p0InUseCards: 0, normalInUseCards: 72 });
+    expect(ok16.ok).toBe(true);
+  });
+
+  it('P0 已用 10、再要 8 → 16 预留内允许（10+8=18，溢出 2 用常规池）', () => {
+    const r = checkZoneAdmission({ priorityLevel: 'P0', requestedCards: 8, p0InUseCards: 10, normalInUseCards: 0 });
+    expect(r.ok).toBe(true);
+    expect(r.usage).toMatchObject({ p0ReservedUsed: 10, p0ReservedRemaining: 6, p0Overflow: 0, normalCommitted: 0 });
+  });
+
+  it('P0 区已用 10、再要 6 → 放行（恰好 16 预留）', () => {
+    const r = checkZoneAdmission({ priorityLevel: 'P0', requestedCards: 6, p0InUseCards: 10, normalInUseCards: 0 });
+    expect(r.ok).toBe(true);
+  });
+
+  it('★P0 已用 20（溢出 4 计入常规池）→ 常规余量正确扣减；P0 68 允许、69 拦截', () => {
+    const ok = checkZoneAdmission({ priorityLevel: 'P0', requestedCards: 68, p0InUseCards: 20, normalInUseCards: 0 });
+    expect(ok.ok).toBe(true);
+    expect(ok.usage).toMatchObject({ p0ReservedUsed: 16, p0Overflow: 4, normalCommitted: 4, normalRemaining: 68, p0ReservedRemaining: 0 });
+    const bad = checkZoneAdmission({ priorityLevel: 'P0', requestedCards: 69, p0InUseCards: 20, normalInUseCards: 0 });
+    expect(bad.ok).toBe(false);
+    expect(bad.blockers[0].reason).toMatch(/P0 溢出 4/);
   });
 });
 
-describe('R3：常规池准入', () => {
-  it('P1 请求 40 卡、常规池空 → 放行（32 卡上限已取消）', () => {
+describe('R3：常规池准入（P1/P2 最高 72，不借 P0 预留）', () => {
+  it('P1 请求 40 卡、常规池空 → 放行', () => {
     const r = checkZoneAdmission({ priorityLevel: 'P1', requestedCards: 40, normalInUseCards: 0 });
     expect(r).toMatchObject({ ok: true, zone: 'normal' });
   });
@@ -93,6 +124,22 @@ describe('R3：常规池准入', () => {
   it('P2 与 P1 同待遇（都落常规池）', () => {
     const r = checkZoneAdmission({ priorityLevel: 'P2', requestedCards: 80, normalInUseCards: 0 });
     expect(r.blockers[0].rule).toBe('R3');
+  });
+
+  it('★P1 不能占 P0 预留：P0 预留全空、常规池已用 70 时，P1 3 卡拦截、2 卡允许', () => {
+    const bad = checkZoneAdmission({ priorityLevel: 'P1', requestedCards: 3, p0InUseCards: 0, normalInUseCards: 70 });
+    expect(bad.ok).toBe(false);
+    expect(bad.blockers[0].reason).toMatch(/不借用 P0 预留 16 卡/);
+    const ok = checkZoneAdmission({ priorityLevel: 'P1', requestedCards: 2, p0InUseCards: 0, normalInUseCards: 70 });
+    expect(ok.ok).toBe(true);
+  });
+
+  it('★P0 已用 20（溢出4）时 P1 看到 normalCommitted=4：P1 68 允许、69 拦截', () => {
+    const ok = checkZoneAdmission({ priorityLevel: 'P1', requestedCards: 68, p0InUseCards: 20, normalInUseCards: 0 });
+    expect(ok.ok).toBe(true);
+    const bad = checkZoneAdmission({ priorityLevel: 'P1', requestedCards: 69, p0InUseCards: 20, normalInUseCards: 0 });
+    expect(bad.ok).toBe(false);
+    expect(bad.usage).toMatchObject({ p0Overflow: 4, normalCommitted: 4, normalRemaining: 68 });
   });
 });
 

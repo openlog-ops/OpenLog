@@ -26,23 +26,24 @@ afterEach(() => { if (root) act(() => root!.unmount()); container?.remove(); roo
 const GP7V = {
   policyVersion: '2026-12-16.1', quotaId: 'q-gp7v', gpuType: 'GP7V', applicable: true, p0Available: true,
   levels: [
-    { key: 'P0', label: 'P0 紧急', title: 'P0 紧急 · 16 卡专属额度', zone: 'p0', singleCap: 16, poolCap: 16, description: 'P0 描述' },
+    { key: 'P0', label: 'P0 紧急', title: 'P0 紧急 · 16 卡预留 + 常规池余量可叠加（最高 88）', zone: 'p0', singleCap: 88, poolCap: 88, description: 'P0 描述（先用 16 卡预留，超出用常规池余量）' },
     { key: 'P1', label: 'P1 常规', title: 'P1 常规 · 72 卡共享池（默认）', zone: 'normal', singleCap: 72, poolCap: 72, description: 'P1 描述' },
   ],
   zone: { quotaTotal: 96, dswCards: 8, p0Cards: 16, normalPoolCards: 72 },
-  singleCap: { P0: 16, P1: 72 }, poolCap: { P0: 16, P1: 72 },
+  singleCap: { P0: 88, P1: 72 }, poolCap: { P0: 88, P1: 72 },
   defaultLevel: 'P1', message: null, notes: [],
 };
 
 describe('★ PriorityRulesCard', () => {
   beforeEach(() => { apiFetchMock.mockReset(); });
 
-  it('GP7V：渲染 P0/P1 两行 + 96=8+16+72 分区 + 不互借 + P2 历史说明', async () => {
+  it('GP7V：渲染 P0/P1 两行（P0 88、P1 72）+ 96=8+16+72 分区 + P0 可用常规余量 + P2 历史说明', async () => {
     apiFetchMock.mockResolvedValue(GP7V);
     const el = await mount();
-    expect(el.querySelector('[data-testid="priority-rules-row-P0"]')?.textContent).toContain('16 卡');
+    expect(el.querySelector('[data-testid="priority-rules-row-P0"]')?.textContent).toContain('88 卡');
     expect(el.querySelector('[data-testid="priority-rules-row-P1"]')?.textContent).toContain('72 卡');
-    expect(el.textContent).toContain('P0 空闲也不借给常规池');
+    expect(el.textContent).toContain('P0 先用 16 卡预留');
+      expect(el.textContent).toContain('不借用 P0 预留');
     expect(el.textContent).toContain('P2 为历史低优先级标签');
     expect(el.textContent).not.toMatch(/P2 · /);
   });

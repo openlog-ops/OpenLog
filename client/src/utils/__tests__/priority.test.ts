@@ -7,11 +7,11 @@ import { levelLabel, levelZoneLabel, type PriorityRules } from '../priority';
 const RULES = {
   policyVersion: 'v', quotaId: 'q', gpuType: 'GP7V', applicable: true, p0Available: true,
   levels: [
-    { key: 'P0', label: 'P0 紧急', title: 'P0 紧急 · 16 卡专属额度', zone: 'p0', singleCap: 16, poolCap: 16, description: 'd0' },
+    { key: 'P0', label: 'P0 紧急', title: 'P0 紧急 · 16 卡预留 + 常规池余量可叠加（最高 88）', zone: 'p0', singleCap: 88, poolCap: 88, description: 'd0' },
     { key: 'P1', label: 'P1 常规', title: 'P1 常规 · 72 卡共享池（默认）', zone: 'normal', singleCap: 72, poolCap: 72, description: 'd1' },
   ],
   zone: { quotaTotal: 96, dswCards: 8, p0Cards: 16, normalPoolCards: 72 },
-  singleCap: { P0: 16, P1: 72 }, poolCap: { P0: 16, P1: 72 },
+  singleCap: { P0: 88, P1: 72 }, poolCap: { P0: 88, P1: 72 },
   defaultLevel: 'P1', message: null, notes: [],
 } as PriorityRules;
 
@@ -27,8 +27,8 @@ describe('★ 档位标签', () => {
     expect(levelLabel('P0', null)).toBe('P0 紧急');
     expect(levelLabel('P1', null)).toBe('P1 常规');
   });
-  it('levelZoneLabel：P0 → P0 专属额度；其它 → 常规池', () => {
-    expect(levelZoneLabel('P0')).toBe('P0 专属额度');
+  it('levelZoneLabel：P0 → P0 预留 + 常规池余量；其它 → 常规池', () => {
+    expect(levelZoneLabel('P0')).toBe('P0 预留 + 常规池余量');
     expect(levelZoneLabel('P1')).toBe('常规池');
     expect(levelZoneLabel(undefined)).toBe('常规池');
   });

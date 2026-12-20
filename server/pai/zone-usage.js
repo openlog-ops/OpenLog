@@ -18,12 +18,11 @@
  *
  * ## fail-closed
  *
- * 查询失败时**拒绝创建**，而不是放行。理由：常规池与 P0 区的溢出**平台都不会拦**
- * （总量 96 是上限，常规池涨到 80 时 80+8=88 ≤ 96 仍会被接受），
- * 也就是它只会安静吃掉 P0 区储备 —— 那正是 R2 禁止的事。
+ * 查询失败时**拒绝创建**，而不是放行。理由：常规池与 P0 溢出的准入约束是本地规则，
+ * 平台只保证总量 96（含 DSW 8）；不核实占用会超卖 P0 预留或常规池（P0 超 16 卡部分计入常规池）。
  */
 import { getDb } from '../db/index.js';
-import { P0_ADMITTED_LEVEL, P0_CARDS, NORMAL_POOL_CARDS } from './admission.js';
+import { P0_ADMITTED_LEVEL, P0_CARDS, NORMAL_POOL_CARDS, deriveZoneUsage } from './admission.js';
 
 /**
  * 本库中「可能已经占用算力」的申请。
@@ -120,10 +119,12 @@ export async function resolveZoneUsage({ listWorkloads, db = null } = {}) {
     }
   }
 
+  const derived = deriveZoneUsage({ p0InUseCards, normalInUseCards });
   return {
     ok: true,
-    p0InUseCards, p0ActiveCount,
-    normalInUseCards, normalActiveCount,
+    ...derived,
+    p0ActiveCount,
+    normalActiveCount,
   };
 }
 
@@ -136,17 +137,21 @@ export async function resolveZoneUsage({ listWorkloads, db = null } = {}) {
 export function formatZoneBlock(blocker, { priorityLevel, requestedCards, usage }) {
   if (!blocker) return '';
   const isP0 = String(priorityLevel) === P0_ADMITTED_LEVEL;
-  const zoneName = isP0 ? 'P0 区' : '常规池';
-  const capacity = isP0 ? P0_CARDS : NORMAL_POOL_CARDS;
-  const inUse = isP0 ? usage?.p0InUseCards : usage?.normalInUseCards;
-  const active = isP0 ? usage?.p0ActiveCount : usage?.normalActiveCount;
-
-  if (Number.isFinite(inUse) && Number.isFinite(active)) {
-    return `${zoneName}当前在占用 ${inUse} 卡（${active} 个仍存在的 workload），`
-      + `加本次 ${requestedCards} 卡将超过 ${capacity} 卡（规则 ${blocker.rule}）`;
+  const hasUsage = usage && Number.isFinite(Number(isP0 ? usage.p0InUseCards : usage.normalInUseCards));
+  const staticCap = isP0 ? P0_CARDS + NORMAL_POOL_CARDS : NORMAL_POOL_CARDS;
+  const requested0 = Math.max(0, Number(requestedCards) || 0);
+  const isStaticBlock = requested0 > staticCap || (isP0 && requested0 > P0_CARDS + NORMAL_POOL_CARDS);
+  if (!hasUsage || isStaticBlock) return `${blocker.reason}（规则 ${blocker.rule}）`;
+  const u = deriveZoneUsage(usage);
+  const requested = Math.max(0, Number(requestedCards) || 0);
+  if (isP0) {
+    const overflowRequested = Math.max(0, requested - u.p0ReservedRemaining);
+    return `P0 预留已用 ${u.p0ReservedUsed}/16 卡（P0 在用 ${u.p0InUseCards} 卡，其中溢出 ${u.p0Overflow} 卡计入常规池）；`
+      + `常规池已提交 ${u.normalCommitted}/72 卡（常规 ${u.normalInUseCards} 卡 + P0 溢出 ${u.p0Overflow} 卡），余量 ${u.normalRemaining} 卡；`
+      + `本次 ${requested} 卡需 P0 预留 ${requested - overflowRequested} 卡 + 常规池 ${overflowRequested} 卡，超过可用上限（规则 ${blocker.rule}）`;
   }
-  // 静态天花板（申请阶段，没有 usage）
-  return `${blocker.reason}（规则 ${blocker.rule}）`;
+  return `常规池已提交 ${u.normalCommitted}/72 卡（常规 ${u.normalInUseCards} 卡 + P0 溢出 ${u.p0Overflow} 卡），余量 ${u.normalRemaining} 卡；`
+    + `加本次 ${requested} 卡将超过容量 ${NORMAL_POOL_CARDS} 卡（P1/P2 不借用 P0 预留 ${u.p0ReservedRemaining} 卡，规则 ${blocker.rule}）`;
 }
 
 /** fail-closed 时的统一文案：要能让人一眼看出是依赖问题、不是配额问题。 */

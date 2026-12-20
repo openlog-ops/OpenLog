@@ -689,7 +689,7 @@ export default function Review() {
                     </p>
                     {rules.zone && (
                       <p className="mt-0.5 text-dark-500">
-                        {`配额 ${rules.zone.quotaTotal} 卡 = P0 ${rules.zone.p0Cards} + 常规 ${rules.zone.normalPoolCards} + DSW ${rules.zone.dswCards}；不跨区借用。`}
+                        {`配额 ${rules.zone.quotaTotal} 卡 = P0 预留 ${rules.zone.p0Cards} + 常规 ${rules.zone.normalPoolCards} + DSW ${rules.zone.dswCards}；P0 超预留可用常规池余量（最高 ${rules.singleCap?.P0 ?? 88} 卡），P1/P2 仅用常规池（${rules.singleCap?.P1 ?? rules.zone.normalPoolCards} 卡）不借 P0 预留。`}
                       </p>
                     )}
                     <p className="mt-0.5 text-dark-500">审批通过时仍会按实时占用复核（fail-closed）；不抢占、不插队。</p>

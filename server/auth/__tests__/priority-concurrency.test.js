@@ -94,12 +94,27 @@ describe('★ D4(a) P0 并发：8+8 成功、9+8 只成功一张（占用记账�
     expect(row.status).toBe('pending');
   });
 
-  it('9+8=17：只成功一张，另一张 P0_ZONE_FULL 被拒；只创建一个 job', async () => {
+  it('9+8=17：P0 溢出 1 卡使用常规池余量 → 两张都成功创建，p0InUse=17 / p0Overflow=1 / normalCommitted=1', async () => {
     const r1 = await mk(app, { title: 'race-9', replicas: 1, gpu: 9, priorityLevel: 'P0' });
     const r2 = await mk(app2, { title: 'race-8', replicas: 1, gpu: 8, priorityLevel: 'P0' });
     const results = await Promise.allSettled([
       R.reviewRequest(rootUser(), r1.id, { status: 'approved', createScope: scope() }),
       R.reviewRequest(rootUser(), r2.id, { status: 'approved', createScope: scope() }),
+    ]);
+    expect(results.map((x) => x.status)).toEqual(['fulfilled', 'fulfilled']);
+    expect(jobState.jobs).toHaveLength(2);
+    const usage = await resolveZoneUsage({ listWorkloads: async () => jobState.jobs });
+    expect(usage.p0InUseCards).toBe(17);
+    expect(usage.p0ReservedUsed).toBe(16);
+    expect(usage.p0Overflow).toBe(1);
+    expect(usage.normalCommitted).toBe(1);
+  });
+  it('80+9=89：P0 溢出超过常规池余量 → 只成功一张，另一张 P0_ZONE_FULL', async () => {
+    const a = await mk(app, { title: 'race-80b', replicas: 8, gpu: 10, priorityLevel: 'P0' });
+    const b = await mk(app2, { title: 'race-9b', replicas: 1, gpu: 9, priorityLevel: 'P0' });
+    const results = await Promise.allSettled([
+      R.reviewRequest(rootUser(), a.id, { status: 'approved', createScope: scope() }),
+      R.reviewRequest(rootUser(), b.id, { status: 'approved', createScope: scope() }),
     ]);
     const fulfilled = results.filter((x) => x.status === 'fulfilled');
     const rejected = results.filter((x) => x.status === 'rejected');
@@ -107,8 +122,5 @@ describe('★ D4(a) P0 并发：8+8 成功、9+8 只成功一张（占用记账�
     expect(rejected).toHaveLength(1);
     expect(rejected[0].reason?.code).toBe('P0_ZONE_FULL');
     expect(jobState.jobs).toHaveLength(1);
-
-    const usage = await resolveZoneUsage({ listWorkloads: async () => jobState.jobs });
-    expect(usage.p0InUseCards).toBeLessThanOrEqual(16);
   });
 });

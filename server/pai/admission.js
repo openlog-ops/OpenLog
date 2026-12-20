@@ -42,6 +42,9 @@ export const P0_CARDS = 16;      // P0 专用：1 台整机
  */
 export const NORMAL_POOL_CARDS = QUOTA_TOTAL - DSW_CARDS - P0_CARDS;
 
+/** P0 单次申请静态上限：16 卡预留 + 常规池 72 卡可叠加（DSW 8 不参与 DLC）。P1/P2 仍为 NORMAL_POOL_CARDS=72。 */
+export const P0_MAX_REQUEST_CARDS = P0_CARDS + NORMAL_POOL_CARDS;
+
 /**
  * 优先级等级（R2 / R5）。
  *
@@ -54,51 +57,91 @@ export const DEFAULT_PRIORITY_LEVEL = 'P1';
 export const P0_ADMITTED_LEVEL = 'P0';
 
 /**
- * 分区准入校验（v0.4 R2 / R3）。
+ * 分区用量派生（P0 预留 16 + 常规池 72；DSW 8 不参与 DLC）。
  *
- * 纯函数：占用数由调用方注入（来自 PAI 实时核对），**不在这里查任何外部接口** ——
- * 这样规则本身可以被穷举测试，而「占用怎么数」是另一个可单独验证的问题。
+ * 口径：
+ *   p0ReservedUsed = min(p0InUse, 16)
+ *   p0Overflow     = max(0, p0InUse - 16)
+ *   normalCommitted= normalInUse + p0Overflow
+ *   P0 请求先用 P0 预留剩余（16 - p0ReservedUsed），超出部分使用常规池余量（72 - normalCommitted）；
+ *   P1/P2 只能使用常规池，不能借 P0 预留。
  *
- * 两条独立的拦截，**报错必须说清是哪条规则、哪个分区、差多少**：
- *   · 非 P0 落常规池：`在占用 + 本次 > NORMAL_POOL_CARDS` → R3
- *   · P0 落 P0 区：`在占用 + 本次 > P0_CARDS` → R2
+ * @returns {{p0InUseCards,p0ReservedUsed,p0Overflow,normalInUseCards,normalCommitted,p0ReservedRemaining,normalRemaining}}
+ */
+export function deriveZoneUsage(input = {}) {
+  const p0InUseCards = Math.max(0, Number(input.p0InUseCards) || 0);
+  const normalInUseCards = Math.max(0, Number(input.normalInUseCards) || 0);
+  const p0ReservedUsed = Math.min(p0InUseCards, P0_CARDS);
+  const p0Overflow = Math.max(0, p0InUseCards - P0_CARDS);
+  const normalCommitted = normalInUseCards + p0Overflow;
+  const p0ReservedRemaining = P0_CARDS - p0ReservedUsed;
+  const normalRemaining = Math.max(0, NORMAL_POOL_CARDS - normalCommitted);
+  return { p0InUseCards, p0ReservedUsed, p0Overflow, normalInUseCards, normalCommitted, p0ReservedRemaining, normalRemaining };
+}
+
+/**
+ * 分区准入校验（v0.4 R2 / R3；2026-12-20 P0 溢出常规池修订）。
  *
- * **不允许跨区借用**：常规池满了不能去占 P0 区的 16 卡，反过来 P0 区满了也不能挤常规池 ——
- * 否则「P0 专用」这个说法就不成立了。
+ * 规则：
+ *   · P0 单次静态上限 = 16 + 72 = 88；P1/P2 静态上限 = 72。
+ *   · P0 动态：先用 P0 预留剩余 16 - p0ReservedUsed，超出部分必须 ≤ 72 - normalCommitted。
+ *   · P1/P2 动态：normalCommitted + requested ≤ 72；不得使用 P0 预留。
+ *   · 不把 sparse/无关限制混入；不跨区反向借用（P1 不借 P0 预留；P0 可借常规余量）。
  *
- * @returns {{ ok: boolean, zone: 'p0'|'normal', blockers: Array<{rule,reason,numbers}> }}
+ * @returns {{ ok: boolean, zone: 'p0'|'normal', blockers: Array<{rule,reason,numbers}>, usage: object, limits: object }}
  */
 export function checkZoneAdmission(input = {}) {
   const level = String(input.priorityLevel || DEFAULT_PRIORITY_LEVEL);
   const requested = Math.max(0, Number(input.requestedCards) || 0);
   const blockers = [];
-
   const isP0 = level === P0_ADMITTED_LEVEL;
   const zone = isP0 ? 'p0' : 'normal';
-  const capacity = isP0 ? P0_CARDS : NORMAL_POOL_CARDS;
-  const inUse = Math.max(0, Number(isP0 ? input.p0InUseCards : input.normalInUseCards) || 0);
+  const u = deriveZoneUsage(input);
+  const limits = { p0Reserve: P0_CARDS, normalPool: NORMAL_POOL_CARDS, p0MaxRequestCards: P0_MAX_REQUEST_CARDS };
 
-  if (requested > capacity) {
+  if (isP0) {
+    if (requested > P0_MAX_REQUEST_CARDS) {
+      blockers.push({
+        rule: 'R2',
+        reason: `该任务需要 ${requested} 卡，超出 P0 申请上限 ${P0_MAX_REQUEST_CARDS} 卡`
+          + `（P0 预留 ${P0_CARDS} + 常规池 ${NORMAL_POOL_CARDS} = ${P0_MAX_REQUEST_CARDS}；DSW ${DSW_CARDS} 不参与 DLC）`,
+        numbers: { requested, capacity: P0_MAX_REQUEST_CARDS, p0Reserve: P0_CARDS, normalPool: NORMAL_POOL_CARDS, quotaTotal: QUOTA_TOTAL },
+      });
+    } else {
+      const overflowRequested = Math.max(0, requested - u.p0ReservedRemaining);
+      if (overflowRequested > u.normalRemaining) {
+        blockers.push({
+          rule: 'R2',
+          reason: `P0 请求 ${requested} 卡：P0 预留剩余 ${u.p0ReservedRemaining} 卡，超出部分需占用常规池 ${overflowRequested} 卡；`
+            + `常规池已提交 ${u.normalCommitted} 卡（常规任务 ${u.normalInUseCards} + P0 溢出 ${u.p0Overflow}），余量 ${u.normalRemaining} 卡，超过可用`,
+          numbers: {
+            requested, p0ReservedUsed: u.p0ReservedUsed, p0ReservedRemaining: u.p0ReservedRemaining,
+            p0Overflow: u.p0Overflow, normalInUseCards: u.normalInUseCards, normalCommitted: u.normalCommitted,
+            normalRemaining: u.normalRemaining, overflowRequested, capacity: P0_MAX_REQUEST_CARDS,
+          },
+        });
+      }
+    }
+  } else if (requested > NORMAL_POOL_CARDS) {
     blockers.push({
-      rule: isP0 ? 'R2' : 'R3',
-      reason: isP0
-        ? `该任务需要 ${requested} 卡，超出 P0 区容量 ${P0_CARDS} 卡`
-          + `（${QUOTA_TOTAL} − ${DSW_CARDS} DSW − ${NORMAL_POOL_CARDS} 常规 = ${P0_CARDS}）`
-        : `该任务需要 ${requested} 卡，超出常规池容量 ${NORMAL_POOL_CARDS} 卡`
-          + `（${QUOTA_TOTAL} − ${DSW_CARDS} DSW − ${P0_CARDS} P0 = ${NORMAL_POOL_CARDS}）`,
-      numbers: { requested, capacity, quotaTotal: QUOTA_TOTAL },
+      rule: 'R3',
+      reason: `该任务需要 ${requested} 卡，超出常规池容量 ${NORMAL_POOL_CARDS} 卡`
+        + `（${QUOTA_TOTAL} − ${DSW_CARDS} DSW − ${P0_CARDS} P0 = ${NORMAL_POOL_CARDS}；P1/P2 不借用 P0 预留）`,
+      numbers: { requested, capacity: NORMAL_POOL_CARDS, quotaTotal: QUOTA_TOTAL, p0Reserve: P0_CARDS, dswCards: DSW_CARDS },
     });
-  } else if (inUse + requested > capacity) {
+  } else if (u.normalCommitted + requested > NORMAL_POOL_CARDS) {
     blockers.push({
-      rule: isP0 ? 'R2' : 'R3',
-      reason: isP0
-        ? `P0 区当前在占用 ${inUse} 卡，再加 ${requested} 卡会超过容量 ${P0_CARDS} 卡`
-        : `常规池当前在占用 ${inUse} 卡，再加 ${requested} 卡会超过容量 ${NORMAL_POOL_CARDS} 卡`,
-      numbers: { requested, inUse, capacity },
+      rule: 'R3',
+      reason: `常规池已提交 ${u.normalCommitted} 卡（常规任务 ${u.normalInUseCards} 卡 + P0 溢出 ${u.p0Overflow} 卡），余量 ${u.normalRemaining} 卡；`
+        + `加本次 ${requested} 卡将超过容量 ${NORMAL_POOL_CARDS} 卡（P1/P2 不借用 P0 预留 ${u.p0ReservedRemaining} 卡）`,
+      numbers: {
+        requested, normalInUseCards: u.normalInUseCards, p0Overflow: u.p0Overflow, normalCommitted: u.normalCommitted,
+        normalRemaining: u.normalRemaining, p0ReservedRemaining: u.p0ReservedRemaining, capacity: NORMAL_POOL_CARDS,
+      },
     });
   }
 
-  return { ok: blockers.length === 0, zone, blockers };
+  return { ok: blockers.length === 0, zone, blockers, usage: u, limits };
 }
 
 

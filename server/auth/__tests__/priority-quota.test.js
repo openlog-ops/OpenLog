@@ -65,14 +65,18 @@ describe('★ P0/P1/P2 × quota gpuType × 快照', () => {
     expect(snap.quotaId).toBe('q-gp7v');
     expect(snap.quotaGpuType).toBe('GP7V');
     expect(snap.zone).toBe('p0');
-    expect(snap.capCards).toBe(16);
+    expect(snap.capCards).toBe(88);
     expect(snap.priorityPolicy).not.toMatch(/紧急|常规/); // 不存中文文案
   });
 
-  it('GP7V：P0 20 卡 → 400 P0_CAPACITY_EXCEEDED；P2 80 卡 → 同 P1 按常规池上限（NORMAL_POOL_CAPACITY_EXCEEDED）', async () => {
+  it('GP7V：P0 32/88 卡可提交；P0 96 卡 → 400 P0_CAPACITY_EXCEEDED；P2 80 卡 → 同 P1 按常规池上限（NORMAL_POOL_CAPACITY_EXCEEDED）', async () => {
     await expect(mk(app, { priorityLevel: 'P0', replicas: 1, gpu: 16 })).resolves.toBeTruthy();
     await clearPending(app);
-    await expect(mk(app, { priorityLevel: 'P0', replicas: 4, gpu: 8 })).rejects.toMatchObject({ code: 'P0_CAPACITY_EXCEEDED' });
+    await expect(mk(app, { priorityLevel: 'P0', replicas: 4, gpu: 8 })).resolves.toBeTruthy(); // 32 卡：16 预留 + 16 常规
+    await clearPending(app);
+    await expect(mk(app, { priorityLevel: 'P0', replicas: 8, gpu: 11 })).resolves.toBeTruthy(); // 88 卡静态上限
+    await clearPending(app);
+    await expect(mk(app, { priorityLevel: 'P0', replicas: 8, gpu: 12 })).rejects.toMatchObject({ code: 'P0_CAPACITY_EXCEEDED' }); // 96 卡
     await expect(mk(app, { priorityLevel: 'P2', replicas: 8, gpu: 10 })).rejects.toMatchObject({ code: 'NORMAL_POOL_CAPACITY_EXCEEDED' });
     // P2 与 P1 同池：6 卡可通过
     const p2 = await mk(app, { priorityLevel: 'P2', replicas: 1, gpu: 6 });

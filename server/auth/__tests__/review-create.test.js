@@ -591,11 +591,19 @@ describe('★v0.4 静态天花板：申请阶段就拦住超配额卡数', () =>
     )).rejects.toMatchObject({ code: 'NORMAL_POOL_CAPACITY_EXCEEDED' });
   });
 
-  it('★P0 要 32 卡（超过 P0 区 16）→ 拒绝，报 P0 区容量', async () => {
+  it('★P0 要 32 卡（16 预留 + 16 常规）→ 放行', async () => {
+    const { u, org } = await mkApp();
+    const req = await requestsMod.createRequest(
+      { id: u.id, username: u.username, enabled: true, orgId: org.id, role: 'applicant' },
+      { ...base, replicas: 4, gpu: 8, priorityLevel: 'P0' },
+    );
+    expect(req.totalCards).toBe(32);
+  });
+  it('★P0 要 96 卡（超过 88 上限）→ 拒绝，报 P0 申请上限', async () => {
     const { u, org } = await mkApp();
     await expect(requestsMod.createRequest(
       { id: u.id, username: u.username, enabled: true, orgId: org.id, role: 'applicant' },
-      { ...base, replicas: 4, gpu: 8, priorityLevel: 'P0' },
+      { ...base, replicas: 8, gpu: 12, priorityLevel: 'P0' },
     )).rejects.toMatchObject({ code: 'P0_CAPACITY_EXCEEDED' });
   });
 
@@ -608,7 +616,7 @@ describe('★v0.4 静态天花板：申请阶段就拦住超配额卡数', () =>
     expect(req.totalCards).toBe(72);
   });
 
-  it('★P0 要 16 卡（恰好 P0 区上限）→ 放行', async () => {
+  it('★P0 要 16 卡（恰好 P0 预留）→ 放行', async () => {
     const { u, org } = await mkApp();
     const req = await requestsMod.createRequest(
       { id: u.id, username: u.username, enabled: true, orgId: org.id, role: 'applicant' },

@@ -669,8 +669,7 @@ export default function ApplyPage() {
           <div className="glass w-full max-w-sm space-y-3 rounded-xl p-4">
             <h3 className="text-sm font-semibold text-dark-100">确认申请 P0 紧急？</h3>
             <p className="text-xs text-dark-400">
-              P0 紧急使用 {rules?.singleCap?.P0 ?? ''} 卡专属额度（单次 ≤{rules?.singleCap?.P0 ?? ''} 卡），
-              资源稀缺、需人工审批且不抢占；实际可用性以审批/创建时实时占用为准。
+              P0 紧急先用 {rules?.zone?.p0Cards ?? 16} 卡 P0 预留，超出部分占用常规池余量，可叠加至最高 {rules?.singleCap?.P0 ?? 88} 卡（常规池 {rules?.zone?.normalPoolCards ?? 72} 卡）；资源稀缺、需人工审批且不抢占；实际可用性以审批/创建时实时占用为准。
             </p>
             <div className="flex justify-end gap-2">
               <button type="button" className={btn} disabled={busy} onClick={() => setP0ConfirmOpen(false)}>取消</button>

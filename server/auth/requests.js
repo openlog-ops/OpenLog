@@ -15,7 +15,7 @@ import { getDb, isDbReady, withTransaction } from '../db/index.js';
 import { findById } from './users.js';
 import {
   checkAdmission, checkZoneAdmission,
-  PRIORITY_LEVELS, DEFAULT_PRIORITY_LEVEL, P0_CARDS, NORMAL_POOL_CARDS,
+  PRIORITY_LEVELS, DEFAULT_PRIORITY_LEVEL, NORMAL_POOL_CARDS, P0_MAX_REQUEST_CARDS,
 } from '../pai/admission.js';
 import { readQuotaConfig } from '../pai/quota-resolve.js';
 import {
@@ -813,7 +813,7 @@ export async function reviewRequest(reviewer, id, { status, note = '', createSco
             ? (PRIORITY_LEVELS.includes(cur.priority_level) && cur.priority_level === 'P0' ? 'p0' : 'normal')
             : null,
           capCards: snapApplicable
-            ? (PRIORITY_LEVELS.includes(cur.priority_level) && cur.priority_level === 'P0' ? P0_CARDS : NORMAL_POOL_CARDS)
+            ? (PRIORITY_LEVELS.includes(cur.priority_level) && cur.priority_level === 'P0' ? P0_MAX_REQUEST_CARDS : NORMAL_POOL_CARDS)
             : null,
           /** 快照自身的口径标记，便于以后排查「这条是按哪版逻辑拍的」 */
           snapshotOf: 'approval',

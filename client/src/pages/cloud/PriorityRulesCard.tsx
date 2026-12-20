@@ -49,7 +49,7 @@ export default function PriorityRulesCard({ quotaId }: { quotaId?: string } = {}
                 {rules.levels.map((l) => (
                   <tr key={l.key} data-testid={`priority-rules-row-${l.key}`} className="border-b border-dark-800/60 last:border-0">
                     <td className="py-1.5 pr-3 font-medium text-dark-200">{l.label}</td>
-                    <td className="py-1.5 pr-3 text-dark-300">{l.zone === 'p0' ? 'P0 专属额度' : '常规池'}</td>
+                    <td className="py-1.5 pr-3 text-dark-300">{l.zone === 'p0' ? 'P0 预留 + 常规池余量' : '常规池'}</td>
                     <td className="py-1.5 pr-3 text-right font-mono text-dark-300">{l.singleCap} 卡</td>
                     <td className="py-1.5 pr-3 text-right font-mono text-dark-300">{l.poolCap} 卡</td>
                     <td className="py-1.5 text-dark-400">{l.description}</td>
@@ -60,8 +60,8 @@ export default function PriorityRulesCard({ quotaId }: { quotaId?: string } = {}
           </div>
           {rules.zone && (
             <p className="mt-2 text-[11px] text-dark-500" data-testid="priority-rules-zone">
-              配额 {rules.zone.quotaTotal} 卡 = DSW {rules.zone.dswCards} + P0 {rules.zone.p0Cards} + 常规 {rules.zone.normalPoolCards}；
-              P0 空闲也不借给常规池，双方不互借。
+              配额 {rules.zone.quotaTotal} 卡 = DSW {rules.zone.dswCards} + P0 预留 {rules.zone.p0Cards} + 常规 {rules.zone.normalPoolCards}；
+              P0 先用 {rules.zone.p0Cards} 卡预留，超出部分占用常规池余量（单次最高 {rules.singleCap?.P0 ?? '—'} 卡）；P1/P2 仅用常规池（{rules.singleCap?.P1 ?? rules.zone.normalPoolCards} 卡），不借用 P0 预留。
             </p>
           )}
           <p className="mt-1 text-[11px] text-dark-600">P2 为历史低优先级标签，与 P1 同池（常规池），新申请不展示。</p>

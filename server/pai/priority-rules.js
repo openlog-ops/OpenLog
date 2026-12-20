@@ -2,18 +2,18 @@
  * 申请档位（priorityLevel）规则：后端唯一来源（2026-12 p0p1 定稿）。
  *
  * - P0/P1/P2 是 GP7V 的「申请准入等级」，不是 PAI 调度优先级。
- * - 仅 GP7V 配额适用 96 / 8 DSW / 16 P0 / 72 常规 这套口径；非 GP7V（A100/L20 等）不适用，
+ * - 仅 GP7V 配额适用 96 / 8 DSW / 16 P0 预留 / 72 常规这套口径；P0 单次上限 = 16 + 72 = 88（超 16 用常规余量）；非 GP7V（A100/L20 等）不适用，
  *   显式 P0/P2 在提交时被 400 拒绝，审批/创建旁路 GP7V 的 96/16/72 校验。
  * - P2 只作历史值兼容（与 P1 同池），新申请表单不展示 P2。
  * - 前端不写死数字：一律读 buildPriorityRules() 的返回（或 /api/requests/priority-rules）。
  * - 这里不做新表/不改业务数据；只产出规则、能力载荷与配额 gpuType 解析。
  */
-import { QUOTA_TOTAL, DSW_CARDS, P0_CARDS, NORMAL_POOL_CARDS } from './admission.js';
+import { QUOTA_TOTAL, DSW_CARDS, P0_CARDS, NORMAL_POOL_CARDS, P0_MAX_REQUEST_CARDS } from './admission.js';
 import { readQuotaConfig } from './quota-resolve.js';
 import { credentialsFromEnv } from './live.js';
 import { listQuotas } from './quota.js';
 
-export const PRIORITY_POLICY_VERSION = '2026-12-16.1';
+export const PRIORITY_POLICY_VERSION = '2026-12-20.1';
 export const GP7V_GPU_TYPE = 'GP7V';
 export const PRIORITY_NOT_APPLICABLE_CODE = 'PRIORITY_NOT_APPLICABLE';
 
@@ -52,9 +52,9 @@ export function buildPriorityRules({ quotaId = '', gpuType = '' } = {}) {
   const levels = applicable
     ? [
       {
-        key: 'P0', label: 'P0 紧急', title: 'P0 紧急 · 16 卡专属额度', zone: 'p0',
-        singleCap: P0_CARDS, poolCap: P0_CARDS,
-        description: '用于有明确时限、需要优先获得 GP7V 资源的任务；单次最多 16 卡，使用 P0 专属额度。额度占满时需等待释放，不会抢占其他任务。',
+        key: 'P0', label: 'P0 紧急', title: 'P0 紧急 · 16 卡预留 + 常规池余量可叠加（最高 88）', zone: 'p0',
+        singleCap: P0_MAX_REQUEST_CARDS, poolCap: P0_MAX_REQUEST_CARDS,
+        description: '用于有明确时限、需要优先获得 GP7V 资源的任务；先用 16 卡 P0 预留，超出部分占用常规池余量（常规池 72 卡，单次最高 88 卡）。额度不足时需等待释放，不会抢占其他任务。',
       },
       {
         key: 'P1', label: 'P1 常规', title: 'P1 常规 · 72 卡共享池（默认）', zone: 'normal',
@@ -73,8 +73,8 @@ export function buildPriorityRules({ quotaId = '', gpuType = '' } = {}) {
     zone: applicable
       ? { quotaTotal: QUOTA_TOTAL, dswCards: DSW_CARDS, p0Cards: P0_CARDS, normalPoolCards: NORMAL_POOL_CARDS }
       : null,
-    singleCap: applicable ? { P0: P0_CARDS, P1: NORMAL_POOL_CARDS } : {},
-    poolCap: applicable ? { P0: P0_CARDS, P1: NORMAL_POOL_CARDS } : {},
+    singleCap: applicable ? { P0: P0_MAX_REQUEST_CARDS, P1: NORMAL_POOL_CARDS } : {},
+    poolCap: applicable ? { P0: P0_MAX_REQUEST_CARDS, P1: NORMAL_POOL_CARDS } : {},
     defaultLevel: 'P1',
     message: applicable ? null : (String(gpuType || '').trim()
       ? '优先级：不适用（仅 GP7V 配额支持 P0/P1/P2 分级）'
@@ -82,7 +82,7 @@ export function buildPriorityRules({ quotaId = '', gpuType = '' } = {}) {
     notes: applicable
       ? [
         'P0/P1 均需人工审批、不抢占；P0 为 16 卡准入预留，非物理隔离',
-        'P0 区满时等释放，不挤占 DSW 与常规池；常规池不借用 P0 空闲额度',
+        'P0 先用 16 卡预留，超出部分可占用常规池余量（最高 88 卡）；P1/P2 仅用常规池（最高 72 卡），不借用 P0 预留',
       ]
       : [],
   };

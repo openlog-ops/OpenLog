@@ -63,6 +63,15 @@ describe('求交：只算仍在 PAI 上的 workload', () => {
     expect(u.normalInUseCards).toBe(8);   // 4 × 2
   });
 
+  it('★P0 溢出常规池：p0InUse=20 → reservedUsed16/overflow4/normalCommitted8（常规4+溢出4）', async () => {
+    await clear();
+    await seedRequest({ id: 'p0-over', priorityLevel: 'P0', workloadId: 'j-over', gpu: 10, replicas: 2 });
+    await seedRequest({ id: 'p1-norm', priorityLevel: 'P1', workloadId: 'j-norm', gpu: 4 });
+    const u = await resolveZoneUsage({ listWorkloads: async () => [{ id: 'j-over' }, { id: 'j-norm' }] });
+    expect(u.ok).toBe(true);
+    expect(u).toMatchObject({ p0InUseCards: 20, p0ReservedUsed: 16, p0Overflow: 4, normalInUseCards: 4, normalCommitted: 8, normalRemaining: 64, p0ReservedRemaining: 0 });
+  });
+
   it('没有 workload_id 的申请不计占用（没提交过）', async () => {
     await clear();
     await seedRequest({ id: 'no-job', priorityLevel: 'P0', workloadId: '', gpu: 16 });
@@ -97,30 +106,34 @@ describe('★fail-closed', () => {
 });
 
 describe('拦截文案：必须带数字与 workload 数', () => {
-  it('P0 区满时给出「当前在占用 X 卡（N 个仍存在的 workload）」', () => {
+  it('P0 溢出/常规池不足：给出预留、溢出、normalCommitted 与需求数字', () => {
     const text = formatZoneBlock(
       { rule: 'R2', reason: 'x' },
       {
         priorityLevel: 'P0', requestedCards: 8,
-        usage: { p0InUseCards: 12, p0ActiveCount: 1 },
+        usage: { p0InUseCards: 12, p0ActiveCount: 1, normalInUseCards: 72, normalActiveCount: 1 },
       },
     );
-    expect(text).toMatch(/P0 区当前在占用 12 卡（1 个仍存在的 workload）/);
-    expect(text).toMatch(/加本次 8 卡将超过 16 卡/);
+    expect(text).toMatch(/P0 预留已用 12\/16 卡/);
+    expect(text).toMatch(/常规池已提交 72\/72 卡/);
+    expect(text).toMatch(/本次 8 卡需 P0 预留 4 卡 \+ 常规池 4 卡/);
     expect(text).toMatch(/规则 R2/);
     expect(P0_CARDS).toBe(16);
   });
 
-  it('常规池满时同样带数字', () => {
+  it('常规池满/P0 溢出时同样带数字与 P1 不借预留说明', () => {
     const text = formatZoneBlock(
       { rule: 'R3', reason: 'x' },
       {
         priorityLevel: 'P1', requestedCards: 20,
-        usage: { normalInUseCards: 60, normalActiveCount: 3 },
+        usage: { normalInUseCards: 60, normalActiveCount: 3, p0InUseCards: 0 },
       },
     );
-    expect(text).toMatch(/常规池当前在占用 60 卡（3 个仍存在的 workload）/);
-    expect(text).toMatch(/加本次 20 卡将超过 72 卡/);
+    expect(text).toMatch(/常规池已提交 60\/72 卡/);
+    expect(text).toMatch(/余量 12 卡/);
+    expect(text).toMatch(/加本次 20 卡将超过容量 72 卡/);
+    expect(text).toMatch(/不借用 P0 预留 16 卡/);
+    expect(text).toMatch(/规则 R3/);
     expect(NORMAL_POOL_CARDS).toBe(72);
   });
 
