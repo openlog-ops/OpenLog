@@ -552,3 +552,35 @@ describe('T3：配额代号 GU7E/GU8IS → 峰值（A100/L20）', () => {
     expect(lookupPeakTflops('GU8IS', 'bf16')).toBe(119.5);
   });
 });
+
+describe('#381 NVIDIA 官方 dense 峰值（L4/L40S/H100 SXM/H200 SXM/B300 Ultra）', () => {
+  it('L4：242/485 官方 sparse → dense 121/242.5；source/sourceVersion/updatedAt verified', () => {
+    expect(lookupPeakInfo('NVIDIA L4', 'bf16')).toEqual({ tflops: 121, source: 'nvidia-l4-official', confidence: 'verified', dense: true, sourceVersion: 'NVIDIA L4 Tensor Core GPU Datasheet（Sep 2024；dense=官方 sparse/2：121/242.5）', updatedAt: '2026-12-20' });
+    expect(lookupPeakInfo('L4', 'fp8')).toMatchObject({ tflops: 242.5, source: 'nvidia-l4-official', confidence: 'verified', dense: true });
+  });
+  it('L40S：官方 dense 362.05/733（sparse 733/1466）；source verified', () => {
+    expect(lookupPeakInfo('NVIDIA L40S', 'bf16')).toMatchObject({ tflops: 362.05, source: 'nvidia-l40s-official', confidence: 'verified', dense: true });
+    expect(lookupPeakInfo('NVIDIA L40S', 'fp8').tflops).toBe(733);
+  });
+  it('H100 SXM：官方 sparse 1979/3958 → dense 989.5/1979；NVL 不被 SXM 精确匹配', () => {
+    expect(lookupPeakInfo('NVIDIA H100 SXM', 'bf16')).toMatchObject({ tflops: 989.5, source: 'nvidia-h100-official', confidence: 'verified', dense: true });
+    expect(lookupPeakInfo('H100-SXM5', 'fp8').tflops).toBe(1979);
+    expect(lookupPeakInfo('NVIDIA H100 NVL', 'bf16').source).not.toBe('nvidia-h100-official');
+    expect(lookupPeakInfo('H100', 'bf16')).toMatchObject({ tflops: 989, source: 'vendor-spec' });
+  });
+  it('H200 SXM：官方 sparse 1979/3958 → dense 989.5/1979（preliminary 标注）；NVL 不被 SXM 精确匹配', () => {
+    const e = lookupPeakInfo('NVIDIA H200 SXM', 'bf16');
+    expect(e).toMatchObject({ tflops: 989.5, source: 'nvidia-h200-official', confidence: 'verified', dense: true });
+    expect(e.sourceVersion).toContain('preliminary');
+    expect(lookupPeakInfo('H200 SXM', 'fp8').tflops).toBe(1979);
+    expect(lookupPeakInfo('NVIDIA H200 NVL', 'bf16').source).not.toBe('nvidia-h200-official');
+  });
+  it('B300 Ultra/HGX B300：dense 2250/4500 TFLOPS；FP4 14000 dense 仅元数据（fp4 查询仍 null）', () => {
+    expect(lookupPeakInfo('NVIDIA B300 Ultra', 'bf16')).toMatchObject({ tflops: 2250, source: 'nvidia-blackwell-ultra-datasheet', confidence: 'verified', dense: true });
+    expect(lookupPeakInfo('HGX B300', 'fp8').tflops).toBe(4500);
+    const entry = _internals.GPU_PEAK_FLOPS.find((e) => e.pattern.test('HGX B300'));
+    expect(entry.fp4).toBe(14000);
+    expect(entry.fp4Sparse).toBe(18000);
+    expect(lookupPeakInfo('HGX B300', 'fp4').tflops).toBeNull();
+  });
+});

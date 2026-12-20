@@ -40,7 +40,17 @@ const GPU_PEAK_FLOPS = [
   { pattern: /RTX\s*4080/i, fp16: 97.5, fp8: 195 },
   { pattern: /RTX\s*3090/i, fp16: 71, fp8: null },
   { pattern: /RTX\s*3080/i, fp16: 59.5, fp8: null },
+  /**
+   * NVIDIA Blackwell Ultra（HGX B300；官方 datasheet Oct 2025）：FP4 官方脚注 Sparse | Dense = 18 | 14 PFLOPS；
+   * FP16/BF16 4.5 PFLOPS sparse → dense 2.25 PFLOPS（2250 TFLOPS）；FP8/FP6 9 PFLOPS sparse → dense 4.5 PFLOPS（4500 TFLOPS）。
+   * GPU_PEAK_FLOPS 只用 fp16/fp8 dense；FP4 仅记录元数据（lookupPeakInfo 对 fp4 未支持仍返回 null，不改变 dtype 语义）。
+   */
+  { pattern: /HGX\s*B300\b|B300\s*Ultra\b|B300[-_ ]?Ultra\b|Blackwell\s*Ultra/i, fp16: 2250, fp8: 4500, fp4: 14000, fp4Sparse: 18000, source: 'nvidia-blackwell-ultra-datasheet', confidence: 'verified', sourceVersion: 'NVIDIA Blackwell Ultra Datasheet（HGX B300；Oct 2025；BF16/FP16 2.25PF dense、FP8 4.5PF dense、FP4 18 sparse | 14 dense）', updatedAt: '2026-12-20', dense: true },
+  /** NVIDIA H200 SXM：官方 Datasheet（Nov 2024）/产品页（preliminary）；官方 Tensor Core 数值为 With Sparsity：BF16/FP16 1,979*→dense 989.5、FP8 3,958*→dense 1,979；NVL 不匹配此精确 pattern。 */
+  { pattern: /H200[-_\s]*SXM\b/i, fp16: 989.5, fp8: 1979, source: 'nvidia-h200-official', confidence: 'verified', sourceVersion: 'NVIDIA H200 Tensor Core GPU Datasheet（Nov 2024；SXM；preliminary；dense=官方 sparse/2：989.5/1,979）', updatedAt: '2026-12-20', dense: true },
   { pattern: /H200/i, fp16: 989, fp8: 1979 },
+  /** NVIDIA H100 SXM：官方 Datasheet（Sep 2024）/产品页；With Sparsity：BF16/FP16 1,979*→dense 989.5、FP8 3,958*→dense 1,979；H100 NVL 不匹配此精确 pattern，generic fallback 保持 989/1,979 向后兼容。 */
+  { pattern: /H100[-_\s]*SXM5?\b/i, fp16: 989.5, fp8: 1979, source: 'nvidia-h100-official', confidence: 'verified', sourceVersion: 'NVIDIA H100 Tensor Core GPU Datasheet（Sep 2024；SXM；dense=官方 sparse/2：989.5/1,979）', updatedAt: '2026-12-20', dense: true },
   { pattern: /H100/i, fp16: 989, fp8: 1979 },
   { pattern: /H800/i, fp16: 989, fp8: 1979 },
   /**
@@ -51,11 +61,13 @@ const GPU_PEAK_FLOPS = [
   { pattern: /A100.*(?:PCIe|PCIE|PCI-E).*80|A100[-_ ]?80G(?:B)?[-_ ]?(?:PCIe|PCIE|PCI-E)/i, fp16: 312, fp8: null, source: 'nvidia-a100-datasheet', confidence: 'verified', sourceVersion: 'NVIDIA A100 Tensor Core GPU Data Sheet（A100-80GB PCIe）', updatedAt: '2026-12-20', dense: true },
   { pattern: /A100[-_ ]?80G(?:B)?\b|A100.*SXM4.*80/i, fp16: 312, fp8: null, source: 'nvidia-a100-datasheet', confidence: 'verified', sourceVersion: 'NVIDIA A100 Tensor Core GPU Data Sheet（A100-80GB SXM4）', updatedAt: '2026-12-18', dense: true },
   { pattern: /A100/i, fp16: 312, fp8: null, source: 'nvidia-a100-datasheet', confidence: 'official-series', sourceVersion: 'NVIDIA A100 Tensor Core GPU Data Sheet（A100 系列，具体 SKU 待确认）', updatedAt: '2026-12-18', dense: true },
-  { pattern: /L40S/i, fp16: 362, fp8: 733 },
+  /** NVIDIA L40S 官方产品页/Datasheet：BF16/FP16 362.05 | 733*、FP8 733 | 1,466*（*With Sparsity）→ dense 362.05/733。 */
+  { pattern: /L40S/i, fp16: 362.05, fp8: 733, source: 'nvidia-l40s-official', confidence: 'verified', sourceVersion: 'NVIDIA L40S 官方产品页/Datasheet（dense 362.05/733；sparse 733/1,466；2026-12-20 核对）', updatedAt: '2026-12-20', dense: true },
   { pattern: /L40\b/i, fp16: 181, fp8: 362 },
   { pattern: /A6000/i, fp16: 154.8, fp8: null },
   { pattern: /A5000/i, fp16: 54.5, fp8: null },
-  { pattern: /L4\b/i, fp16: 121, fp8: 242 },
+  /** NVIDIA L4 官方 Datasheet（Sep 2024）：BF16/FP16 242*→dense 121、FP8 485*→dense 242.5（官方明确 1/2 lower without sparsity）。 */
+  { pattern: /L4\b/i, fp16: 121, fp8: 242.5, source: 'nvidia-l4-official', confidence: 'verified', sourceVersion: 'NVIDIA L4 Tensor Core GPU Datasheet（Sep 2024；dense=官方 sparse/2：121/242.5）', updatedAt: '2026-12-20', dense: true },
   { pattern: /T4\b/i, fp16: 65, fp8: null },
   { pattern: /V100/i, fp16: 125, fp8: null },
   { pattern: /H20/i, fp16: 148, fp8: 296 },

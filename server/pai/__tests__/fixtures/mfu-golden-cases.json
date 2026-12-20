@@ -2,25 +2,334 @@
   {
     "name": "A100 bf16",
     "gpuName": "NVIDIA A100-SXM4-80GB",
-    "samples": [{ "step": 1, "tokens": 1000, "seconds": 2, "cards": 1, "model": "qwen3.6-35b-a3b", "dtype": "bf16" }],
-    "expect": { "available": true, "peakTflops": 312, "peakSource": "nvidia-a100-datasheet", "peakConfidence": "verified", "peakDense": true, "tokensPerSec": 500, "mfu": 2.88, "achievedTflops": 9 }
+    "samples": [
+      {
+        "step": 1,
+        "tokens": 1000,
+        "seconds": 2,
+        "cards": 1,
+        "model": "qwen3.6-35b-a3b",
+        "dtype": "bf16"
+      }
+    ],
+    "expect": {
+      "available": true,
+      "peakTflops": 312,
+      "peakSource": "nvidia-a100-datasheet",
+      "peakConfidence": "verified",
+      "peakDense": true,
+      "tokensPerSec": 500,
+      "mfu": 2.88,
+      "achievedTflops": 9
+    }
   },
   {
     "name": "L20 bf16",
     "gpuName": "NVIDIA L20",
-    "samples": [{ "step": 1, "tokens": 1000, "seconds": 2, "cards": 1, "model": "qwen3.6-35b-a3b", "dtype": "bf16" }],
-    "expect": { "available": true, "peakTflops": 119.5, "peakSource": "spec-table-2026-12-20", "peakConfidence": "rated-unverified", "peakDense": true, "tokensPerSec": 500, "mfu": 7.53, "achievedTflops": 9 }
+    "samples": [
+      {
+        "step": 1,
+        "tokens": 1000,
+        "seconds": 2,
+        "cards": 1,
+        "model": "qwen3.6-35b-a3b",
+        "dtype": "bf16"
+      }
+    ],
+    "expect": {
+      "available": true,
+      "peakTflops": 119.5,
+      "peakSource": "spec-table-2026-12-20",
+      "peakConfidence": "rated-unverified",
+      "peakDense": true,
+      "tokensPerSec": 500,
+      "mfu": 7.53,
+      "achievedTflops": 9
+    }
   },
   {
     "name": "L20 fp8",
     "gpuName": "NVIDIA L20",
-    "samples": [{ "step": 1, "tokens": 1000, "seconds": 2, "cards": 1, "model": "qwen3.6-35b-a3b", "dtype": "fp8" }],
-    "expect": { "available": true, "peakTflops": 239, "peakSource": "spec-table-2026-12-20", "peakConfidence": "rated-unverified", "peakDense": true, "tokensPerSec": 500, "mfu": 3.77, "achievedTflops": 9 }
+    "samples": [
+      {
+        "step": 1,
+        "tokens": 1000,
+        "seconds": 2,
+        "cards": 1,
+        "model": "qwen3.6-35b-a3b",
+        "dtype": "fp8"
+      }
+    ],
+    "expect": {
+      "available": true,
+      "peakTflops": 239,
+      "peakSource": "spec-table-2026-12-20",
+      "peakConfidence": "rated-unverified",
+      "peakDense": true,
+      "tokensPerSec": 500,
+      "mfu": 3.77,
+      "achievedTflops": 9
+    }
   },
   {
     "name": "GP7V fp8 缺峰值",
     "gpuName": "GP7V",
-    "samples": [{ "step": 1, "tokens": 1000, "seconds": 2, "cards": 1, "model": "qwen3.6-35b-a3b", "dtype": "fp8" }],
-    "expect": { "available": false, "code": "MISSING_PEAK", "peakTflops": null, "tokensPerSec": 500, "mfu": null }
+    "samples": [
+      {
+        "step": 1,
+        "tokens": 1000,
+        "seconds": 2,
+        "cards": 1,
+        "model": "qwen3.6-35b-a3b",
+        "dtype": "fp8"
+      }
+    ],
+    "expect": {
+      "available": false,
+      "code": "MISSING_PEAK",
+      "peakTflops": null,
+      "tokensPerSec": 500,
+      "mfu": null
+    }
+  },
+  {
+    "name": "#381 L4 bf16",
+    "gpuName": "NVIDIA L4",
+    "samples": [
+      {
+        "step": 1,
+        "tokens": 1000,
+        "seconds": 2,
+        "cards": 1,
+        "model": "qwen3.6-35b-a3b",
+        "dtype": "bf16"
+      }
+    ],
+    "expect": {
+      "available": true,
+      "peakTflops": 121,
+      "peakSource": "nvidia-l4-official",
+      "peakConfidence": "verified",
+      "peakDense": true,
+      "tokensPerSec": 500,
+      "mfu": 7.44,
+      "achievedTflops": 9
+    }
+  },
+  {
+    "name": "#381 L4 fp8",
+    "gpuName": "NVIDIA L4",
+    "samples": [
+      {
+        "step": 1,
+        "tokens": 1000,
+        "seconds": 2,
+        "cards": 1,
+        "model": "qwen3.6-35b-a3b",
+        "dtype": "fp8"
+      }
+    ],
+    "expect": {
+      "available": true,
+      "peakTflops": 242.5,
+      "peakSource": "nvidia-l4-official",
+      "peakConfidence": "verified",
+      "peakDense": true,
+      "tokensPerSec": 500,
+      "mfu": 3.71,
+      "achievedTflops": 9
+    }
+  },
+  {
+    "name": "#381 L40S bf16",
+    "gpuName": "NVIDIA L40S",
+    "samples": [
+      {
+        "step": 1,
+        "tokens": 1000,
+        "seconds": 2,
+        "cards": 1,
+        "model": "qwen3.6-35b-a3b",
+        "dtype": "bf16"
+      }
+    ],
+    "expect": {
+      "available": true,
+      "peakTflops": 362.05,
+      "peakSource": "nvidia-l40s-official",
+      "peakConfidence": "verified",
+      "peakDense": true,
+      "tokensPerSec": 500,
+      "mfu": 2.49,
+      "achievedTflops": 9
+    }
+  },
+  {
+    "name": "#381 L40S fp8",
+    "gpuName": "NVIDIA L40S",
+    "samples": [
+      {
+        "step": 1,
+        "tokens": 1000,
+        "seconds": 2,
+        "cards": 1,
+        "model": "qwen3.6-35b-a3b",
+        "dtype": "fp8"
+      }
+    ],
+    "expect": {
+      "available": true,
+      "peakTflops": 733,
+      "peakSource": "nvidia-l40s-official",
+      "peakConfidence": "verified",
+      "peakDense": true,
+      "tokensPerSec": 500,
+      "mfu": 1.23,
+      "achievedTflops": 9
+    }
+  },
+  {
+    "name": "#381 H100 SXM bf16",
+    "gpuName": "NVIDIA H100 SXM",
+    "samples": [
+      {
+        "step": 1,
+        "tokens": 1000,
+        "seconds": 2,
+        "cards": 1,
+        "model": "qwen3.6-35b-a3b",
+        "dtype": "bf16"
+      }
+    ],
+    "expect": {
+      "available": true,
+      "peakTflops": 989.5,
+      "peakSource": "nvidia-h100-official",
+      "peakConfidence": "verified",
+      "peakDense": true,
+      "tokensPerSec": 500,
+      "mfu": 0.91,
+      "achievedTflops": 9
+    }
+  },
+  {
+    "name": "#381 H100 SXM fp8",
+    "gpuName": "NVIDIA H100 SXM",
+    "samples": [
+      {
+        "step": 1,
+        "tokens": 1000,
+        "seconds": 2,
+        "cards": 1,
+        "model": "qwen3.6-35b-a3b",
+        "dtype": "fp8"
+      }
+    ],
+    "expect": {
+      "available": true,
+      "peakTflops": 1979,
+      "peakSource": "nvidia-h100-official",
+      "peakConfidence": "verified",
+      "peakDense": true,
+      "tokensPerSec": 500,
+      "mfu": 0.45,
+      "achievedTflops": 9
+    }
+  },
+  {
+    "name": "#381 H200 SXM bf16",
+    "gpuName": "NVIDIA H200 SXM",
+    "samples": [
+      {
+        "step": 1,
+        "tokens": 1000,
+        "seconds": 2,
+        "cards": 1,
+        "model": "qwen3.6-35b-a3b",
+        "dtype": "bf16"
+      }
+    ],
+    "expect": {
+      "available": true,
+      "peakTflops": 989.5,
+      "peakSource": "nvidia-h200-official",
+      "peakConfidence": "verified",
+      "peakDense": true,
+      "tokensPerSec": 500,
+      "mfu": 0.91,
+      "achievedTflops": 9
+    }
+  },
+  {
+    "name": "#381 H200 SXM fp8",
+    "gpuName": "NVIDIA H200 SXM",
+    "samples": [
+      {
+        "step": 1,
+        "tokens": 1000,
+        "seconds": 2,
+        "cards": 1,
+        "model": "qwen3.6-35b-a3b",
+        "dtype": "fp8"
+      }
+    ],
+    "expect": {
+      "available": true,
+      "peakTflops": 1979,
+      "peakSource": "nvidia-h200-official",
+      "peakConfidence": "verified",
+      "peakDense": true,
+      "tokensPerSec": 500,
+      "mfu": 0.45,
+      "achievedTflops": 9
+    }
+  },
+  {
+    "name": "#381 B300 Ultra bf16",
+    "gpuName": "HGX B300",
+    "samples": [
+      {
+        "step": 1,
+        "tokens": 1000,
+        "seconds": 2,
+        "cards": 1,
+        "model": "qwen3.6-35b-a3b",
+        "dtype": "bf16"
+      }
+    ],
+    "expect": {
+      "available": true,
+      "peakTflops": 2250,
+      "peakSource": "nvidia-blackwell-ultra-datasheet",
+      "peakConfidence": "verified",
+      "peakDense": true,
+      "tokensPerSec": 500,
+      "mfu": 0.4,
+      "achievedTflops": 9
+    }
+  },
+  {
+    "name": "#381 B300 Ultra fp8",
+    "gpuName": "HGX B300",
+    "samples": [
+      {
+        "step": 1,
+        "tokens": 1000,
+        "seconds": 2,
+        "cards": 1,
+        "model": "qwen3.6-35b-a3b",
+        "dtype": "fp8"
+      }
+    ],
+    "expect": {
+      "available": true,
+      "peakTflops": 4500,
+      "peakSource": "nvidia-blackwell-ultra-datasheet",
+      "peakConfidence": "verified",
+      "peakDense": true,
+      "tokensPerSec": 500,
+      "mfu": 0.2,
+      "achievedTflops": 9
+    }
   }
 ]
