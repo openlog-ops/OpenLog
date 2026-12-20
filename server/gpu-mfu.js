@@ -44,9 +44,11 @@ const GPU_PEAK_FLOPS = [
   { pattern: /H100/i, fp16: 989, fp8: 1979 },
   { pattern: /H800/i, fp16: 989, fp8: 1979 },
   /**
-   * NVIDIA A100-80G SXM4 官方 Data Sheet：BF16/FP16 Tensor Core 312 TFLOPS（dense；624 sparse）；A100 无 FP8。
-   * 精确 SKU 才标 verified；泛 A100（PCIe/40G 等 SKU 可能不同）只标官方系列、具体 SKU 待确认，不标 verified。
+   * NVIDIA A100 80GB PCIe / SXM4 官方 Data Sheet：BF16/FP16 Tensor Core 312 TFLOPS（dense；624 sparse）；
+   * A100 无 FP8。FP32 19.5 / TF32 156 / INT8 624 等已有官方表但 GPU_PEAK_FLOPS 不新增带宽/功耗字段。
+   * PCIe 80GB 与 SXM4 80GB 均标 verified；泛 A100（40G/未知 form factor）仍 official-series，不标 verified。
    */
+  { pattern: /A100.*(?:PCIe|PCIE|PCI-E).*80|A100[-_ ]?80G(?:B)?[-_ ]?(?:PCIe|PCIE|PCI-E)/i, fp16: 312, fp8: null, source: 'nvidia-a100-datasheet', confidence: 'verified', sourceVersion: 'NVIDIA A100 Tensor Core GPU Data Sheet（A100-80GB PCIe）', updatedAt: '2026-12-20', dense: true },
   { pattern: /A100[-_ ]?80G(?:B)?\b|A100.*SXM4.*80/i, fp16: 312, fp8: null, source: 'nvidia-a100-datasheet', confidence: 'verified', sourceVersion: 'NVIDIA A100 Tensor Core GPU Data Sheet（A100-80GB SXM4）', updatedAt: '2026-12-18', dense: true },
   { pattern: /A100/i, fp16: 312, fp8: null, source: 'nvidia-a100-datasheet', confidence: 'official-series', sourceVersion: 'NVIDIA A100 Tensor Core GPU Data Sheet（A100 系列，具体 SKU 待确认）', updatedAt: '2026-12-18', dense: true },
   { pattern: /L40S/i, fp16: 362, fp8: 733 },
@@ -58,12 +60,12 @@ const GPU_PEAK_FLOPS = [
   { pattern: /V100/i, fp16: 125, fp8: null },
   { pattern: /H20/i, fp16: 148, fp8: 296 },
   /**
-   * NVIDIA L20：只填**稠密 Dense** 值，数值保留（FP16/BF16 119.5 TFLOPS、FP8 239 TFLOPS；不使用稀疏/INT8）。
-   * 来源：待核实公开资料（source=unverified-public）；未找到 NVIDIA 官方 L20 独立 Data Sheet，
-   * confidence=rated-unverified（待官方复核），不标 verified/official；后续获得官方 PDF 再升级并记录 URL/日期。
+   * NVIDIA L20：按 2026-12-20 规格表（dense）：FP32 59.8、TF32 119.5、BF16/FP16 119.5 TFLOPS、FP8 239 TFLOPS、
+   * INT8 239 TOPS、带宽 864 GB/s。GPU_PEAK_FLOPS 只存峰值字段 fp16/fp8（不新增带宽/功耗展示）。
+   * 未找到 NVIDIA 官方 L20 独立 Data Sheet，confidence 保持 rated-unverified（待官方复核）；source/sourceVersion 用中性规格表标注。
    * pattern 用词边界防止匹配 L200 等其它型号。
    */
-  { pattern: /NVIDIA\s*L20\b|(?:^|[^A-Za-z0-9])L20\b/i, fp16: 119.5, fp8: 239, source: 'unverified-public', confidence: 'rated-unverified', sourceVersion: '待核实公开资料（未找到 NVIDIA 官方 L20 独立 Data Sheet）', updatedAt: '2026-12-18', dense: true },
+  { pattern: /NVIDIA\s*L20\b|(?:^|[^A-Za-z0-9])L20\b/i, fp16: 119.5, fp8: 239, source: 'spec-table-2026-12-20', confidence: 'rated-unverified', sourceVersion: '规格表（2026-12-20）', updatedAt: '2026-12-20', dense: true },
   /**
    * 真武 810E（平台字段 gpuType=GP7V；作业日志里的设备名是 PPU-ZW810E）
    * = 阿里云 **PPU 1.1**（管理员 2026-12-16 确认）。
@@ -119,7 +121,7 @@ const inFlight = new Map();
  *   · 未知 GPU 型号 → null（不猜）
  */
 // 阿里云配额里的 GPU 代号（非市场名）→ 峰值表可识别的名称；仅在查不到峰值时兜底，不改 quota 原始字段/优先级判定。
-const PEAK_GPU_ALIASES = { GU7E: 'A100-80G', GU8IS: 'L20' };
+const PEAK_GPU_ALIASES = { GU7E: 'A100-80G', GU8IS: 'L20', 'A100-PCIE-80G': 'A100-80G-PCIe', 'A100-PCIE-80GB': 'A100-80G-PCIe', 'A100-80GB-PCIE': 'A100-80G-PCIe' };
 
 export function lookupPeakInfo(gpuName, dtype = 'fp16') {
   const emptyPeak = { tflops: null, source: null, confidence: null, dense: null, sourceVersion: null, updatedAt: null };

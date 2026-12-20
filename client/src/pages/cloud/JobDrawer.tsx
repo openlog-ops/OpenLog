@@ -121,7 +121,8 @@ function MfuMetrics({ mfu, showStageMeta = false, collapseDetails = false, infer
   const refOnly = Boolean(mfu.mfuReferenceOnly);
   const peakSrcText = mfu.peakSource === 'official-2026-12-17' ? '官方规格（2026-12-17）'
     : mfu.peakSource === 'nvidia-a100-datasheet' ? 'NVIDIA 官方规格'
-      : mfu.peakSource === 'unverified-public' ? '待核实公开资料（待 NVIDIA 官方复核）'
+      : mfu.peakSource === 'spec-table-2026-12-20' ? '规格表（2026-12-20）'
+        : mfu.peakSource === 'unverified-public' ? '待核实公开资料（待 NVIDIA 官方复核）'
         : mfu.peakSource === 'admin-ppt-2026-12-16' ? '历史管理员 PPT（2026-12-16）'
           : mfu.peakSource === 'vendor-spec' ? '厂商规格'
             : (mfu.peakSource || '来源未知');

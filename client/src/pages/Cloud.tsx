@@ -1180,7 +1180,7 @@ export default function CloudPage() {
       </div>
 
       <div hidden={activeTab !== 'govern'}><AllocationPlan /></div>
-      <div hidden={activeTab !== 'govern'}><PriorityRulesCard /></div>
+      <div hidden={activeTab !== 'govern'}><PriorityRulesCard quotaId={quota} /></div>
 
       {/* 自动治理：闲置自动停止 */}
       <section data-testid="gov-auto-culler" hidden={activeTab !== 'govern'} className="glass rounded-xl p-5 min-h-[120px]">

@@ -67,7 +67,7 @@ describe('T3 配额代号 → 峰值与优先级边界', () => {
     expect(await resolveQuotaGpuType({ quotaId: 'q-l20' })).toBe('L20');
     expect(await resolveQuotaGpuType({ quotaId: 'q-gp7v' })).toBe('GP7V');
     expect(lookupPeakInfo('A100-80G', 'bf16')).toMatchObject({ tflops: 312, source: 'nvidia-a100-datasheet', confidence: 'verified', dense: true });
-    expect(lookupPeakInfo('L20', 'bf16')).toMatchObject({ tflops: 119.5, source: 'unverified-public', confidence: 'rated-unverified', dense: true });
+    expect(lookupPeakInfo('L20', 'bf16')).toMatchObject({ tflops: 119.5, source: 'spec-table-2026-12-20', confidence: 'rated-unverified', dense: true });
     expect(lookupPeakInfo('L20', 'fp8').tflops).toBe(239);
     expect(lookupPeakInfo('GP7V', 'bf16')).toMatchObject({ tflops: 123, source: 'official-2026-12-17', confidence: 'verified' });
     // 原始代号直接查峰值也兼容

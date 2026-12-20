@@ -36,7 +36,8 @@ import {
 import { checkSpec, nearestPreset, modelFacts, adviseWithModel, PRESETS, ADVISE_PROMPT_VERSION } from '../auth/advise.js';
 import { appendAdviceRun, listAdviceRuns, getAdviceRun, referencedAdviceIdOf, adviceInputHash } from './advice-runs.js';
 import { checkAdmission } from '../pai/admission.js';
-import { buildPriorityRules, resolveRequestQuotaSnapshot } from '../pai/priority-rules.js';
+import { buildPriorityRules, resolveQuotaGpuType } from '../pai/priority-rules.js';
+import { resolveQuota } from '../pai/quota-resolve.js';
 import { listVisibleMounts } from './mounts.js';
 import { estimateWait, describeWait } from '../pai/wait-estimate.js';
 
@@ -261,10 +262,13 @@ export default function createAuthRouter({ ensureSettings }) {
    * 档位（P0 紧急 / P1 常规）能力与规则 —— 后端唯一来源。
    * 申请者、审批人、云服务页都可读；前端不写死 16/72/96/8。
    */
-  router.get('/api/requests/priority-rules', async (_req, res) => {
+  router.get('/api/requests/priority-rules', async (req, res) => {
     try {
-      const snap = await resolveRequestQuotaSnapshot(process.env);
-      res.json(buildPriorityRules(snap));
+      // 云服务页多配额：按当前 quotaId 返回该配额是否适用 P0/P1；不传则保持默认配额（GP7V）旧行为
+      const rq = resolveQuota({ query: req.query, env: process.env });
+      if (!rq.ok) return res.status(400).json({ ok: false, code: rq.code, error: rq.error });
+      const gpuType = await resolveQuotaGpuType({ quotaId: rq.quotaId, env: process.env });
+      res.json(buildPriorityRules({ quotaId: rq.quotaId, gpuType }));
     } catch (err) {
       res.status(500).json({ error: `读取档位规则失败：${err?.message || err}`, code: 'PRIORITY_RULES_FAILED' });
     }

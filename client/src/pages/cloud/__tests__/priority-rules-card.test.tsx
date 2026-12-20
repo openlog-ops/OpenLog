@@ -14,10 +14,10 @@ import PriorityRulesCard from '../PriorityRulesCard';
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;
-async function mount() {
+async function mount(quotaId?: string) {
   container = document.createElement('div'); document.body.appendChild(container);
   root = createRoot(container);
-  await act(async () => { root!.render(createElement(PriorityRulesCard)); });
+  await act(async () => { root!.render(createElement(PriorityRulesCard, { quotaId })); });
   await act(async () => { await Promise.resolve(); });
   return container;
 }

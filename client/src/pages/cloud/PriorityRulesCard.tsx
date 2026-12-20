@@ -4,17 +4,19 @@ import { fetchPriorityRules, type PriorityRules } from '../../utils/priority';
 /**
  * 云服务页「档位与分区」表：数据全部来自后端能力接口（不写死数字/文案）。
  */
-export default function PriorityRulesCard() {
+export default function PriorityRulesCard({ quotaId }: { quotaId?: string } = {}) {
   const [rules, setRules] = useState<PriorityRules | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
   useEffect(() => {
     let alive = true;
-    fetchPriorityRules()
+    setErr(null);
+    setRules(null);
+    fetchPriorityRules(quotaId)
       .then((r) => { if (alive) setRules(r); })
       .catch((e: unknown) => { if (alive) setErr(e instanceof Error ? e.message : String(e)); });
     return () => { alive = false; };
-  }, []);
+  }, [quotaId]);
 
   return (
     <section data-testid="priority-rules-card" className="glass rounded-xl p-5 min-h-[120px]">

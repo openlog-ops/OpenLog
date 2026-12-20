@@ -29,8 +29,9 @@ export interface PriorityRules {
   notes: string[];
 }
 
-export function fetchPriorityRules(): Promise<PriorityRules> {
-  return apiFetch<PriorityRules>('/api/requests/priority-rules');
+export function fetchPriorityRules(quotaId?: string): Promise<PriorityRules> {
+  const q = String(quotaId || '').trim();
+  return apiFetch<PriorityRules>(`/api/requests/priority-rules${q ? `?quotaId=${encodeURIComponent(q)}` : ''}`);
 }
 
 /** 档位展示文案（chips）：P0 紧急 / P1 常规 / 旧 P2 / 旧单默认 */
