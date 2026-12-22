@@ -40,8 +40,12 @@ describe('★ PriorityRulesCard', () => {
   it('GP7V：渲染 P0/P1 两行（P0 88、P1 72）+ 96=8+16+72 分区 + P0 可用常规余量 + P2 历史说明', async () => {
     apiFetchMock.mockResolvedValue(GP7V);
     const el = await mount();
-    expect(el.querySelector('[data-testid="priority-rules-row-P0"]')?.textContent).toContain('88 卡');
-      expect(el.querySelector('[data-testid="priority-rules-row-P0"]')?.textContent).toContain('16 卡');
+    expect(el.querySelector('thead')?.textContent).toContain('预留/自有池上限');
+    expect(el.textContent).not.toContain('池上限 88');
+    const rowP0 = el.querySelector('[data-testid="priority-rules-row-P0"]')?.textContent || '';
+    expect(rowP0).toContain('88 卡');
+    expect(rowP0).toContain('预留池 16 卡（单次最高 88 卡，可借常规池余量）');
+    expect(rowP0).not.toContain('P0 专属池 88');
       expect(el.textContent).toContain('规则版本 2026-12-20.1');
     expect(el.querySelector('[data-testid="priority-rules-row-P1"]')?.textContent).toContain('72 卡');
     expect(el.textContent).toContain('P0 先用 16 卡预留');

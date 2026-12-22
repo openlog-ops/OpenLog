@@ -183,3 +183,12 @@ describe('E · AI 意见快照（Review.tsx）', () => {
       expect(REVIEW).not.toMatch(/合计 \$\{selected\.totalCards\} 卡 \/ 当前档位上限/);
     });
   });
+
+  describe('#394 旧审批快照 UI 兼容断言', () => {
+    it('无档位策略字段的旧快照不回填，显示历史快照文案；有策略才显示快照摘要', () => {
+      expect(REVIEW).toContain("历史快照（旧审批未记录档位策略，不回填）");
+      expect(REVIEW).toMatch(/const hasPolicy = \['priorityPolicy', 'quotaGpuType', 'zone', 'capCards'\]/);
+      expect(REVIEW).toMatch(/hasPolicy\n\s*\?/);
+      expect(REVIEW).toMatch(/priority-snapshot-summary/);
+    });
+  });

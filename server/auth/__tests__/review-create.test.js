@@ -679,3 +679,25 @@ describe('#392 审批 override 档位上限集成/负向', () => {
     expect(row.status).toBe('pending');
   });
 });
+
+describe('#394 P1 override 档位上限集成/负向', () => {
+  const base = {
+    title: 'p1-override-cap', cpu: 8, memory: 64, hours: 1,
+    outputPath: `${TEST_CONTAINER_PATH}/p1override`, mountIds: [TEST_MOUNT_ID], image: 'i:1', command: 'c',
+  };
+  it('P1 原申请 1 卡 → override 80 卡（8×10）拦截 NORMAL_POOL_CAPACITY_EXCEEDED，保持 pending', async () => {
+    const org = await (await import('../orgs.js')).createOrg({ name: uniq('g'), canApply: true });
+    const u = await users.createUser({ username: uniq('a'), password: 'applicant-pass-1', role: 'applicant', orgId: org.id });
+    const root = await getRoot();
+    const req = await requestsMod.createRequest(
+      { id: u.id, username: u.username, enabled: true, orgId: org.id, role: 'applicant' },
+      { ...base, replicas: 1, gpu: 1, priorityLevel: 'P1' },
+    );
+    await expect(requestsMod.reviewRequest({ id: root.id, role: 'root' }, req.id, {
+      status: 'approved', override: { replicas: 8, gpu: 10, cpu: 8, memory: 64, hours: 1 },
+    })).rejects.toMatchObject({ code: 'NORMAL_POOL_CAPACITY_EXCEEDED' });
+    const { getDb } = await import('../../db/index.js');
+    const row = (await getDb().all('SELECT status FROM app_requests WHERE id = ?', req.id))[0];
+    expect(row.status).toBe('pending');
+  });
+});

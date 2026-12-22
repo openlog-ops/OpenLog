@@ -41,7 +41,7 @@ export default function PriorityRulesCard({ quotaId }: { quotaId?: string } = {}
                   <th className="py-1.5 pr-3 text-left font-normal">档位</th>
                   <th className="py-1.5 pr-3 text-left font-normal">进入的池</th>
                   <th className="py-1.5 pr-3 text-right font-normal">单次上限</th>
-                  <th className="py-1.5 pr-3 text-right font-normal">池上限</th>
+                  <th className="py-1.5 pr-3 text-right font-normal">预留/自有池上限</th>
                   <th className="py-1.5 text-left font-normal">说明</th>
                 </tr>
               </thead>
@@ -51,7 +51,7 @@ export default function PriorityRulesCard({ quotaId }: { quotaId?: string } = {}
                     <td className="py-1.5 pr-3 font-medium text-dark-200">{l.label}</td>
                     <td className="py-1.5 pr-3 text-dark-300">{l.zone === 'p0' ? 'P0 预留 + 常规池余量' : '常规池'}</td>
                     <td className="py-1.5 pr-3 text-right font-mono text-dark-300">{l.singleCap} 卡</td>
-                    <td className="py-1.5 pr-3 text-right font-mono text-dark-300">{l.poolCap} 卡</td>
+                    <td className="py-1.5 pr-3 text-right font-mono text-dark-300">{l.zone === 'p0' ? `预留池 ${l.poolCap} 卡（单次最高 ${l.singleCap} 卡，可借常规池余量）` : `${l.poolCap} 卡`}</td>
                     <td className="py-1.5 text-dark-400">{l.description}</td>
                   </tr>
                 ))}
