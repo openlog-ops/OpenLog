@@ -1146,6 +1146,13 @@ You can also override there:
 > (utilization/VRAM/temperature only). That's deliberate: no number is better than a fake one
 > derived from GPU utilization.
 
+#### Cloud GPU quota priority caps (GP7V)
+
+- GP7V priority levels are **single-select** (`priorityLevel` P0/P1; P2 is legacy): one request has one level.
+- P0 reserves 16 cards and may use remaining normal-pool capacity: **P0 `singleCap=88`** (16 reserved + 72 normal), **P0 `poolCap=16`** (reserved pool). P1/P2 are capped at 72 and cannot borrow P0 reserved capacity.
+- Dynamic checks: `p0ReservedUsed=min(p0InUse,16)`, `p0Overflow=max(0,p0InUse-16)`, `normalCommitted=normalInUse+p0Overflow`; P0 overflow must fit remaining normal-pool capacity. DSW's 8 cards are not part of the DLC pool.
+- A100/L20 quotas do not use the P0/P1 partition rules. Rule API: `GET /api/requests/priority-rules?quotaId=...`.
+
 ### 🔔 Alert Rules
 
 - Configured per machine: keywords, level filter, cooldown, webhook URL

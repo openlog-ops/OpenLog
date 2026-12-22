@@ -1006,6 +1006,13 @@ myengine:generation_tokens_total 7890
 > 如果容器里的服务暂时没做指标上报，卡片上就**不会显示 MFU**（只有利用率/显存/温度）——
 > 这是刻意设计：宁可不显示，也不给一个用 GPU 利用率冒充的假数。
 
+#### 云上 GPU 配额档位上限（GP7V）
+
+- GP7V 档位为**单选**（`priorityLevel` P0/P1，P2 仅历史兼容）：一份申请只有一个档位。
+- P0 预留 16 卡，并可继续使用常规池余量：**P0 `singleCap=88`**（16 预留 + 72 常规），**P0 `poolCap=16`**（P0 预留池上限）；P1/P2 上限 72，且不能借用 P0 预留。单次最高 88 卡，不代表存在 88 卡 P0 专属池。
+- 动态校验：`p0ReservedUsed=min(p0InUse,16)`、`p0Overflow=max(0,p0InUse-16)`、`normalCommitted=normalInUse+p0Overflow`；P0 超出预留部分必须不超过常规池剩余容量。DSW 的 8 卡不参与 DLC 池。
+- A100/L20 配额不适用 P0/P1 分区规则。规则接口：`GET /api/requests/priority-rules?quotaId=...`。
+
 ### 🔔 告警规则
 
 - 每台机器独立配置：关键词、级别过滤、冷却时间、Webhook URL

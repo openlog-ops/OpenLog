@@ -584,3 +584,11 @@ describe('#381 NVIDIA 官方 dense 峰值（L4/L40S/H100 SXM/H200 SXM/B300 Ultra
     expect(lookupPeakInfo('HGX B300', 'fp4').tflops).toBeNull();
   });
 });
+
+describe('#392 B300 bare name 与命名边界', () => {
+  it('NVIDIA B300 / B300 匹配 HGX B300 峰值；GB300 不误匹配', () => {
+    expect(lookupPeakInfo('NVIDIA B300', 'bf16')).toMatchObject({ tflops: 2250, source: 'nvidia-blackwell-ultra-datasheet', confidence: 'verified', dense: true });
+    expect(lookupPeakInfo('B300', 'fp8').tflops).toBe(4500);
+    expect(lookupPeakInfo('GB300', 'bf16').source).not.toBe('nvidia-blackwell-ultra-datasheet');
+  });
+});

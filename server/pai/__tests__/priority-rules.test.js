@@ -21,7 +21,7 @@ describe('★ 能力载荷 buildPriorityRules（GP7V）', () => {
     expect(r.applicable).toBe(true);
     expect(r.p0Available).toBe(true);
     expect(r.levels.map((l) => l.key)).toEqual(['P0', 'P1']);
-    expect(r.levels[0]).toMatchObject({ label: 'P0 紧急', zone: 'p0', singleCap: 88, poolCap: 88 });
+    expect(r.levels[0]).toMatchObject({ label: 'P0 紧急', zone: 'p0', singleCap: 88, poolCap: 16 });
       expect(r.levels[0].title).toContain('16 卡预留');
       expect(r.levels[0].title).toContain('最高 88');
       expect(r.levels[0].description).not.toContain('单次最多 16 卡');
@@ -29,7 +29,7 @@ describe('★ 能力载荷 buildPriorityRules（GP7V）', () => {
     expect(r.levels[1]).toMatchObject({ label: 'P1 常规', zone: 'normal', singleCap: 72, poolCap: 72 });
     expect(r.zone).toEqual({ quotaTotal: 96, dswCards: 8, p0Cards: 16, normalPoolCards: 72 });
     expect(r.singleCap).toEqual({ P0: 88, P1: 72 });
-    expect(r.poolCap).toEqual({ P0: 88, P1: 72 });
+    expect(r.poolCap).toEqual({ P0: 16, P1: 72 });
     expect(r.policyVersion).toBeTruthy();
     expect(r.message).toBeNull();
     // P2 不展示（新申请）

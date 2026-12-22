@@ -756,6 +756,21 @@ export async function reviewRequest(reviewer, id, { status, note = '', createSco
           });
         }
         /**
+         * 审批阶段静态档位上限（与提交/创建同口径）：override 后也可能超限；
+         * 在写快照前拦截，避免批准一份创建阶段必然被拒的超限规格。
+         * 动态占用复核仍在创建路径（fail-closed）。
+         */
+        if (status === 'approved' && snapApplicable) {
+          const curLevel = PRIORITY_LEVELS.includes(cur.priority_level) ? cur.priority_level : DEFAULT_PRIORITY_LEVEL;
+          const curCards = (Number(cur.replicas) || 1) * (Number(cur.gpu) || 0);
+          const capCheck = checkZoneAdmission({ priorityLevel: curLevel, requestedCards: curCards });
+          if (!capCheck.ok) {
+            const b = capCheck.blockers[0];
+            throw new RequestError(400, b.reason, b.rule === 'R2' ? 'P0_CAPACITY_EXCEEDED' : 'NORMAL_POOL_CAPACITY_EXCEEDED');
+          }
+        }
+
+        /**
          * AI 意见引用校验（E）：存在 + 属于本申请 + spec_version 一致 + 最终规格 input_hash 一致。
          * 必须放在 override 应用之后（比较的是最终审批快照的输入）。
          */

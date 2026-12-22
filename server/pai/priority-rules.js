@@ -53,7 +53,7 @@ export function buildPriorityRules({ quotaId = '', gpuType = '' } = {}) {
     ? [
       {
         key: 'P0', label: 'P0 紧急', title: 'P0 紧急 · 16 卡预留 + 常规池余量可叠加（最高 88）', zone: 'p0',
-        singleCap: P0_MAX_REQUEST_CARDS, poolCap: P0_MAX_REQUEST_CARDS,
+        singleCap: P0_MAX_REQUEST_CARDS, poolCap: P0_CARDS,
         description: '用于有明确时限、需要优先获得 GP7V 资源的任务；先用 16 卡 P0 预留，超出部分占用常规池余量（常规池 72 卡，单次最高 88 卡）。额度不足时需等待释放，不会抢占其他任务。',
       },
       {
@@ -74,7 +74,7 @@ export function buildPriorityRules({ quotaId = '', gpuType = '' } = {}) {
       ? { quotaTotal: QUOTA_TOTAL, dswCards: DSW_CARDS, p0Cards: P0_CARDS, normalPoolCards: NORMAL_POOL_CARDS }
       : null,
     singleCap: applicable ? { P0: P0_MAX_REQUEST_CARDS, P1: NORMAL_POOL_CARDS } : {},
-    poolCap: applicable ? { P0: P0_MAX_REQUEST_CARDS, P1: NORMAL_POOL_CARDS } : {},
+    poolCap: applicable ? { P0: P0_CARDS, P1: NORMAL_POOL_CARDS } : {},
     defaultLevel: 'P1',
     message: applicable ? null : (String(gpuType || '').trim()
       ? '优先级：不适用（仅 GP7V 配额支持 P0/P1/P2 分级）'

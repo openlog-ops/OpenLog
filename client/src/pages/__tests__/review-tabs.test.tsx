@@ -19,11 +19,15 @@ const mocks = vi.hoisted(() => ({
   apiFetch: vi.fn(), apiJson: vi.fn(), fetchPriorityRules: vi.fn(),
 }));
 vi.mock('../../api/client', () => ({ apiFetch: mocks.apiFetch, apiJson: mocks.apiJson }));
-vi.mock('../../utils/priority', () => ({
-  fetchPriorityRules: mocks.fetchPriorityRules,
-  levelZoneLabel: () => '',
-  levelLabel: () => '',
-}));
+vi.mock('../../utils/priority', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../utils/priority')>();
+  return {
+    ...actual,
+    fetchPriorityRules: mocks.fetchPriorityRules,
+    levelZoneLabel: () => '',
+    levelLabel: () => '',
+  };
+});
 
 import Review from '../Review';
 

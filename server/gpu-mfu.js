@@ -45,7 +45,7 @@ const GPU_PEAK_FLOPS = [
    * FP16/BF16 4.5 PFLOPS sparse → dense 2.25 PFLOPS（2250 TFLOPS）；FP8/FP6 9 PFLOPS sparse → dense 4.5 PFLOPS（4500 TFLOPS）。
    * GPU_PEAK_FLOPS 只用 fp16/fp8 dense；FP4 仅记录元数据（lookupPeakInfo 对 fp4 未支持仍返回 null，不改变 dtype 语义）。
    */
-  { pattern: /HGX\s*B300\b|B300\s*Ultra\b|B300[-_ ]?Ultra\b|Blackwell\s*Ultra/i, fp16: 2250, fp8: 4500, fp4: 14000, fp4Sparse: 18000, source: 'nvidia-blackwell-ultra-datasheet', confidence: 'verified', sourceVersion: 'NVIDIA Blackwell Ultra Datasheet（HGX B300；Oct 2025；BF16/FP16 2.25PF dense、FP8 4.5PF dense、FP4 18 sparse | 14 dense）', updatedAt: '2026-12-20', dense: true },
+  { pattern: /\bB300\b|Blackwell\s*Ultra/i, fp16: 2250, fp8: 4500, fp4: 14000, fp4Sparse: 18000, source: 'nvidia-blackwell-ultra-datasheet', confidence: 'verified', sourceVersion: 'NVIDIA Blackwell Ultra Datasheet（HGX B300；Oct 2025；BF16/FP16 2.25PF dense、FP8 4.5PF dense、FP4 18 sparse | 14 dense）', updatedAt: '2026-12-20', dense: true },
   /** NVIDIA H200 SXM：官方 Datasheet（Nov 2024）/产品页（preliminary）；官方 Tensor Core 数值为 With Sparsity：BF16/FP16 1,979*→dense 989.5、FP8 3,958*→dense 1,979；NVL 不匹配此精确 pattern。 */
   { pattern: /H200[-_\s]*SXM\b/i, fp16: 989.5, fp8: 1979, source: 'nvidia-h200-official', confidence: 'verified', sourceVersion: 'NVIDIA H200 Tensor Core GPU Datasheet（Nov 2024；SXM；preliminary；dense=官方 sparse/2：989.5/1,979）', updatedAt: '2026-12-20', dense: true },
   { pattern: /H200/i, fp16: 989, fp8: 1979 },

@@ -26,7 +26,7 @@ describe('复核台 · stale 视觉反馈', () => {
   });
 
   it('stale 时通过按钮被禁用（不能拿旧结论批准）', () => {
-    expect(REVIEW).toMatch(/const canApprove = advice\?\.admission\.ok === true && advice\?\.verdict !== 'no' && !stale;/);
+    expect(REVIEW).toMatch(/const canApprove = advice\?\.admission\.ok === true && advice\?\.verdict !== 'no' && !stale && !draftPriority\.over;/);
   });
 });
 
@@ -169,3 +169,17 @@ describe('E · AI 意见快照（Review.tsx）', () => {
     expect(REVIEW).toMatch(/adviceId: advice\?\.adviceId \|\| undefined/);
   });
 });
+
+  describe('Review 档位预检按申请配额/draft 修复', () => {
+    it('规则请求使用当前申请 quotaId，而不是默认配额', () => {
+      expect(REVIEW).toMatch(/selectedQuotaId/);
+      expect(REVIEW).toMatch(/fetchPriorityRules\(selectedQuotaId \|\| undefined\)/);
+      expect(REVIEW).not.toMatch(/fetchPriorityRules\(\)\.then/);
+    });
+    it('预检使用 draft 总量/上限/超限提示，不再用 selected.totalCards 显示合计', () => {
+      expect(REVIEW).toMatch(/computeDraftTotalCards\(draft, selected\)/);
+      expect(REVIEW).toMatch(/拟批准合计 \$\{draftTotalCards\} 卡/);
+      expect(REVIEW).toMatch(/priority-draft-over-limit/);
+      expect(REVIEW).not.toMatch(/合计 \$\{selected\.totalCards\} 卡 \/ 当前档位上限/);
+    });
+  });

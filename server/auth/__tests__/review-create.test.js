@@ -640,3 +640,42 @@ describe('★v0.4 静态天花板：申请阶段就拦住超配额卡数', () =>
     }
   });
 });
+
+describe('#392 审批 override 档位上限集成/负向', () => {
+  const base = {
+    title: 'override-cap', cpu: 8, memory: 64, hours: 1,
+    outputPath: `${TEST_CONTAINER_PATH}/override`, mountIds: [TEST_MOUNT_ID], image: 'i:1', command: 'c',
+  };
+  async function mkP0() {
+    const org = await (await import('../orgs.js')).createOrg({ name: uniq('g'), canApply: true });
+    const u = await users.createUser({ username: uniq('a'), password: 'applicant-pass-1', role: 'applicant', orgId: org.id });
+    const root = await getRoot();
+    const req = await requestsMod.createRequest(
+      { id: u.id, username: u.username, enabled: true, orgId: org.id, role: 'applicant' },
+      { ...base, replicas: 1, gpu: 16, priorityLevel: 'P0' },
+    );
+    return { req, root };
+  }
+  it('P0 原申请 16 卡 → override 88 卡（8×11）批准成功，快照 capCards=88', async () => {
+    const { req, root } = await mkP0();
+    const out = await requestsMod.reviewRequest({ id: root.id, role: 'root' }, req.id, {
+      status: 'approved', override: { replicas: 8, gpu: 11, cpu: 8, memory: 64, hours: 1 },
+    });
+    expect(out.status).toBe('approved');
+    expect(out.replicas).toBe(8); expect(out.gpu).toBe(11);
+    expect(out.totalCards).toBe(88);
+    const { getDb } = await import('../../db/index.js');
+    const row = (await getDb().all('SELECT approved_spec FROM app_requests WHERE id = ?', req.id))[0];
+    const snap = JSON.parse(row.approved_spec);
+    expect(snap.capCards).toBe(88); expect(snap.zone).toBe('p0'); expect(snap.priorityLevel).toBe('P0');
+  });
+  it('P0 原申请 16 卡 → override 96 卡（8×12）超限拦截 P0_CAPACITY_EXCEEDED，申请保持 pending', async () => {
+    const { req, root } = await mkP0();
+    await expect(requestsMod.reviewRequest({ id: root.id, role: 'root' }, req.id, {
+      status: 'approved', override: { replicas: 8, gpu: 12, cpu: 8, memory: 64, hours: 1 },
+    })).rejects.toMatchObject({ code: 'P0_CAPACITY_EXCEEDED' });
+    const { getDb } = await import('../../db/index.js');
+    const row = (await getDb().all('SELECT status FROM app_requests WHERE id = ?', req.id))[0];
+    expect(row.status).toBe('pending');
+  });
+});

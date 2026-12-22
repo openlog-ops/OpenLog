@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState, useRef, type KeyboardEvent }
 import { AlertTriangle, Check, ClipboardCheck, Loader2, RefreshCw, X } from 'lucide-react';
 import { apiFetch, apiJson } from '../api/client';
 import PriorityBadge from '../components/PriorityBadge';
-import { fetchPriorityRules, levelZoneLabel, type PriorityRules } from '../utils/priority';
+import { fetchPriorityRules, levelZoneLabel, computeDraftTotalCards, evaluatePriorityDraft, type PriorityRules } from '../utils/priority';
 import {
   EVENT_FILTERS, EVENT_PAGE_SIZE, eventActionLabel, filterEvents, paginateEvents, isLegacyRequest,
   type EventFilterKey,
@@ -44,6 +44,8 @@ interface Row {
   status: 'pending' | 'approved' | 'rejected' | 'expired' | 'withdrawn';
   reviewerName?: string;
   priorityLevel?: string;
+  quotaId?: string;
+  quotaGpuType?: string;
   priority?: boolean;
   reviewNote: string;
   createdAt: number | null;
@@ -238,7 +240,16 @@ export default function Review() {
   }, [filter, q]);
 
   useEffect(() => { void load(); }, [load]);
-  useEffect(() => { let alive = true; fetchPriorityRules().then((r) => { if (alive) setRules(r); }).catch(() => {}); return () => { alive = false; }; }, []);
+  /** 当前选中申请的配额快照：档位规则必须按申请时 quotaId 取，不能一律取默认配额。 */
+  const selectedQuotaId = useMemo(() => rows.find((r) => r.id === selectedId)?.quotaId || '', [rows, selectedId]);
+  useEffect(() => {
+    let alive = true;
+    setRules(null);
+    fetchPriorityRules(selectedQuotaId || undefined)
+      .then((r) => { if (alive) setRules(r); })
+      .catch(() => { if (alive) setRules(null); });
+    return () => { alive = false; };
+  }, [selectedQuotaId]);
   useEffect(() => {
     let alive = true;
     if (!selectedId) { setAdviceRuns([]); setReferencedAdviceId(null); return () => { alive = false; }; }
@@ -287,6 +298,9 @@ export default function Review() {
   }, [selectedId, filter, eventsRetryTick]);
 
   const selected = useMemo(() => rows.find((r) => r.id === selectedId) || null, [rows, selectedId]);
+  /** 预检展示必须按审批人当前 draft（override 后）计算，不能用原申请 selected.totalCards 冒充最终审批规格。 */
+  const draftTotalCards = selected ? computeDraftTotalCards(draft, selected) : 0;
+  const draftPriority = evaluatePriorityDraft(rules, selected?.priorityLevel, draftTotalCards);
   const filteredEvents = useMemo(() => filterEvents(events, eventFilter), [events, eventFilter]);
   const eventPageInfo = useMemo(() => paginateEvents(filteredEvents, eventPage, EVENT_PAGE_SIZE), [filteredEvents, eventPage]);
 
@@ -407,7 +421,7 @@ export default function Review() {
     } finally { setBusy(''); }
   };
 
-  const canApprove = advice?.admission.ok === true && advice?.verdict !== 'no' && !stale;
+  const canApprove = advice?.admission.ok === true && advice?.verdict !== 'no' && !stale && !draftPriority.over;
 
   return (
     <div className="space-y-4">
@@ -684,9 +698,19 @@ export default function Review() {
                   <div data-testid="priority-precheck-card" className="mt-2 rounded border border-dark-700/60 bg-dark-900/40 p-2 text-[11px] text-dark-300">
                     <p className="mb-1 text-dark-400">档位预检（只读 · 后端规则）</p>
                     <p>
-                      档位 <PriorityBadge level={selected.priorityLevel || rules.defaultLevel || 'P1'} rules={rules} />
-                      {` · 合计 ${selected.totalCards} 卡 / 当前档位上限 ${rules.singleCap?.[String(selected.priorityLevel || rules.defaultLevel || 'P1')] ?? '—'} 卡 · 将占用 ${levelZoneLabel(selected.priorityLevel)}`}
+                      档位 <PriorityBadge level={draftPriority.effectiveLevel} rules={rules} />
+                      {` · 拟批准合计 ${draftTotalCards} 卡 / 当前档位上限 ${draftPriority.cap ?? '—'} 卡 · 将占用 ${levelZoneLabel(draftPriority.effectiveLevel)}`}
                     </p>
+                    {draftTotalCards !== selected.totalCards && (
+                      <p className="mt-0.5 text-amber-300" data-testid="priority-draft-changed">
+                        原申请 {selected.totalCards} 卡；已按当前审批 draft 重算为 {draftTotalCards} 卡。
+                      </p>
+                    )}
+                    {draftPriority.over && (
+                      <p className="mt-0.5 text-red-300" role="alert" data-testid="priority-draft-over-limit">
+                        拟批准 {draftTotalCards} 卡超过当前档位上限 {draftPriority.cap} 卡，请调整规格后再审批/创建。
+                      </p>
+                    )}
                     {rules.zone && (
                       <p className="mt-0.5 text-dark-500">
                         {`配额 ${rules.zone.quotaTotal} 卡 = P0 预留 ${rules.zone.p0Cards} + 常规 ${rules.zone.normalPoolCards} + DSW ${rules.zone.dswCards}；P0 超预留可用常规池余量（最高 ${rules.singleCap?.P0 ?? 88} 卡），P1/P2 仅用常规池（${rules.singleCap?.P1 ?? rules.zone.normalPoolCards} 卡）不借 P0 预留。`}

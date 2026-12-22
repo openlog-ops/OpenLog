@@ -34,6 +34,30 @@ export function fetchPriorityRules(quotaId?: string): Promise<PriorityRules> {
   return apiFetch<PriorityRules>(`/api/requests/priority-rules${q ? `?quotaId=${encodeURIComponent(q)}` : ''}`);
 }
 
+/** 审批预检：按当前 draft（审批人改配后的规格）计算总卡数；无 draft 时回退原申请。 */
+export function computeDraftTotalCards(
+  draft?: { replicas?: string | number; gpu?: string | number } | null,
+  fallback?: { replicas?: number; gpu?: number } | null,
+): number {
+  // draft 存在时以 draft 为准（清空字段按 0，不能回落旧申请值）；仅 draft 缺失时才回退原申请。
+  const src = draft ?? fallback;
+  const r = Number((src as { replicas?: string | number } | null | undefined)?.replicas ?? 0);
+  const g = Number((src as { gpu?: string | number } | null | undefined)?.gpu ?? 0);
+  return Number.isFinite(r) && Number.isFinite(g) ? Math.max(0, r) * Math.max(0, g) : 0;
+}
+
+/** 审批预检：按申请档位与拟批准总卡数给出 effective level / 上限 / 是否超限。 */
+export function evaluatePriorityDraft(
+  rules: PriorityRules | null | undefined,
+  level: string | null | undefined,
+  totalCards: number,
+): { effectiveLevel: string; cap: number | null; over: boolean } {
+  const effectiveLevel = String(level || rules?.defaultLevel || 'P1').toUpperCase();
+  const cap = rules?.applicable ? (rules.singleCap?.[effectiveLevel] ?? null) : null;
+  const n = Number(totalCards);
+  return { effectiveLevel, cap, over: Boolean(cap != null && Number.isFinite(n) && n > cap) };
+}
+
 /** 档位展示文案（chips）：P0 紧急 / P1 常规 / 旧 P2 / 旧单默认 */
 export function levelLabel(level?: string | null, rules?: PriorityRules | null): string {
   const key = String(level || '').toUpperCase();
