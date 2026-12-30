@@ -24,7 +24,7 @@ vi.mock('../InstanceDrawer', () => ({ default: () => null }));
 vi.mock('../JobDrawer', () => ({ default: () => null }));
 
 const QUOTAS = [
-  { id: 'q-a', name: 'ai_pai_quota', gpuType: 'GP7V', gpuMemory: 96, cards: 96, isDefault: true, resourceGroupIds: ['lingj1yz91qieqpm'], resourceType: 'Lingjun' },
+  { id: 'q-a', name: 'demo-quota', gpuType: 'GP7V', gpuMemory: 96, cards: 96, isDefault: true, resourceGroupIds: ['rg-demo'], resourceType: 'Lingjun' },
   { id: 'q-b', name: 'Experiment', gpuType: 'GU7E', gpuSpec: 'A100-80G', gpuMemory: 80, cards: 8, isDefault: false, resourceGroupIds: ['lingjnh2q6hk87aj'], resourceType: 'Lingjun' },
   { id: 'q-c', name: 'Inference-L20', gpuType: 'GU8IS', gpuMemory: 48, cards: 8, isDefault: false, resourceGroupIds: ['rg12uef4a93g864c'], resourceType: 'ECS' },
 ];
@@ -218,7 +218,7 @@ describe('节点操作 · resourceGroupId 跟随选中配额', () => {
       const u = String(url);
       if (u.startsWith('/api/cloud/aliyun/quotas')) return { ok: true, quotas: QUOTAS };
       if (u.startsWith('/api/cloud/aliyun/state')) return { available: false };
-      if (u.startsWith('/api/cloud/aliyun/live')) return liveWithNodes('lingj1yz91qieqpm-mgr6w8wbycmc5iyn-0');
+      if (u.startsWith('/api/cloud/aliyun/live')) return liveWithNodes('rg-demo-mgr6w8wbycmc5iyn-0');
       if (u.includes('/nodes/') && u.endsWith('/action')) return { ok: true };
       if (u.startsWith('/api/cloud/aliyun/usage-daily')) return { ok: true, days: 7, items: [] };
       if (u.startsWith('/api/cloud/aliyun/reports')) return { ok: true, items: [], total: 0 };
@@ -232,15 +232,15 @@ describe('节点操作 · resourceGroupId 跟随选中配额', () => {
     await act(async () => { await Promise.resolve(); });
     const call = apiFetchMock.mock.calls.find((c) => String(c[0]).includes('/nodes/') && String(c[0]).endsWith('/action'));
     expect(call).toBeTruthy();
-    expect(String(call![0])).toContain('/api/cloud/aliyun/nodes/lingj1yz91qieqpm-mgr6w8wbycmc5iyn-0/action');
+    expect(String(call![0])).toContain('/api/cloud/aliyun/nodes/rg-demo-mgr6w8wbycmc5iyn-0/action');
     return JSON.parse(String((call![1] as { body?: string }).body));
   }
 
-  it('★ GP7V（默认）：停调度 body.resourceGroupId = lingj1yz91qieqpm', async () => {
+  it('★ GP7V（默认）：停调度 body.resourceGroupId = rg-demo', async () => {
     mockWithNodes();
     const el = await renderPage();
     const body = await clickCordon(el);
-    expect(body.resourceGroupId).toBe('lingj1yz91qieqpm');
+    expect(body.resourceGroupId).toBe('rg-demo');
   });
 
   it('★ A100（q-b）：停调度 body.resourceGroupId = lingjnh2q6hk87aj（按钮仍可用）', async () => {
@@ -287,9 +287,9 @@ describe('P2-3 节点表空值 / 口径', () => {
           ok: true,
           nodes: [
             // 无采样节点：sampledCards=0, avgUtilization=null（不能显示成 0.0% / 0% 卡）
-            { nodeId: 'lingj1yz91qieqpm-nullnode', allocatedCards: 8, sampledCards: 0, zeroUtilCards: 0, avgUtilization: null },
+            { nodeId: 'rg-demo-nullnode', allocatedCards: 8, sampledCards: 0, zeroUtilCards: 0, avgUtilization: null },
             // 有采样且确实 0%：avgUtilization=0, zeroUtilCards=2
-            { nodeId: 'lingj1yz91qieqpm-zeronode', allocatedCards: 8, sampledCards: 8, zeroUtilCards: 2, avgUtilization: 0 },
+            { nodeId: 'rg-demo-zeronode', allocatedCards: 8, sampledCards: 8, zeroUtilCards: 2, avgUtilization: 0 },
           ],
           cards: [],
           summary: { sampledCards: 8, zeroUtilCards: 2 },
@@ -380,9 +380,9 @@ describe('T1/T2 云服务页截图反馈（红框文案 + 绿框节点容量）'
     ok: true,
     nodeCapacityAt: '2026-12-17T12:00:00Z',
     nodes: [
-      { nodeId: 'lingj1yz91qieqpm-node1', allocatedCards: 12, totalCards: 16, allocatableCards: 16, remainingCards: 4, capacitySource: 'pai-list-nodes', sampledCards: 8, zeroUtilCards: 1, avgUtilization: 50 },
-      { nodeId: 'lingj1yz91qieqpm-node2', allocatedCards: 8, totalCards: null, allocatableCards: null, remainingCards: null, capacitySource: null, sampledCards: 0, zeroUtilCards: 0, avgUtilization: null },
-      { nodeId: 'lingj1yz91qieqpm-node3', allocatedCards: 10, totalCards: 8, allocatableCards: 8, remainingCards: -2, capacitySource: 'pai-list-nodes', sampledCards: 4, zeroUtilCards: 0, avgUtilization: 0 },
+      { nodeId: 'rg-demo-node1', allocatedCards: 12, totalCards: 16, allocatableCards: 16, remainingCards: 4, capacitySource: 'pai-list-nodes', sampledCards: 8, zeroUtilCards: 1, avgUtilization: 50 },
+      { nodeId: 'rg-demo-node2', allocatedCards: 8, totalCards: null, allocatableCards: null, remainingCards: null, capacitySource: null, sampledCards: 0, zeroUtilCards: 0, avgUtilization: null },
+      { nodeId: 'rg-demo-node3', allocatedCards: 10, totalCards: 8, allocatableCards: 8, remainingCards: -2, capacitySource: 'pai-list-nodes', sampledCards: 4, zeroUtilCards: 0, avgUtilization: 0 },
     ],
     cards: [], summary: {}, waste: {}, window: {},
   });
@@ -405,7 +405,7 @@ describe('T1/T2 云服务页截图反馈（红框文案 + 绿框节点容量）'
     const el = await renderPage();
     const scope = () => el.querySelector('[data-testid="quota-scope-line"]')?.textContent || '';
     const rule = () => el.querySelector('[data-testid="quota-rule-note"]')?.textContent || '';
-    expect(scope()).toContain('当前配额：ai_pai_quota（GP7V）');
+    expect(scope()).toContain('当前配额：demo-quota（GP7V）');
     expect(scope()).toContain('数据接入：');
     expect(scope()).toContain('按所选配额');
     expect(scope()).not.toContain('均跟随');
@@ -424,7 +424,7 @@ describe('T1/T2 云服务页截图反馈（红框文案 + 绿框节点容量）'
     expect(el.querySelector('[data-testid="node-op-note-live"]')?.textContent).toContain('当前配额为 ECS 资源');
   });
 
-  it('绿框：每节点容量三数字（正常/未知/不一致）+ 新采样文案 + 节点表总卡/已申请/未申请 + 来源时间；无「× 0%」', async () => {
+  it('节点合并表：容量三数字（正常/未知/不一致）+ GPU 利用率空值/颜色 + 无「× 0%」', async () => {
     apiFetchMock.mockImplementation(async (url: string) => {
       const u = String(url);
       if (u.startsWith('/api/cloud/aliyun/quotas')) return { ok: true, quotas: QUOTAS };
@@ -438,29 +438,26 @@ describe('T1/T2 云服务页截图反馈（红框文案 + 绿框节点容量）'
     });
     const el = await renderPage();
     const text = el.textContent || '';
-    expect(text).toContain('总卡 16 · 已申请 12 · 未申请 4');
-    expect(text).toContain('采样 8 卡 · 1 卡 GPU 利用率为 0%');
-    expect(text).toContain('总卡 —（待核实） · 已申请 8 · 未申请 —（待核实）');
-    expect(text).toContain('数据不一致（总卡 8 / 已申请 10 · 未申请 —）');
-    expect(text).toContain('GPU 利用率 —（暂无采样）');
     expect(text).not.toContain('× 0%');
-    expect(text).toContain('总卡：PAI 节点列表');
-    expect(text).toContain('已申请/利用率：云监控');
-    // 绿框与节点表同源一致性：node1 绿框行 = 总卡16/已申请12/未申请4；节点表对应 tr 的三个容量单元格一致
-    const lineNode1 = el.querySelector('[data-testid="node-capacity-line"][data-node-id="lingj1yz91qieqpm-node1"]');
-    expect(lineNode1?.textContent).toBe('总卡 16 · 已申请 12 · 未申请 4');
-    const tableRowNode1 = [...el.querySelectorAll('tr')].find((tr) => (tr.textContent || '').includes('node1'));
-    expect(tableRowNode1).toBeTruthy();
-    const cells = [...tableRowNode1!.querySelectorAll('td')].map((td) => (td.textContent || '').trim());
-    expect(cells.slice(1, 4)).toEqual(['16', '12', '4']); // 节点/总卡/已申请/未申请
-    // 无采样节点：绿框 GPU 利用率 —（暂无采样）、容量仍显示（与节点表一致）
-    const lineNode2 = el.querySelector('[data-testid="node-capacity-line"][data-node-id="lingj1yz91qieqpm-node2"]');
-    expect(lineNode2?.textContent).toContain('总卡 —（待核实） · 已申请 8 · 未申请 —（待核实）');
-
-    // 节点表头同步
-    expect(text).toContain('总卡');
-    expect(text).toContain('已申请');
-    expect(text).toContain('未申请');
+    expect(text).toContain('总卡/已申请：PAI 节点列表');
+    expect(text).toContain('GPU 利用率：云监控');
+    const rows = [...el.querySelectorAll('tr')];
+    const rowNode1 = rows.find((tr) => (tr.textContent || '').includes('node1'));
+    expect(rowNode1).toBeTruthy();
+    const cells1 = [...rowNode1!.querySelectorAll('td')].map((td) => (td.textContent || '').trim());
+    expect(cells1.slice(1, 4)).toEqual(['16', '12', '4']); // 节点 / 总卡 / 已申请 / 未申请
+    expect(cells1[4]).toContain('50.0%');
+    expect(cells1[5]).toBe('1');
+    const rowNode2 = rows.find((tr) => (tr.textContent || '').includes('node2'));
+    const cells2 = [...rowNode2!.querySelectorAll('td')].map((td) => (td.textContent || '').trim());
+    expect(cells2.slice(1, 4)).toEqual(['—（待核实）', '8', '—（待核实）']);
+    expect(cells2[4]).toContain('—（暂无采样）');
+    expect(cells2[5]).toBe('—');
+    const rowNode3 = rows.find((tr) => (tr.textContent || '').includes('node3'));
+    const cells3 = [...rowNode3!.querySelectorAll('td')].map((td) => (td.textContent || '').trim());
+    expect(cells3.slice(1, 4)).toEqual(['8', '10', '—（数据不一致）']);
+    expect(cells3[4]).toContain('0.0%');
+    expect(rowNode3!.textContent).toContain('数据不一致');
   });
 });
 

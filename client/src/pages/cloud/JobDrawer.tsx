@@ -10,7 +10,7 @@
  * 一个实测结论值得记住：`ListJobs`（列全部）返回 0 条，但 `GetJob`（按 ID 查）
  * 正常返回。所以列表用 ListQuotaWorkloads 拿 ID，详情用这里补。
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Loader2, X } from 'lucide-react';
 import { apiFetch } from '../../api/client';
 import MfuTrendSection from './MfuTrendSection';
@@ -80,11 +80,78 @@ interface JobDetail {
     DisplayName?: string; Status?: string; UserId?: string; WorkspaceId?: string;
     JobSpecs?: Array<{ Type?: string; PodCount?: number }>;
     UserCommand?: string; Image?: string; GmtCreateTime?: string; GmtSubmittedTime?: string;
-    GmtRunningTime?: string; GmtFinishTime?: string;
+    GmtRunningTime?: string; GmtFinishTime?: string; GpuEfficiency?: number | null;
   } | null;
   events: JobEvent[] | null;
+  metrics?: unknown;
+  gpuEfficiency?: number | null;
+  gpuEfficiencySource?: string | null;
   gaps: Array<{ api: string; code?: string; error?: string; permission?: { action: string; hint: string } | null }>;
   capabilities?: { canRead: boolean; canStop: boolean; stopReason: string };
+}
+
+const ACTIVE_DLC_STATUS_RE = /^(Running|Queuing|Queued|Creating|EnvPreparing|Pending)$/i;
+
+/** 与后端 canStop 状态白名单保持一致：只有活动任务才允许手动刷新/停止。 */
+function isActiveDlcStatus(status: string | undefined): boolean {
+  return Boolean(status && ACTIVE_DLC_STATUS_RE.test(status));
+}
+
+function normalizeGpuEfficiency(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 100 ? value : null;
+}
+
+const TERMINAL_DLC_STATUS_RE = /^(Succeeded|Failed|Stopped|Canceled|Cancelled)$/i;
+
+export function GpuEfficiencyPanel({
+  value, loading, refreshing, error, status, onRefresh,
+}: {
+  value: number | null | undefined;
+  loading: boolean;
+  refreshing: boolean;
+  error: string;
+  status: string | undefined;
+  onRefresh: () => void;
+}) {
+  const active = isActiveDlcStatus(status);
+  const terminal = Boolean(status && TERMINAL_DLC_STATUS_RE.test(status));
+  const normalized = normalizeGpuEfficiency(value);
+  const missing = normalized === null;
+  return (
+    <section data-testid="job-gpu-efficiency-section">
+      <div className="flex items-center justify-between gap-2 mb-1.5">
+        <h3 className="text-[11px] text-dark-500">GPU 效率（PAI GpuEfficiency）</h3>
+        {active && (
+          <button
+            type="button"
+            data-testid="job-gpu-efficiency-refresh"
+            onClick={onRefresh}
+            disabled={refreshing || loading}
+            title="刷新任务详情（不刷新 MFU/日志；最短 15 秒一次）"
+            aria-label="刷新任务详情（不刷新 MFU/日志）"
+            className="text-[10px] px-2 py-1 rounded border border-dark-700 text-dark-400 hover:text-dark-200 disabled:opacity-50"
+          >{refreshing ? '更新中…' : '刷新'}</button>
+        )}
+      </div>
+      <div className="rounded-lg border border-dark-700/60 bg-dark-800/40 px-3 py-2 text-[11px] text-dark-300 space-y-0.5">
+        <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+          <span className="text-dark-400">任务级平台值 · 非实时 · 非 MFU</span>
+          <span
+            data-testid="job-gpu-efficiency-value"
+            className={`shrink-0 font-mono tabular-nums ${missing ? 'text-dark-400' : 'text-sky-300'}`}
+          >{loading ? '读取中…' : missing ? 'N/A' : `${normalized}%`}</span>
+        </div>
+        {refreshing && !loading && <p data-testid="job-gpu-efficiency-refreshing" className="text-[10px] text-dark-500">更新中…</p>}
+        {!loading && missing && (
+          <p data-testid="job-gpu-efficiency-empty" className="text-[10px] text-dark-400">暂无有效平台采样（任务过短或平台未返回）</p>
+        )}
+        {error && !loading && <p data-testid="job-gpu-efficiency-error" className="text-[10px] text-amber-300/80">读取失败，稍后重试</p>}
+        {terminal && !loading && <p data-testid="job-gpu-efficiency-terminal" className="text-[10px] text-dark-500">终态 · 不再刷新</p>}
+        <p className="text-[10px] text-dark-500">来源：PAI-DLC GetJob · 平台未提供采样窗口时不伪造时间。</p>
+        <p className="text-[10px] text-dark-500">GpuEfficiency 与 MFU 口径不同，仅作校准参考；不驱动自动回收。</p>
+      </div>
+    </section>
+  );
 }
 
 function fmtMfuPct(v: number | null | undefined): string {
@@ -297,6 +364,11 @@ export default function JobDrawer({ jobId, onClose }: { jobId: string; onClose: 
   const [detail, setDetail] = useState<JobDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState('');
+  const [detailRefreshing, setDetailRefreshing] = useState(false);
+  const [detailRefreshError, setDetailRefreshError] = useState('');
+  const detailAbortRef = useRef<AbortController | null>(null);
+  const detailRequestIdRef = useRef(0);
+  const lastDetailRefreshRef = useRef(0);
   /** 停止流程：null = 未开始；'confirm' = 第一屏；'final' = 最终确认 */
   const { can, user, loading: roleLoading } = useRole();
   /** 停止训练是不可逆动作，单独一个权限点（cloud.stop_job），不与普通运维共用 */
@@ -313,34 +385,95 @@ export default function JobDrawer({ jobId, onClose }: { jobId: string; onClose: 
   const [mfuLoading, setMfuLoading] = useState(true);
   const [mfuErr, setMfuErr] = useState('');
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (refresh = false) => {
+    // 手动刷新：最短 15s、单飞、AbortController，并丢弃旧 jobId 的迟到响应。
+    if (refresh) {
+      const now = Date.now();
+      if (now - lastDetailRefreshRef.current < 15000) return;
+      if (detailAbortRef.current) return;
+      lastDetailRefreshRef.current = now;
+      const ac = new AbortController();
+      detailAbortRef.current = ac;
+      setDetailRefreshing(true);
+      setDetailRefreshError('');
+      const requestId = ++detailRequestIdRef.current;
+      try {
+        const d = await apiFetch<JobDetail>(`/api/cloud/aliyun/jobs/${encodeURIComponent(jobId)}`, { signal: ac.signal });
+        if (requestId !== detailRequestIdRef.current) return;
+        setDetail(d);
+      } catch (e) {
+        if ((e as Error)?.name === 'AbortError') return;
+        if (requestId === detailRequestIdRef.current) {
+          // 保留旧任务值，只提示刷新失败，不能把页面清空。
+          setDetailRefreshError(e instanceof Error ? e.message : String(e));
+        }
+      } finally {
+        if (requestId === detailRequestIdRef.current) {
+          detailAbortRef.current = null;
+          setDetailRefreshing(false);
+          // 刷新失败也保留旧值；错误在下方提示。
+        }
+      }
+      return;
+    }
+    const ac = new AbortController();
+    detailAbortRef.current?.abort();
+    detailAbortRef.current = ac;
     setLoading(true);
     setErr('');
+    setDetailRefreshError('');
+    const requestId = ++detailRequestIdRef.current;
     try {
-      const d = await apiFetch<JobDetail>(`/api/cloud/aliyun/jobs/${encodeURIComponent(jobId)}`);
+      const d = await apiFetch<JobDetail>(`/api/cloud/aliyun/jobs/${encodeURIComponent(jobId)}`, { signal: ac.signal });
+      if (requestId !== detailRequestIdRef.current) return;
       setDetail(d);
     } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e));
+      if ((e as Error)?.name === 'AbortError') return;
+      if (requestId === detailRequestIdRef.current) setErr(e instanceof Error ? e.message : String(e));
     } finally {
-      setLoading(false);
+      if (requestId === detailRequestIdRef.current) {
+        detailAbortRef.current = null;
+        setLoading(false);
+      }
     }
   }, [jobId]);
 
-  useEffect(() => { void load(); }, [load]);
-
+  useEffect(() => {
+    // jobId 切换时中止旧请求并清旧任务数据，避免旧响应/旧值污染新任务。
+    detailAbortRef.current?.abort();
+    detailAbortRef.current = null;
+    lastDetailRefreshRef.current = 0;
+    setDetail(null);
+    setErr('');
+    setDetailRefreshError('');
+    setDetailRefreshing(false);
+    setStopStep(null);
+    setStopMsg(null);
+    setLogs(null);
+    setLogsOpen(false);
+    void load();
+    return () => { detailAbortRef.current?.abort(); };
+  }, [load]);
+  const mfuRequestIdRef = useRef(0);
   const loadMfu = useCallback(async () => {
+    const requestId = ++mfuRequestIdRef.current;
     setMfuLoading(true); setMfuErr('');
     try {
       const r = await apiFetch<JobMfu>(`/api/cloud/aliyun/jobs/${encodeURIComponent(jobId)}/mfu`);
+      if (requestId !== mfuRequestIdRef.current) return;
       setMfu(r);
     } catch (e) {
-      setMfuErr(e instanceof Error ? e.message : String(e));
+      if (requestId === mfuRequestIdRef.current) setMfuErr(e instanceof Error ? e.message : String(e));
     } finally {
-      setMfuLoading(false);
+      if (requestId === mfuRequestIdRef.current) setMfuLoading(false);
     }
   }, [jobId]);
 
-  useEffect(() => { void loadMfu(); }, [loadMfu]);
+  useEffect(() => {
+    setMfu(null);
+    void loadMfu();
+    return () => { mfuRequestIdRef.current += 1; };
+  }, [loadMfu]);
 
   /** 任务级日志（一次拉一页，默认 200 行） */
   const loadLogs = async () => {
@@ -435,7 +568,18 @@ export default function JobDrawer({ jobId, onClose }: { jobId: string; onClose: 
               )}
             </section>
 
-      <JobMfuPanel mfu={mfu} loading={mfuLoading} error={mfuErr} />
+            <GpuEfficiencyPanel
+              value={Object.prototype.hasOwnProperty.call(detail, 'gpuEfficiency')
+                ? detail.gpuEfficiency
+                : detail.job?.GpuEfficiency}
+              loading={false}
+              refreshing={detailRefreshing}
+              error={detailRefreshError}
+              status={j?.Status}
+              onRefresh={() => { void load(true); }}
+            />
+
+            <JobMfuPanel mfu={mfu} loading={mfuLoading} error={mfuErr} />
 
       <MfuTrendSection key={jobId} jobId={jobId} />
 
@@ -447,7 +591,7 @@ export default function JobDrawer({ jobId, onClose }: { jobId: string; onClose: 
             )}
 
             {/* 停止：能力给全，风险用三次确认挡 */}
-            {j && /Running|Queued|Creating|Pending/i.test(j.Status || '') && detail.capabilities?.canStop && (
+            {j && isActiveDlcStatus(j.Status) && detail.capabilities?.canStop && (
               <section>
                 <h3 className="text-[11px] text-dark-500 mb-1.5">危险操作</h3>
 

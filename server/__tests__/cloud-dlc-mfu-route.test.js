@@ -181,11 +181,19 @@ describe('GET /api/cloud/aliyun/recent-jobs（最近作业，含已结束）', (
       expect(r.status).toBe(200);
       expect(b.ok).toBe(true);
       expect(b.totalCount).toBe(3);
-      expect(b.complete).toBe(false); // 1*2 < 3
-      expect(b.jobs.map((j) => j.id)).toEqual(['dlc-new', 'dlc-run', 'dlc-old']);
+      expect(b.complete).toBe(true); // #419 new contract: snapshot complete flag (all 3 loaded); hasMore reflects page slice
+      expect(b.scope).toBe('workspace-visible');
+      expect(b.showOwn).toBe(false);
+      expect(b.matchedCount).toBe(3);
+      expect(b.hasMore).toBe(true);
+      expect(b.jobs.map((j) => j.id)).toEqual(['dlc-new', 'dlc-run']);
       expect(b.jobs[0]).toMatchObject({ name: 'new', status: 'Succeeded', gpuCards: 2, startedAt: '2026-12-16T00:00:30Z', finishedAt: '2026-12-16T00:01:00Z' });
-      expect(b.jobs[2]).toMatchObject({ status: 'Stopped', createdAt: '2026-12-14T00:00:00Z' });
-      expect(mocks.listJobs).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: 'ws-test', pageSize: 2, pageNumber: 1 }));
+      expect(b.jobs[1]).toMatchObject({ status: 'Running', createdAt: '2026-12-15T00:00:00Z' });
+      const r2 = await fetch(`${h.base}/api/cloud/aliyun/recent-jobs?pageSize=2&pageNumber=2`);
+      const b2 = await r2.json();
+      expect(b2.jobs.map((j) => j.id)).toEqual(['dlc-old']);
+      expect(b2.hasMore).toBe(false);
+      expect(mocks.listJobs).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: 'ws-test', showOwn: false, pageNumber: 1 }));
     } finally { await h.close(); }
   });
 

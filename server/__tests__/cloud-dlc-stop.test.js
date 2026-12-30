@@ -61,6 +61,21 @@ describe('停止训练任务 · 前端三屏', () => {
   });
 
   it('只在运行中的任务上显示停止入口', () => {
-    expect(DRAWER).toMatch(/Running\|Queued\|Creating\|Pending/);
+    expect(DRAWER).toContain('isActiveDlcStatus(j.Status)');
+  });
+
+  it('OPENLOG_DLC_ALLOW_STOP=0 时 stop 路由 403 且不调用上游', () => {
+    const block = ROUTES.slice(ROUTES.indexOf('/jobs/:id/stop'));
+    expect(block.slice(0, 1200)).toContain('STOP_DISABLED');
+    expect(block.slice(0, 1200)).toContain('OPENLOG_DLC_ALLOW_STOP');
+  });
+
+  it('停止前状态读取失败或终态时返回明确错误，绝不调用 StopJob', () => {
+    const start = ROUTES.indexOf('/jobs/:id/stop');
+    const block = ROUTES.slice(start, start + 5000);
+    expect(block).toContain('JOB_STATE_UNAVAILABLE');
+    expect(block).toContain('JOB_NOT_STOPPABLE');
+    expect(block).toContain('isStoppableJobStatus(beforeStatus)');
+    expect(block.indexOf('JOB_NOT_STOPPABLE')).toBeLessThan(block.indexOf('await stopJob'));
   });
 });

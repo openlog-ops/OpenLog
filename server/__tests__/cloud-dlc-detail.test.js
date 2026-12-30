@@ -44,4 +44,36 @@ describe('DLC 任务详情', () => {
     expect(ROUTES).toContain('getJobMetrics');
     expect(ROUTES).toMatch(/SKIPPED/);
   });
+
+  it('暴露规范化 GpuEfficiency 字段并标明 PAI 来源', () => {
+    expect(ROUTES).toContain('gpuEfficiency');
+    expect(ROUTES).toContain("gpuEfficiencySource: 'pai-dlc:GetJob'");
+    expect(ROUTES).toContain('normalizeGpuEfficiency');
+    expect(ROUTES).toContain('n >= 0 && n <= 100');
+  });
+
+  it('GetJobMetrics 只在显式 ?metrics=1 时调用，不阻塞详情默认链路', () => {
+    expect(ROUTES).toMatch(/req\.query\.metrics/);
+    expect(ROUTES).toMatch(/wantMetrics\s*\?\s*await getJobMetrics/);
+    expect(ROUTES).toContain('metrics?.ok');
+  });
+
+  it('canStop 使用活动状态白名单，终态与读取失败 fail-closed', () => {
+    expect(ROUTES).toContain('STOPPABLE_JOB_STATUSES');
+    expect(ROUTES).toContain('ENVPREPARING');
+    expect(ROUTES).toContain('isStoppableJobStatus(status)');
+    expect(ROUTES).toContain('无法读取任务状态');
+    expect(ROUTES).toContain('不允许停止');
+  });
+
+  it('JobDrawer 展示 GPU 效率与日志 MFU 分开，并支持手动刷新/空值/终态', () => {
+    expect(DRAWER).toContain('GPU 效率（PAI GpuEfficiency）');
+    expect(DRAWER).toContain('任务级平台值 · 非实时 · 非 MFU');
+    expect(DRAWER).toContain('暂无有效平台采样（任务过短或平台未返回）');
+    expect(DRAWER).toContain('终态 · 不再刷新');
+    expect(DRAWER).toContain('GpuEfficiency 与 MFU 口径不同，仅作校准参考；不驱动自动回收');
+    expect(DRAWER).toContain('job-gpu-efficiency-section');
+    expect(DRAWER).toContain('detailAbortRef');
+    expect(DRAWER).toContain('lastDetailRefreshRef');
+  });
 });

@@ -77,6 +77,18 @@ function publicAccount(acc) {
   };
 }
 
+/** DLC 可停止的活动状态白名单（终态、未知、GetJob 失败一律不可停）。 */
+const STOPPABLE_JOB_STATUSES = new Set(['RUNNING', 'QUEUING', 'QUEUED', 'CREATING', 'ENVPREPARING', 'PENDING']);
+export function isStoppableJobStatus(status) {
+  return STOPPABLE_JOB_STATUSES.has(String(status || '').trim().toUpperCase());
+}
+
+/** PAI GetJob 的 GpuEfficiency 是可选平台值；只接受 0..100 的有限数值，0 合法。 */
+export function normalizeGpuEfficiency(value) {
+  const n = typeof value === 'number' ? value : Number.NaN;
+  return Number.isFinite(n) && n >= 0 && n <= 100 ? n : null;
+}
+
 export default function createCloudRouter({ ensureSettings, saveSettings, getTsdbStore = null }) {
   const router = express.Router();
   const envNonNegMs = (name, fallback) => {
@@ -334,7 +346,7 @@ export default function createCloudRouter({ ensureSettings, saveSettings, getTsd
    * 卡级归因：哪张 0% 卡被谁的哪个任务占着。
    *
    * 这是「发现浪费」和「能采取行动」之间的那一层：
-   * 只知道「13 张卡 0%」没法处理，知道「王骁的某个 DSW 占了 4 张一整天没算」才能找人。
+   * 只知道「13 张卡 0%」没法处理，知道「某个用户的 DSW 占了 4 张一整天没算」才能找人。
    *
    * 成本：一次约 14 次上游调用（ListNodes + 逐节点 ListNodePods + 逐节点单卡指标 + 工作负载），
    * 串行约 4 秒。所以和 live 一样带 60 秒缓存。
@@ -615,14 +627,19 @@ export default function createCloudRouter({ ensureSettings, saveSettings, getTsd
   router.get('/api/cloud/aliyun/reports', async (req, res) => {
     const rq = resolveQuota({ query: req.query });
     if (!rq.ok) return res.status(400).json({ ok: false, code: rq.code, error: rq.error });
+    const sort = req.query.sort == null ? 'day' : String(req.query.sort);
+    if (sort !== 'day') return res.status(400).json({ ok: false, code: 'INVALID_SORT', error: 'sort 只能是 day' });
+    const order = req.query.order == null ? 'desc' : String(req.query.order).toLowerCase();
+    if (order !== 'asc' && order !== 'desc') return res.status(400).json({ ok: false, code: 'INVALID_ORDER', error: 'order 只能是 asc/desc' });
+    const q = String(req.query.q || '').trim().slice(0, 200);
+    const limit = Math.min(100, Math.max(1, Math.floor(Number(req.query.limit) || 10)));
+    const offset = Math.max(0, Math.floor(Number(req.query.offset) || 0));
     const r = await listDailyReports({
       kind: req.query.kind ? String(req.query.kind) : undefined,
-      limit: Number(req.query.limit) || 20,
-      offset: Number(req.query.offset) || 0,
-      quota: rq.quotaId, defaultQuota: rq.defaultQuota,
+      limit, offset, quota: rq.quotaId, defaultQuota: rq.defaultQuota, q, sort, order,
     });
     if (!r.ok) return res.status(400).json(r);
-    res.json(r);
+    res.json({ ...r, matched: Number(r.total) || 0, limit, offset, sort, order, q });
   });
 
   /** 日报单篇：按 id 取（也可 /reports/<kind>/<day>？—— 用 query 传 kind+day 更简单） */
@@ -1539,6 +1556,8 @@ export default function createCloudRouter({ ensureSettings, saveSettings, getTsd
   // 训练任务停了会丢 checkpoint 之后的进度，不是"可回滚"的操作。
   // ══════════════════════════════════════════════════════════════
 
+  const stopDisabled = () => process.env.OPENLOG_DLC_ALLOW_STOP === '0';
+
   router.get('/api/cloud/aliyun/jobs/:id', async (req, res) => {
     const { credentials, error, code } = dswCredentials(String(req.query.account || ''));
     if (error) return res.status(409).json({ error, code });
@@ -1550,42 +1569,59 @@ export default function createCloudRouter({ ensureSettings, saveSettings, getTsd
       workspaceId: resolveWorkspace(req),
       jobId,
     };
+    const wantMetrics = String(req.query.metrics || '') === '1';
 
-    const [detail, events, metrics] = await Promise.all([
+    // 详情与事件是默认只读；GetJobMetrics 只有显式 ?metrics=1 才调用，
+    // 避免详情页刷新把外部指标 API 当成无条件依赖。
+    const [detail, events] = await Promise.all([
       getJob(base),
       getJobEvents({ ...base, pageSize: 50 }),
-      // 指标要 MetricType；不给就跳过（不把"没指标"当成错误）
-      // 默认给一个能直接出图的类型：前端不传也有内容，而不是一片「未指定」
-      getJobMetrics({ ...base, metricType: String(req.query.metricType || 'GpuCoreUsage') }),
     ]);
+    const metrics = wantMetrics
+      ? await getJobMetrics({ ...base, metricType: String(req.query.metricType || 'GpuCoreUsage') })
+      : null;
 
     const gaps = [];
     if (!detail.ok) gaps.push({ api: 'GetJob', code: detail.code, error: detail.error, permission: explainPermission(detail.error) });
     if (!events.ok && events.code !== 'SKIPPED') gaps.push({ api: 'GetJobEvents', code: events.code, error: events.error });
+    if (metrics && !metrics.ok && metrics.code !== 'SKIPPED') gaps.push({ api: 'GetJobMetrics', code: metrics.code, error: metrics.error });
+
+    const status = detail.ok ? String(detail.body?.Status || '') : '';
+    const canStop = Boolean(
+      detail.ok
+      && !stopDisabled()
+      && isStoppableJobStatus(status),
+    );
+    const stopReason = stopDisabled()
+      ? '当前部署显式关闭了训练任务停止（OPENLOG_DLC_ALLOW_STOP=0）'
+      : !detail.ok
+        ? '无法读取任务状态，本次不提供停止能力'
+        : !isStoppableJobStatus(status)
+          ? `任务状态 ${status || '未知'} 不允许停止（终态或未知状态不调用 StopJob）`
+          : '训练任务停止会丢 checkpoint 之后的进度，不可回滚。执行需完成三道确认。';
 
     res.json({
       ok: detail.ok,
       jobId,
       job: detail.ok ? detail.body : null,
       events: events.ok ? (events.body?.Events || events.body?.events || []) : null,
-      metrics: metrics.ok ? metrics.body : null,
+      metrics: metrics?.ok ? metrics.body : null,
+      gpuEfficiency: detail.ok ? normalizeGpuEfficiency(detail.body?.GpuEfficiency) : null,
+      gpuEfficiencySource: 'pai-dlc:GetJob',
       gaps,
       /**
        * 能力声明（前端据此决定是否显示「停止」）。
        *
-       * canStop 现在由环境变量控制，而不是写死 false：
-       *   · 权限已授予（paidlc:StopJob 实测通过）→ 允许，由三道确认挡风险
-       *   · 未授权环境 → 关掉，避免用户点了才知道失败
+       * canStop 只对活动状态且部署允许时返回 true；任务结束/失败/未知
+       * 一律 false。真正的终止守卫仍在 POST stop 路由里。
        *
        * 为什么不做运行期探测：StopJob 是写操作，探测就是真停一个任务。
        * 宁可让管理员在部署时显式声明，也不拿生产任务当探针。
        */
       capabilities: {
         canRead: detail.ok,
-        canStop: detail.ok && process.env.OPENLOG_DLC_ALLOW_STOP !== '0',
-        stopReason: process.env.OPENLOG_DLC_ALLOW_STOP === '0'
-          ? '当前部署显式关闭了训练任务停止（OPENLOG_DLC_ALLOW_STOP=0）'
-          : '训练任务停止会丢 checkpoint 之后的进度，不可回滚。执行需完成三道确认。',
+        canStop,
+        stopReason,
       },
     });
   });
@@ -1605,6 +1641,13 @@ export default function createCloudRouter({ ensureSettings, saveSettings, getTsd
    */
   router.post('/api/cloud/aliyun/jobs/:id/stop', async (req, res) => {
     if (isDemoMode()) return res.status(409).json(DEMO_DISABLED);
+    if (stopDisabled()) {
+      return res.status(403).json({
+        ok: false,
+        code: 'STOP_DISABLED',
+        error: '当前部署显式关闭了训练任务停止（OPENLOG_DLC_ALLOW_STOP=0）',
+      });
+    }
 
     const { credentials, error, code } = dswCredentials(String(req.query.account || ''));
     if (error) return res.status(409).json({ error, code });
@@ -1641,6 +1684,23 @@ export default function createCloudRouter({ ensureSettings, saveSettings, getTsd
       userId: before.body?.UserId,
     } : null;
 
+    // 停止是对不可回滚动作：读不到状态或已进入终态时绝不调用上游 StopJob。
+    if (!before.ok) {
+      return res.status(502).json({
+        ok: false, jobId, code: 'JOB_STATE_UNAVAILABLE',
+        error: '停止前无法确认任务状态，本次未执行停止',
+        before: snapshot,
+      });
+    }
+    const beforeStatus = String(before.body?.Status || '');
+    if (!isStoppableJobStatus(beforeStatus)) {
+      return res.status(409).json({
+        ok: false, jobId, code: 'JOB_NOT_STOPPABLE',
+        error: `任务状态 ${beforeStatus || '未知'} 不允许停止，本次未执行StopJob`,
+        before: snapshot,
+      });
+    }
+
     const r = await stopJob({ credentials, regionId, workspaceId, jobId });
 
     if (r.ok) {
@@ -1673,7 +1733,7 @@ export default function createCloudRouter({ ensureSettings, saveSettings, getTsd
         headroom: { totalCards: 96, allocatedCards: 90, requestedCards: 78, effectiveCards: 66, nominalIdle: 24, freeCards: 6, reclaimableIfRightSized: 12, dataCoverage: 0.9 },
         users: [
           { user: '奚兆阳', tasks: 3, requestedCards: 26, effectiveCards: 17, overRequestRatio: 1.5, reclaimableCards: 9, dataCoverage: 1 },
-          { user: '王骁', tasks: 2, requestedCards: 8, effectiveCards: 5, overRequestRatio: 1.6, reclaimableCards: 3, dataCoverage: 1 },
+          { user: 'demo-user', tasks: 2, requestedCards: 8, effectiveCards: 5, overRequestRatio: 1.6, reclaimableCards: 3, dataCoverage: 1 },
         ],
       }));
     }
@@ -1915,55 +1975,140 @@ export default function createCloudRouter({ ensureSettings, saveSettings, getTsd
         mfuRef: getMfuStatusInfo(String(w.id || ''))?.mfuRef ?? null,
       }))
       .sort((a, b) => (a.type === 'dlc' ? 0 : 1) - (b.type === 'dlc' ? 0 : 1) || a.id.localeCompare(b.id));
-    res.json({ ok: true, quotaId: rq.quotaId, workloads, complete: r.complete, fetchedAt: new Date().toISOString() });
+    const complete = Boolean(r.complete);
+    res.json({
+      ok: true, quotaId: rq.quotaId, workloads, complete,
+      limit: 1000, fetchedCount: workloads.length,
+      totalCount: complete ? workloads.length : null,
+      fetchedAt: new Date().toISOString(),
+    });
   });
 
   /**
    * 最近作业（含已结束）—— 当前工作空间的 DLC ListJobs。
    *
-   * 为什么需要：`ListQuotaWorkloads` 只列活跃（Running/排队）→ 刚跑完的作业在「活跃工作负载」里看不到；
-   * DLC `ListJobs` 带 WorkspaceId 可用，返回含 Succeeded/Stopped 的近期作业（实测 200/totalCount），
-   * 供「最近作业」列表点「详情」→ JobDrawer（训练 MFU / 日志）。
-   * 范围：只覆盖当前工作空间（OPENLOG_PAI_JOB_WORKSPACE）的最近一页；其它 workspace 或更早的作业
-   * 仍用「按任务 ID 打开详情」。只读。
+   * 服务端分页契约（#419/#420）：先在有界快照上做 status/q 过滤与
+   * sort/order 排序，再按 pageNumber/pageSize 切片；短缓存 + single-flight
+   * 防止翻页/排序重复打上游。快照上限 2000（20×100），未读全时 complete=false，
+   * 不把已加载条目伪装成全局。
    */
+  const RECENT_STATUS_ALIASES = new Map([
+    ['running', 'Running'], ['queuing', 'Queuing'], ['queued', 'Queued'], ['creating', 'Creating'],
+    ['envpreparing', 'EnvPreparing'], ['pending', 'Pending'], ['succeeded', 'Succeeded'], ['failed', 'Failed'],
+    ['stopped', 'Stopped'], ['canceled', 'Canceled'], ['cancelled', 'Canceled'],
+  ]);
+  const RECENT_STATUS_RANK = { Succeeded:0, Failed:1, Stopped:2, Canceled:3, Running:4, Queuing:5, Queued:5, Creating:6, EnvPreparing:6, Pending:6 };
+  const RECENT_SORTS = new Set(['time', 'name', 'cards', 'status']);
+  // PAI ListJobs 的 PageSize 上限为 100（200 会返回 InvalidPageSize）；
+  // 为保持 2000 条有界快照上限，改为 100 × 20。
+  const RECENT_FETCH_PAGE_SIZE = 100;
+  const RECENT_MAX_PAGES = 20;
+  const RECENT_CACHE_MS = Math.max(1000, Number(process.env.OPENLOG_RECENT_JOBS_CACHE_MS) || 30000);
+  const recentJobsSnapshotCache = new Map();
+  const recentJobsSnapshotInflight = new Map();
+  function canonicalRecentStatus(raw) { return RECENT_STATUS_ALIASES.get(String(raw || '').trim().toLowerCase()) || ''; }
+  function recentId(j) { return String(j.JobId || j.id || ''); }
+  async function getRecentJobsSnapshot({ credentials, regionId, workspaceId }) {
+    const key = `${regionId}|${workspaceId}|${credentials.accessKeyId || ''}`;
+    const now = Date.now();
+    const cached = recentJobsSnapshotCache.get(key);
+    if (cached && now - cached.at < RECENT_CACHE_MS) return { ...cached, cached: true, stale: false };
+    if (recentJobsSnapshotInflight.has(key)) return recentJobsSnapshotInflight.get(key);
+    const pending = (async () => {
+      const all = []; let upstreamTotal = null; let complete = true; let pagesFetched = 0;
+      for (let page = 1; page <= RECENT_MAX_PAGES; page++) {
+        // #432：workspace 历史/最近作业必须显式 ShowOwn=false（工作空间可见范围）；
+        // 不传时新 AK 等身份只看到当前用户提交的任务（实测返回 0），不是没有历史作业。
+        const r = await listJobs({ credentials, regionId, workspaceId, showOwn: false, pageNumber: page, pageSize: RECENT_FETCH_PAGE_SIZE, timeoutMs: 20000 });
+        if (!r.ok) {
+          if (cached) return { ...cached, cached: true, stale: true };
+          return { ok: false, code: r.code, error: r.error, hint: r.hint || null, permission: explainPermission(r.error) };
+        }
+        const got = (r.jobs || []).filter((j) => j && recentId(j));
+        all.push(...got); pagesFetched++;
+        const tc = Number(r.totalCount);
+        if (Number.isFinite(tc)) upstreamTotal = tc;
+        if (got.length < RECENT_FETCH_PAGE_SIZE) break;
+        if (upstreamTotal != null && all.length >= upstreamTotal) break;
+        if (page === RECENT_MAX_PAGES) complete = false;
+      }
+      const map = new Map(); for (const j of all) map.set(recentId(j), j);
+      const deduped = [...map.values()];
+      if (upstreamTotal != null && deduped.length < upstreamTotal) complete = false;
+      const snap = {
+        ok: true, jobs: deduped, fetchedCount: deduped.length, complete,
+        upstreamTotal: Number.isFinite(upstreamTotal) ? upstreamTotal : null,
+        pagesFetched, fetchedAt: new Date().toISOString(), at: Date.now(),
+      };
+      recentJobsSnapshotCache.set(key, snap);
+      return { ...snap, cached: false, stale: false };
+    })();
+    recentJobsSnapshotInflight.set(key, pending);
+    try { return await pending; } finally { recentJobsSnapshotInflight.delete(key); }
+  }
+  function mapRecentJob(j) {
+    return {
+      id: recentId(j), name: String(j.DisplayName || ''), status: String(j.Status || ''),
+      gpuCards: Number(j.RequestGPU) || 0,
+      createdAt: j.GmtCreateTime || null, startedAt: j.GmtRunningTime || null, finishedAt: j.GmtFinishTime || null,
+      effectiveAt: j.GmtFinishTime || j.GmtRunningTime || j.GmtCreateTime || null,
+      synthetic: /(?:probe-mlp|mfu-probe)/i.test(`${recentId(j)} ${j.DisplayName || ''}`),
+      inferred: inferTrainingMode({ displayName: String(j.DisplayName || '') }),
+      mfuStatus: getMfuStatusInfo(recentId(j))?.status ?? null,
+      mfuRef: getMfuStatusInfo(recentId(j))?.mfuRef ?? null,
+    };
+  }
+  function recentCompare(a, b, sort, order) {
+    const get = (j) => sort === 'time' ? j.effectiveAt : sort === 'name' ? j.name : sort === 'cards' ? j.gpuCards : RECENT_STATUS_RANK[canonicalRecentStatus(j.status)] ?? 99;
+    const av = get(a), bv = get(b);
+    const an = av == null || av === '', bn = bv == null || bv === '';
+    if (an || bn) return an && bn ? 0 : an ? 1 : -1;
+    let c;
+    if (sort === 'cards') c = Number(av) - Number(bv);
+    else if (sort === 'status') c = Number(av) - Number(bv);
+    else if (sort === 'time') c = Date.parse(String(av)) - Date.parse(String(bv));
+    else c = String(av).localeCompare(String(bv), 'zh-Hans-CN', { numeric: true });
+    if (order === 'desc') c = -c;
+    return c || a.id.localeCompare(b.id);
+  }
   router.get('/api/cloud/aliyun/recent-jobs', async (req, res) => {
     if (isDemoMode()) return res.status(409).json(DEMO_DISABLED);
     const { credentials, error, code } = dswCredentials(String(req.query.account || ''));
     if (error) return res.status(409).json({ error, code });
     const workspaceId = String(process.env.OPENLOG_PAI_JOB_WORKSPACE || process.env.OPENLOG_PAI_WORKSPACE || '').trim();
-    if (!workspaceId) {
-      return res.status(409).json({ ok: false, code: 'NO_JOB_WORKSPACE', error: '未配置当前工作空间（需要 OPENLOG_PAI_JOB_WORKSPACE）' });
-    }
+    if (!workspaceId) return res.status(409).json({ ok: false, code: 'NO_JOB_WORKSPACE', error: '未配置当前工作空间（需要 OPENLOG_PAI_JOB_WORKSPACE）' });
     const regionId = String(process.env.OPENLOG_PAI_REGION || 'cn-wulanchabu');
-    const pageNumber = Math.max(1, Number(req.query.pageNumber) || 1);
-    const pageSize = Math.min(50, Math.max(1, Number(req.query.pageSize) || 20));
-    const r = await listJobs({ credentials, regionId, workspaceId, pageNumber, pageSize, timeoutMs: 20000 });
-    if (!r.ok) {
-      return res.status(502).json({
-        ok: false, code: r.code, error: r.error, hint: r.hint || null,
-        permission: explainPermission(r.error),
-      });
-    }
+    const sortReq = req.query.sort == null ? 'time' : String(req.query.sort);
+    if (!RECENT_SORTS.has(sortReq)) return res.status(400).json({ ok: false, code: 'INVALID_SORT', error: 'sort 只能是 time/name/cards/status' });
+    const order = req.query.order == null ? 'desc' : String(req.query.order).toLowerCase();
+    if (order !== 'asc' && order !== 'desc') return res.status(400).json({ ok: false, code: 'INVALID_ORDER', error: 'order 只能是 asc/desc' });
+    const statusRaw = String(req.query.status || '').trim();
+    const statusFilter = statusRaw ? canonicalRecentStatus(statusRaw) : '';
+    if (statusRaw && !statusFilter) return res.status(400).json({ ok: false, code: 'INVALID_STATUS', error: '不支持的 status 筛选' });
+    const q = String(req.query.q || '').trim().slice(0, 200).toLowerCase();
+    const rawPage = Math.max(1, Math.floor(Number(req.query.pageNumber) || 1));
+    const pageSize = Math.min(50, Math.max(1, Math.floor(Number(req.query.pageSize) || 10)));
+    const snap = await getRecentJobsSnapshot({ credentials, regionId, workspaceId });
+    if (!snap.ok) return res.status(502).json({ ok: false, code: snap.code, error: snap.error, hint: snap.hint || null, permission: snap.permission || null });
     await loadMfuStatuses();
-    const jobs = (r.jobs || [])
-      .filter((j) => j && (j.JobId || j.id))
-      .map((j) => ({
-        id: String(j.JobId || j.id || ''),
-        name: String(j.DisplayName || ''),
-        status: String(j.Status || ''),
-        gpuCards: Number(j.RequestGPU) || 0,
-        createdAt: j.GmtCreateTime || null,
-        startedAt: j.GmtRunningTime || null,
-        finishedAt: j.GmtFinishTime || null,
-        synthetic: /(?:probe-mlp|mfu-probe)/i.test(`${j.JobId || ''} ${j.DisplayName || ''}`),
-        inferred: inferTrainingMode({ displayName: String(j.DisplayName || '') }),
-        mfuStatus: getMfuStatusInfo(String(j.JobId || j.id || ''))?.status ?? null,
-        mfuRef: getMfuStatusInfo(String(j.JobId || j.id || ''))?.mfuRef ?? null,
-      }))
-      .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')) || a.id.localeCompare(b.id));
-    const totalCount = Number.isFinite(Number(r.totalCount)) ? Number(r.totalCount) : jobs.length;
-    res.json({ ok: true, workspaceId, pageNumber, pageSize, totalCount, complete: pageNumber * pageSize >= totalCount, jobs });
+    let jobs = snap.jobs.map(mapRecentJob);
+    if (statusFilter) jobs = jobs.filter((j) => canonicalRecentStatus(j.status) === statusFilter);
+    if (q) jobs = jobs.filter((j) => String(j.name).toLowerCase().includes(q) || String(j.id).toLowerCase().includes(q));
+    jobs.sort((a, b) => recentCompare(a, b, sortReq, order));
+    const matchedCount = jobs.length;
+    const totalPages = Math.max(1, Math.ceil(matchedCount / pageSize));
+    const pageNumber = Math.min(Math.max(1, rawPage), totalPages);
+    const start = (pageNumber - 1) * pageSize;
+    const pageJobs = jobs.slice(start, start + pageSize);
+    res.json({
+      ok: true, workspaceId, scope: 'workspace-visible', showOwn: false, pageNumber, pageSize,
+      totalCount: snap.complete ? snap.fetchedCount : null,
+      matchedCount, hasMore: pageNumber * pageSize < matchedCount, jobs: pageJobs,
+      complete: snap.complete, limit: RECENT_FETCH_PAGE_SIZE * RECENT_MAX_PAGES,
+      fetchedCount: snap.fetchedCount, fetchedAt: snap.fetchedAt,
+      sort: sortReq, order, status: statusFilter || null, q,
+      cached: !!snap.cached, stale: !!snap.stale,
+    });
   });
 
   /**

@@ -10,19 +10,19 @@
  */
 import { test, expect } from '@playwright/test';
 
-const GP7V = 'quotahzg07e59er4';
-const A100 = 'quota3s3zexuqgkf';
-const L20 = 'quota1jhsveyadfh';
+const GP7V = 'quota-demo-gp7v';
+const A100 = 'quota-demo-a100';
+const L20 = 'quota-demo-l20';
 
 const QUOTAS = [
-  { id: GP7V, name: 'ai_pai_quota', gpuType: 'GP7V', gpuSpec: 'GP7V', gpuMemory: 96, cards: 96, isDefault: true, resourceGroupIds: ['lingj1yz91qieqpm'], resourceType: 'Lingjun' },
+  { id: GP7V, name: 'demo-quota', gpuType: 'GP7V', gpuSpec: 'GP7V', gpuMemory: 96, cards: 96, isDefault: true, resourceGroupIds: ['rg-demo'], resourceType: 'Lingjun' },
   { id: A100, name: 'Experiment', gpuType: 'GU7E', gpuSpec: 'A100-80G', gpuMemory: 80, cards: 8, isDefault: false, resourceGroupIds: ['lingjnh2q6hk87aj'], resourceType: 'Lingjun' },
   { id: L20, name: 'Inference-L20', gpuType: 'GU8IS', gpuSpec: 'GU8IS', gpuMemory: 48, cards: 8, isDefault: false, resourceGroupIds: ['rg12uef4a93g864c'], resourceType: 'ECS' },
 ];
 
 function liveFor(quotaId) {
   const spec = quotaId === GP7V
-    ? { total: 96, alloc: 72, nodes: 6, perNode: 12, prefix: 'lingj1yz91qieqpm-mgr6w8wb' }
+    ? { total: 96, alloc: 72, nodes: 6, perNode: 12, prefix: 'rg-demo-mgr6w8wb' }
     : quotaId === A100
       ? { total: 8, alloc: 8, nodes: 1, perNode: 8, prefix: 'lingjnh2q6hk87aj-mg1kru7t5w0tgrf2' }
       : { total: 8, alloc: 8, nodes: 1, perNode: 8, prefix: 'i-0jl3aqsblqwtwa0scjin' };
@@ -87,7 +87,8 @@ async function mockApi(page) {
 
 async function measure(page) {
   return page.evaluate(() => {
-    const ids = ['quota-partial-notice', 'live-slot', 'live-nodes-slot', 'daily-usage-trend', 'report-history', 'gov-auto-culler', 'gov-schedule'];
+    // 方案 A 后 live-slot/live-nodes-slot 高度随节点数变化（GP7V 6 行 vs A100/L20 1 行），不再作为跨配额恒定项；其余 slot 必须稳定。
+    const ids = ['quota-partial-notice', 'daily-usage-trend', 'report-history', 'gov-auto-culler', 'gov-schedule'];
     const slots = {};
     for (const id of ids) {
       const el = document.querySelector(`[data-testid="${id}"]`);
@@ -96,6 +97,7 @@ async function measure(page) {
     return {
       scrollY: Math.round(window.scrollY),
       docH: document.documentElement.scrollHeight,
+      nodeRows: document.querySelectorAll('[data-testid="live-nodes-table-wrap"] tbody tr').length,
       slots,
       cls: window.__cls ? Math.round(window.__cls * 1e4) / 1e4 : 0,
       shifts: window.__shifts || [],
@@ -134,7 +136,8 @@ test('云服务：切换配额不跳滚动 / 无明显 layout shift / 高度不�
   await mockApi(page);
   await page.goto(`http://127.0.0.1:5179/cloud?quota=${GP7V}`);
   await page.waitForSelector('[data-testid="quota-selector"]');
-  await page.waitForFunction(() => document.body.textContent?.includes('一次都没算的卡'), null, { timeout: 15000 });
+  await page.waitForSelector('[data-testid="live-nodes-slot"]', { timeout: 15000 });
+  await page.waitForFunction(() => Boolean(document.querySelector('[data-testid="live-nodes-table-wrap"]') || document.querySelector('[data-testid="live-nodes-summary"]')), null, { timeout: 15000 });
   await page.waitForTimeout(600);
 
   await page.evaluate(() => window.scrollTo(0, 500));
@@ -162,12 +165,18 @@ test('云服务：切换配额不跳滚动 / 无明显 layout shift / 高度不�
   for (const s of steps) {
     expect(Math.abs(s.after.scrollY - before.scrollY), `switch→${s.quota} scrollY ${s.after.scrollY} vs ${before.scrollY}`).toBeLessThanOrEqual(2);
   }
-  // CLS 接近 0
+  // 方案 A 后合并节点表随节点行数合法变高/变矮（GP7V 6 行、A100/L20 1 行）：
+  // - 非 live slot 高度必须恒定（上面已断言）
+  // - docH 的变化必须与节点行数 × 45px 对齐（不能有其它塌缩）
+  // - 节点行数变化时允许该合法 layout shift（CLS <0.2）；行数不变时仍要求 CLS <0.02
+  // - scrollY 必须保持（上面的断言已覆盖）
+  let prevRows = before.nodeRows;
   for (const s of steps) {
-    expect(s.after.cls, `switch→${s.quota} CLS ${s.after.cls}`).toBeLessThan(0.01);
-  }
-  // 文档高度不塌缩（允许小幅差异）
-  for (const s of steps) {
-    expect(Math.abs(s.after.docH - before.docH), `switch→${s.quota} docH ${s.after.docH} vs ${before.docH}`).toBeLessThanOrEqual(24);
+    const rowDelta = s.after.nodeRows - before.nodeRows;
+    expect(Math.abs((s.after.docH - before.docH) - rowDelta * 45),
+      `switch→${s.quota} docH ${s.after.docH} vs ${before.docH}, rows ${before.nodeRows}→${s.after.nodeRows}`).toBeLessThanOrEqual(25);
+      const clsLimit = s.after.nodeRows === prevRows ? 0.02 : 0.2;
+    expect(s.after.cls, `switch→${s.quota} CLS ${s.after.cls} (rows ${prevRows}→${s.after.nodeRows})`).toBeLessThan(clsLimit);
+    prevRows = s.after.nodeRows;
   }
 });

@@ -17,7 +17,7 @@
 
 import { computeFreshness } from './cms.js';
 import { collectQuotaSnapshot } from './cms.js';
-import { listNodes } from './quota.js';
+import { listNodes, listNodePods } from './quota.js';
 
 const CACHE_TTL_MS = 60_000;
 
@@ -49,27 +49,74 @@ export function describeCredentials(cred) {
  * - 未申请 remainingCards = totalCards - allocatedCards（两值都有效时；可负 → UI 显示数据不一致）
  * - PAI 节点未匹配/ListNodes 失败 → 容量字段 null（UI 显示 —（待核实），不猜），不影响 live 其它数据
  */
-export function attachNodeCapacity(nodes, paiNodes, at = null) {
+export function attachNodeCapacity(nodes, paiNodes, at = null, podCardsById = null) {
   const byId = new Map((Array.isArray(paiNodes) ? paiNodes : [])
     .filter((n) => n && n.nodeId)
     .map((n) => [String(n.nodeId), n]));
   const numOrNull = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : (typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v)) ? Number(v) : null));
-  return (Array.isArray(nodes) ? nodes : []).map((n) => {
+  const roundCards = (v) => (v == null ? null : Math.round(v * 10) / 10);
+  const cmsNodes = Array.isArray(nodes) ? nodes : [];
+
+  // Start with the CloudMonitor rows, then append PAI nodes that have no
+  // recent CMS samples. A Cordoned/empty node can legitimately have no
+  // series; it must not disappear from the node table.
+  const out = cmsNodes.map((n) => {
     const p = byId.get(String(n.nodeId));
     const allocatable = p ? numOrNull(p.allocatableGpu) : null;
     const totalCards = p ? (allocatable ?? numOrNull(p.totalGpu)) : null;
-    const allocated = numOrNull(n.allocatedCards);
+    const cmsAllocated = numOrNull(n.allocatedCards);
+    // Current allocation: sum of pods from ListNodePods (integer). If an
+    // individual pod query failed, retain the CMS value for continuity and
+    // label its source; never subtract raw floats in the UI.
+    const podAllocated = podCardsById && podCardsById.has(String(n.nodeId)) ? numOrNull(podCardsById.get(String(n.nodeId))) : null;
+    const paiAllocated = p ? numOrNull(p.allocatedGpu) : null;
+    const allocated = roundCards(podAllocated ?? cmsAllocated ?? paiAllocated);
+    const allocatedCardsSource = podAllocated != null ? 'pai-list-node-pods' : (cmsAllocated != null ? 'cms-window-average' : (paiAllocated != null ? 'pai-list-nodes' : null));
     return {
       ...n,
       totalCards,
       allocatableCards: allocatable,
-      remainingCards: totalCards != null && allocated != null ? totalCards - allocated : null,
+      allocatedCards: allocated,
+      remainingCards: totalCards != null && allocated != null ? roundCards(totalCards - allocated) : null,
       capacitySource: p ? 'pai-list-nodes' : null,
       nodeType: p?.nodeType ?? null,
       gpuType: p?.gpuType ?? null,
       capacityAt: p ? at : null,
+      status: p?.status ?? null,
+      podNum: p?.podNum ?? null,
+      workloadNum: p?.workloadNum ?? null,
+      allocatedCardsSource,
     };
   });
+
+  const seen = new Set(out.map((n) => String(n.nodeId)));
+  for (const [id, p] of byId.entries()) {
+    if (seen.has(id)) continue;
+    const totalCards = numOrNull(p.allocatableGpu) ?? numOrNull(p.totalGpu);
+    // No CMS series means no allocatedCards metric. Use PAI's current
+    // allocatedGpu as the explicit fallback; utilization stays null.
+    const podAllocated = podCardsById && podCardsById.has(id) ? numOrNull(podCardsById.get(id)) : null;
+    const allocated = roundCards(podAllocated ?? numOrNull(p.allocatedGpu));
+    out.push({
+      nodeId: id,
+      allocatedCards: allocated,
+      sampledCards: 0,
+      zeroUtilCards: 0,
+      avgUtilization: null,
+      totalCards,
+      allocatableCards: numOrNull(p.allocatableGpu),
+      remainingCards: totalCards != null && allocated != null ? roundCards(totalCards - allocated) : null,
+      capacitySource: 'pai-list-nodes',
+      nodeType: p.nodeType ?? null,
+      gpuType: p.gpuType ?? null,
+      capacityAt: at,
+      status: p.status ?? null,
+      podNum: p.podNum ?? null,
+      workloadNum: p.workloadNum ?? null,
+      allocatedCardsSource: podAllocated != null ? 'pai-list-node-pods' : 'pai-list-nodes',
+    });
+  }
+  return out;
 }
 
 /**
@@ -129,6 +176,36 @@ export async function getLiveSnapshot({
     }
   } catch { /* 降级：容量字段 null */ }
 
+  // Exact current allocation per node: ListNodePods GPU sum. This avoids
+  // showing the CloudMonitor window average (e.g. 14.4) as a current integer
+  // card count. A failed per-node call simply falls back to CMS below.
+  let podCardsById = null;
+  if (paiNodes?.length) {
+    podCardsById = new Map();
+    const results = await Promise.allSettled(paiNodes.map(async (p) => {
+      if (!p?.nodeId || !p?.resourceGroupId) return null;
+      const pr = await listNodePods({ credentials: cred, regionId, nodeId: p.nodeId, resourceGroupId: p.resourceGroupId, pageSize: 100, pageNumber: 1, timeoutMs: 10_000 });
+      if (!pr?.ok) return null;
+      const cards = (pr.pods || []).reduce((sum, pod) => sum + (Number(pod.gpuCards) || 0), 0);
+      return [String(p.nodeId), cards];
+    }));
+    for (const r of results) if (r.status === 'fulfilled' && r.value) podCardsById.set(r.value[0], r.value[1]);
+  }
+
+  const liveNodes = attachNodeCapacity(snap.nodes.map((n) => {
+    const cards = snap.cards.filter((c) => c.nodeId === n.nodeId);
+    const zero = cards.filter((c) => c.utilization <= 0).length;
+    return {
+      ...n,
+      sampledCards: cards.length,
+      zeroUtilCards: zero,
+      // 节点内利用率均值：只看有采样的卡，避免「无数据」被当 0
+      avgUtilization: cards.length
+        ? Math.round((cards.reduce((s, c) => s + c.utilization, 0) / cards.length) * 10) / 10
+        : null,
+    };
+  }), paiNodes, nodeCapacityAt, podCardsById);
+
   const value = {
     ok: true,
     source: 'cms',
@@ -138,20 +215,8 @@ export async function getLiveSnapshot({
     allocatedCards: snap.allocatedCards,
     totalCards: snap.totalCards,
     utilizationPercent: snap.utilizationPercent,
-    summary: snap.summary,
-    nodes: attachNodeCapacity(snap.nodes.map((n) => {
-      const cards = snap.cards.filter((c) => c.nodeId === n.nodeId);
-      const zero = cards.filter((c) => c.utilization <= 0).length;
-      return {
-        ...n,
-        sampledCards: cards.length,
-        zeroUtilCards: zero,
-        // 节点内利用率均值：只看有采样的卡，避免「无数据」被当 0
-        avgUtilization: cards.length
-          ? Math.round((cards.reduce((s, c) => s + c.utilization, 0) / cards.length) * 10) / 10
-          : null,
-      };
-    }), paiNodes, nodeCapacityAt),
+    summary: { ...snap.summary, nodeCount: liveNodes.length },
+    nodes: liveNodes,
     nodeCapacityAt,
     cards: snap.cards,
     /**

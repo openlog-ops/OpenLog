@@ -318,19 +318,25 @@ export async function callDlc({
  * @param {string} opts.regionId     例如 'cn-wulanchabu'
  * @param {number} [opts.pageSize=20]
  * @param {number} [opts.pageNumber=1]
- * @param {string} [opts.workspaceId] 工作空间 ID。不传时用 FromAllWorkspaces=true
+ * @param {string} [opts.workspaceId] 工作空间 ID。不传时用 FromAllWorkspaces=true（仅当前用户）
+ * @param {boolean} [opts.showOwn=false] 是否只查当前用户提交的任务。OpenLog 按工作空间查询历史/最近作业时传 false
+ *   （WorkspaceId + ShowOwn=false，获取该工作空间可见范围内的任务；实测新 AK 不传时只返回当前用户→0）。
+ *   不传 workspaceId 时仍使用 FromAllWorkspaces=true + ShowOwn=true（当前用户跨工作空间）。
  * @param {string} [opts.status]    逗号分隔的状态过滤，例如 'Running,Queued'
  * @param {string} [opts.jobType]   例如 'PyTorchJob'
  * @returns {Promise<{ok:boolean, status:number, body:any, code:string|null, error:string|null,
  *   hint:string|null, requestId:string|null, jobs:object[], totalCount:number|null}>}
  */
 export async function listJobs({
-  credentials, regionId, pageSize = 20, pageNumber = 1, workspaceId, status, jobType, timeoutMs,
+  credentials, regionId, pageSize = 20, pageNumber = 1, workspaceId, showOwn = false, status, jobType, timeoutMs,
 }) {
+  const scopeParams = workspaceId
+    ? { WorkspaceId: workspaceId, ShowOwn: showOwn ? 'true' : 'false' }
+    : { FromAllWorkspaces: 'true', ShowOwn: 'true' };
   const params = {
     PageSize: pageSize,
     PageNumber: pageNumber,
-    ...(workspaceId ? { WorkspaceId: workspaceId } : { FromAllWorkspaces: 'true' }),
+    ...scopeParams,
     ...(status ? { Status: status } : {}),
     ...(jobType ? { JobType: jobType } : {}),
   };

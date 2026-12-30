@@ -72,15 +72,25 @@ describe('协议契约：V3 签名 + ROA 路径', () => {
     expect(url).not.toContain('pageNumber=');
   });
 
-  it('没给 workspaceId 时用 FromAllWorkspaces；给了就用 WorkspaceId', async () => {
+  it('没给 workspaceId 时用 FromAllWorkspaces（当前用户）；给了用 WorkspaceId + ShowOwn=false', async () => {
     let calls = mockFetch({ Jobs: [], TotalCount: 0 });
     await listJobs({ credentials: CRED, regionId: REGION });
     expect(calls[0].url).toContain('FromAllWorkspaces=true');
+    expect(calls[0].url).toContain('ShowOwn=true');
 
     vi.restoreAllMocks();
     calls = mockFetch({ Jobs: [], TotalCount: 0 });
     await listJobs({ credentials: CRED, regionId: REGION, workspaceId: '200001' });
     expect(calls[0].url).toContain('WorkspaceId=200001');
+    expect(calls[0].url).toContain('ShowOwn=false');
+    expect(calls[0].url).not.toContain('FromAllWorkspaces');
+  });
+
+  it('workspace 查询显式 showOwn=true 时传 ShowOwn=true（仅当前用户）', async () => {
+    const calls = mockFetch({ Jobs: [], TotalCount: 0 });
+    await listJobs({ credentials: CRED, regionId: REGION, workspaceId: '200001', showOwn: true });
+    expect(calls[0].url).toContain('WorkspaceId=200001');
+    expect(calls[0].url).toContain('ShowOwn=true');
     expect(calls[0].url).not.toContain('FromAllWorkspaces');
   });
 

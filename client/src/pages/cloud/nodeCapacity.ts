@@ -7,7 +7,7 @@ export interface NodeCapacityLike {
   remainingCards?: number | null;
 }
 
-export const NODE_CAPACITY_TITLE = '未申请 = 总卡 − 已申请；只表示尚未被申请的数量，不代表可立即调度（节点停调度、资源碎片、配额池规则、排队等都可能影响）。总卡来自 PAI 节点可分配 GPU 数（缺失时回退总 GPU）；已申请来自云监控 allocatedCards；利用率为云监控 GPU duty cycle 采样平均，不是 MFU。';
+export const NODE_CAPACITY_TITLE = '未申请 = 总卡 − 已申请；只表示尚未被申请的数量，不代表可立即调度（节点停调度、资源碎片、配额池规则、排队等都可能影响）。总卡来自 PAI 节点可分配 GPU 数（缺失时回退总 GPU）；已申请优先使用 PAI ListNodes.allocatedGpu 当前整数分配量，缺失时才回退云监控窗口均值；利用率为云监控 GPU duty cycle 采样平均，不是 MFU。';
 
 const numOrNull = (v: unknown): number | null =>
   (typeof v === 'number' && Number.isFinite(v) ? v : null);

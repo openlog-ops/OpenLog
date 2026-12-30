@@ -54,6 +54,7 @@ import { createStatsScheduler } from './stats-scheduler.js';
 import { createDigestScheduler } from './pai/digest-scheduler.js';
 import { createCullerScheduler } from './pai/culler-scheduler.js';
 import { createDswDailyReporter } from './pai/dsw-daily-report.js';
+import { createDlcDailyReporter } from './pai/dlc-daily-report.js';
 import { createZombieWatcher } from './pai/zombie-watcher.js';
 import { createDswGuard } from './pai/dsw-guard.js';
 import { createMetricsCollector } from './pai/metrics-collector.js';
@@ -1190,6 +1191,8 @@ let settings = null;
  */
 let paiCullerScheduler = null;
 let paiDswReporter = null;
+/** DLC 训练每日日报（只读采集 + 本地留痕/飞书）；默认开，OPENLOG_PAI_DLC_REPORT_ENABLED=0 可关 */
+let paiDlcReporter = null;
 /**
  * 僵尸任务巡检器（P1-1）。
  *
@@ -4146,6 +4149,31 @@ function startMaintenance() {
     paiDswReporter.start();
   } catch (err) {
     console.warn('[开发机日报] 初始化失败：', errorMessage(err));
+  }
+
+  /**
+   * DLC 训练每日日报：只读列出当前活跃 DLC、GPU 利用率与 PERF/MFU 状态。
+   * 与开发机日报并列；默认复用 PAI 日报 webhook。
+   */
+  try {
+    if (paiDlcReporter) paiDlcReporter.stop();
+    paiDlcReporter = createDlcDailyReporter({
+      dataDir: process.env.OPENLOG_DATA_DIR || undefined,
+      getConfig: () => {
+        const cred = credentialsFromEnv();
+        if (!cred) return null;
+        return {
+          credentials: cred,
+          regionId: process.env.OPENLOG_PAI_REGION || 'cn-wulanchabu',
+          quotaId: process.env.OPENLOG_PAI_QUOTA || '',
+          workspaceId: process.env.OPENLOG_PAI_JOB_WORKSPACE || process.env.OPENLOG_PAI_WORKSPACE || '',
+          webhook: process.env.OPENLOG_PAI_DLC_REPORT_WEBHOOK || process.env.OPENLOG_PAI_DIGEST_WEBHOOK || '',
+        };
+      },
+    });
+    paiDlcReporter.start();
+  } catch (err) {
+    console.warn('[DLC日报] 初始化失败：', errorMessage(err));
   }
 
   /**

@@ -27,8 +27,9 @@ import ReportHistory from './cloud/ReportHistory';
 import { renderMarkdownToHtml } from '../utils/markdown';
 import InstanceDrawer from './cloud/InstanceDrawer';
 import JobDrawer from './cloud/JobDrawer';
-import AllWorkloadsSection, { type WorkloadRow, type RecentJobRow } from './cloud/AllWorkloadsSection';
 import NodeCapacityLine from './cloud/NodeCapacityLine';
+import AllWorkloadsSection, { type WorkloadRow, type RecentJobRow, type RecentQueryMeta } from './cloud/AllWorkloadsSection';
+import { type TableColumn, type TableQueryConfig, useTableQuery, useClientTable, cycleSort, clearAllTableUrlParams, TableToolbar, SortTh, TablePager, compareValues } from './cloud/tableQuery';
 import { capacityParts, NODE_CAPACITY_TITLE } from './cloud/nodeCapacity';
 import { buildQuotaScopeCopy } from './cloud/quotaScope';
 import AllocationPlan from './cloud/AllocationPlan';
@@ -74,6 +75,10 @@ interface LiveNode {
   nodeType?: string | null;
   gpuType?: string | null;
   capacityAt?: string | null;
+  status?: string | null;
+  podNum?: number | null;
+  workloadNum?: number | null;
+  allocatedCardsSource?: string | null;
 }
 interface LiveSnapshot {
   ok: boolean;
@@ -227,6 +232,52 @@ function readInitialQuota(): { quota: string; source: 'url' | 'storage' | 'none'
   } catch { return { quota: '', source: 'none' }; }
 }
 
+const LIVE_QUERY: TableQueryConfig = { prefix:'n', sortKeys:['nodeId','totalCards','allocatedCards','remainingCards','avgUtilization','zeroUtilCards'], filters:[{ key:'view', label:'筛选', default:'all', options:[{value:'all',label:'全部节点'},{value:'zero',label:'有 0% 卡'},{value:'nosample',label:'无采样'}] }] };
+const LIVE_COLUMNS: TableColumn<LiveNode>[] = [
+  { key:'nodeId', label:'节点', sortable:true, type:'string' }, { key:'totalCards', label:'总卡', sortable:true, type:'number' },
+  { key:'remainingCards', label:'未申请', sortable:true, type:'number', sortValue:(r) => (r.totalCards != null && r.allocatedCards != null && r.allocatedCards > r.totalCards) ? null : r.remainingCards },
+  { key:'avgUtilization', label:'GPU 设备使用率均值', sortable:true, type:'number' },
+  { key:'zeroUtilCards', label:'0% 利用率卡', sortable:true, type:'number', sortValue:(r) => r.sampledCards === 0 ? null : r.zeroUtilCards },
+];
+const STATE_QUERY: TableQueryConfig = { prefix:'s', sortKeys:['node','gpuType','gpuUsed','free','cpu','mem','tasks'], filters:[{ key:'free', label:'空闲', default:'all', options:[{value:'all',label:'全部'},{value:'free',label:'空闲 > 0'},{value:'noFree',label:'空闲 = 0'}] }] };
+const STATE_COLUMNS: TableColumn<NodeRow>[] = [
+  { key:'node', label:'节点', sortable:true, type:'string' }, { key:'gpuType', label:'卡型', sortable:true, type:'string' },
+  { key:'gpuUsed', label:'GPU 用量', sortable:true, type:'number' }, { key:'free', label:'空闲', sortable:true, type:'number', sortValue:(r) => Math.max(0, (r.gpuAvailable ?? r.gpuTotal ?? 0) - (r.gpuUsed ?? 0)) },
+  { key:'cpu', label:'CPU', sortable:true, type:'number', sortValue:(r) => r.cpuUsed }, { key:'mem', label:'内存', sortable:true, type:'number', sortValue:(r) => r.memUsedGiB },
+  { key:'tasks', label:'任务', sortable:true, type:'number' },
+];
+const instanceStatusAliases: Record<string,string> = { '运行中':'Running','已停止':'Stopped','停止':'Stopped','创建中':'Creating','失败':'Failed','排队中':'Queuing','已删除':'Deleted' };
+const normalizeInstanceState = (s: string) => instanceStatusAliases[s] || s || 'Unknown';
+const INSTANCE_QUERY: TableQueryConfig = { prefix:'i', sortKeys:['name','type','cards','cpu','mem','status','idleMinutes'], filters:[
+  { key:'type', label:'类型', default:'all', options:[{value:'all',label:'全部类型'},{value:'dsw',label:'DSW'},{value:'dlc',label:'DLC'}] },
+  { key:'status', label:'状态', default:'all', options:[{value:'all',label:'全部状态'},{value:'Running',label:'Running'},{value:'Stopped',label:'Stopped'},{value:'Creating',label:'Creating'},{value:'Failed',label:'Failed'},{value:'Queuing',label:'Queuing'},{value:'Deleted',label:'Deleted'}] },
+] };
+const INSTANCE_COLUMNS: TableColumn<InstanceRow>[] = [
+  { key:'name', label:'实例', sortable:true, type:'string' }, { key:'type', label:'类型', sortable:true, type:'string' },
+  { key:'cards', label:'卡', sortable:true, type:'number' }, { key:'cpuCores', label:'CPU', sortable:true, type:'number' },
+  { key:'memGiB', label:'内存（GiB）', sortable:true, type:'number' }, { key:'status', label:'状态', sortable:true, type:'string', sortValue:(r) => normalizeInstanceState(r.status) },
+  { key:'idleMinutes', label:'闲置时长（分钟）', sortable:true, type:'number' },
+];
+const ATTR_QUERY: TableQueryConfig = { prefix:'a', sortKeys:['workloadName','workloadType','idleCards','sampledCards','wasteRate','avgUtilization','userName'], filters:[
+  { key:'type', label:'类型', default:'all', options:[{value:'all',label:'全部类型'},{value:'dsw',label:'DSW'},{value:'dlc',label:'DLC'}] },
+  { key:'idle', label:'空转', default:'only', options:[{value:'only',label:'仅有空转卡'},{value:'all',label:'全部'}] },
+] };
+const ATTR_COLUMNS: TableColumn<AttributionWorkload>[] = [
+  { key:'workloadName', label:'工作负载', sortable:true, type:'string' }, { key:'workloadType', label:'类型', sortable:true, type:'string' },
+  { key:'idleCards', label:'空转卡', sortable:true, type:'number' }, { key:'sampledCards', label:'采样卡', sortable:true, type:'number' },
+  { key:'wasteRate', label:'浪费率', sortable:true, type:'number', sortValue:(r) => r.sampledCards > 0 ? r.idleCards / r.sampledCards : null },
+  { key:'avgUtilization', label:'GPU 设备使用率均值', sortable:true, type:'number' }, { key:'userName', label:'用户', sortable:true, type:'string' },
+];
+const FORECAST_QUERY: TableQueryConfig = { prefix:'f', sortKeys:['name','gpuCards','steadyUtilization','suggestedCards','wasteCards'], filters:[] };
+const FORECAST_COLUMNS: TableColumn<ForecastTask>[] = [
+  { key:'name', label:'任务', sortable:true, type:'string' }, { key:'gpuCards', label:'申请卡', sortable:true, type:'number' },
+  { key:'steadyUtilization', label:'实测利用率', sortable:true, type:'number' }, { key:'suggestedCards', label:'建议卡', sortable:true, type:'number' },
+  { key:'wasteCards', label:'可省卡', sortable:true, type:'number' },
+];
+const RECENT_QUERY: TableQueryConfig = { prefix:'j', sortKeys:['time','name','status','gpuCards'], filters:[{ key:'status', label:'状态', default:'all', options:[
+  {value:'all',label:'全部状态'},{value:'Succeeded',label:'Succeeded'},{value:'Failed',label:'Failed'},{value:'Stopped',label:'Stopped'},{value:'Canceled',label:'Canceled'},{value:'Running',label:'Running'},{value:'Queuing',label:'Queuing'},{value:'Pending',label:'Pending'},
+] }] };
+
 export default function CloudPage() {
   /** 角色只用于「要不要显示危险按钮」；真正的判定在服务端 RBAC */
   const { can } = useRole();
@@ -239,8 +290,14 @@ export default function CloudPage() {
   const [result, setResult] = useState<ReserveResult | null>(null);
   const [checking, setChecking] = useState(false);
   const [live, setLive] = useState<LiveSnapshot | null>(null);
+  // 方案 A：节点明细表默认桌面展开、移动端收起；状态表存在时不会叠 live 表
+  const [liveNodesOpen, setLiveNodesOpen] = useState<boolean>(() => (
+    typeof window === 'undefined' ? true : window.innerWidth >= 900
+  ));
   // 初始为 true：首屏就该显示骨架，而不是先空白再填内容
   const [liveLoading, setLiveLoading] = useState(true);
+  const [livePlaceholderHeight, setLivePlaceholderHeight] = useState<number | null>(null);
+  useEffect(() => { if (!liveLoading) setLivePlaceholderHeight(null); }, [liveLoading]);
   /** 多配额（第 1 步）：可选列表 / 当前选中 / 白名单 400 原因 */
   const [quotaOptions, setQuotaOptions] = useState<QuotaOption[]>([]);
   const quotaSourceRef = useRef<'url' | 'storage' | 'none'>('none');
@@ -277,9 +334,16 @@ export default function CloudPage() {
   const [pushMsg, setPushMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [detailFor, setDetailFor] = useState<string>('');
   const [jobFor, setJobFor] = useState<string>('');
-  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [selected, setSelected] = useState<Set<string>>(() => { try { return new Set((new URLSearchParams(window.location.search).get('a_sel') || '').split(',').filter(Boolean)); } catch { return new Set(); } });
   const [batchMsg, setBatchMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [batching, setBatching] = useState(false);
+  const [batchConfirm, setBatchConfirm] = useState<'stop' | 'start' | null>(null);
+  const batchDialogRef = useRef<HTMLDivElement | null>(null);
+  const batchPrevFocusRef = useRef<HTMLElement | null>(null);
+  const [drainNode, setDrainNode] = useState<string | null>(null);
+  const [drainInput, setDrainInput] = useState('');
+  const drainDialogRef = useRef<HTMLDivElement | null>(null);
+  const drainPrevFocusRef = useRef<HTMLElement | null>(null);
   const [nodeMsg, setNodeMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [nodeBusy, setNodeBusy] = useState('');
   const [schedule, setSchedule] = useState<ScheduleResult | null>(null);
@@ -309,16 +373,19 @@ export default function CloudPage() {
   const [allWorkloads, setAllWorkloads] = useState<WorkloadRow[] | null>(null);
   const [allWorkloadsLoading, setAllWorkloadsLoading] = useState(false);
   const [allWorkloadsErr, setAllWorkloadsErr] = useState('');
+  const [allWorkloadsComplete, setAllWorkloadsComplete] = useState<boolean | null>(null);
 
   const loadAllWorkloads = useCallback(async () => {
     setAllWorkloadsLoading(true); setAllWorkloadsErr('');
     try {
       const qs = quota ? `?${quotaQS}` : '';
-      const r = await apiFetch<{ ok?: boolean; workloads?: WorkloadRow[] }>(`/api/cloud/aliyun/workloads${qs}`);
+      const r = await apiFetch<{ ok?: boolean; workloads?: WorkloadRow[]; complete?: boolean }>(`/api/cloud/aliyun/workloads${qs}`);
       setAllWorkloads(r.workloads || []);
+      setAllWorkloadsComplete(r.complete !== false);
     } catch (e) {
       setAllWorkloadsErr(e instanceof Error ? e.message : String(e));
       setAllWorkloads(null);
+      setAllWorkloadsComplete(null);
     } finally {
       setAllWorkloadsLoading(false);
     }
@@ -326,28 +393,133 @@ export default function CloudPage() {
 
   useEffect(() => { void loadAllWorkloads(); }, [loadAllWorkloads]);
 
-  /** 最近作业（含已结束，当前工作空间；DLC ListJobs）—— 与活跃工作负载分开显示 */
+  /** 最近作业：真实服务端分页/排序/状态筛选/搜索（Abort + 序号丢弃旧响应） */
   const [recentJobs, setRecentJobs] = useState<RecentJobRow[] | null>(null);
   const [recentJobsLoading, setRecentJobsLoading] = useState(false);
   const [recentJobsErr, setRecentJobsErr] = useState('');
   const [recentJobsTotal, setRecentJobsTotal] = useState<number | null>(null);
-
+  const [recentMeta, setRecentMeta] = useState<RecentQueryMeta | null>(null);
+  const recentQuery = useTableQuery(RECENT_QUERY);
+  const recentQState = recentQuery.state;
+  const recentQUpdate = recentQuery.update;
+  const recentReqSeqRef = useRef(0);
+  const recentAbortRef = useRef<AbortController | null>(null);
   const loadRecentJobs = useCallback(async () => {
+    const st = recentQState;
+    recentAbortRef.current?.abort();
+    const ac = new AbortController(); recentAbortRef.current = ac;
+    const seq = ++recentReqSeqRef.current;
     setRecentJobsLoading(true); setRecentJobsErr('');
     try {
-      const r = await apiFetch<{ ok?: boolean; jobs?: RecentJobRow[]; totalCount?: number | null }>('/api/cloud/aliyun/recent-jobs?pageSize=20');
+      const qs = new URLSearchParams({
+        pageNumber: String(st.page), pageSize: String(st.pageSize),
+        sort: st.sortKey || 'time', order: st.sortDir === 'asc' ? 'asc' : 'desc',
+      });
+      if (st.filters.status && st.filters.status !== 'all') qs.set('status', st.filters.status);
+      if (st.q.trim()) qs.set('q', st.q.trim());
+      const r = await apiFetch<{ ok?: boolean; jobs?: RecentJobRow[]; totalCount?: number | null; matchedCount?: number; pageNumber?: number; pageSize?: number; hasMore?: boolean; complete?: boolean; fetchedCount?: number; scope?: string; showOwn?: boolean }>(`/api/cloud/aliyun/recent-jobs?${qs.toString()}`, { signal: ac.signal });
+      if (seq !== recentReqSeqRef.current) return;
       setRecentJobs(r.jobs || []);
-      setRecentJobsTotal(r.totalCount ?? null);
+      setRecentMeta({ pageNumber:r.pageNumber, pageSize:r.pageSize, totalCount:r.totalCount, matchedCount:r.matchedCount ?? (r.jobs || []).length, hasMore:r.hasMore, complete:r.complete, fetchedCount:r.fetchedCount, scope:r.scope, showOwn:r.showOwn });
+      setRecentJobsTotal(r.totalCount ?? r.matchedCount ?? null);
+      if (r.pageNumber && r.pageNumber !== st.page) recentQUpdate({ page: r.pageNumber }, { replace: true });
     } catch (e) {
+      if ((e as Error)?.name === 'AbortError') return;
+      if (seq !== recentReqSeqRef.current) return;
       setRecentJobsErr(e instanceof Error ? e.message : String(e));
-      setRecentJobs(null);
-      setRecentJobsTotal(null);
     } finally {
-      setRecentJobsLoading(false);
+      if (seq === recentReqSeqRef.current) setRecentJobsLoading(false);
     }
-  }, []);
+  }, [recentQState, recentQUpdate]);
+  useEffect(() => {
+    void loadRecentJobs();
+    return () => { recentAbortRef.current?.abort(); };
+  }, [loadRecentJobs]);
 
-  useEffect(() => { void loadRecentJobs(); }, [loadRecentJobs]);
+  /** 客户端分页/排序/筛选（live/state/instances/attribution/forecast） */
+  const liveTable = useClientTable(live?.nodes || [], LIVE_QUERY, {
+    columns: LIVE_COLUMNS, idOf: (r) => r.nodeId, searchFields: [(r) => r.nodeId],
+    defaultComparator: (a, b) => compareValues(a.nodeId, b.nodeId, 'asc', 'string'),
+    filterFns: { view: (r, v) => v === 'zero' ? (r.sampledCards > 0 && r.zeroUtilCards > 0) : v === 'nosample' ? r.avgUtilization == null : true },
+  });
+  const stateNodeTable = useClientTable(state?.nodes || [], STATE_QUERY, {
+    columns: STATE_COLUMNS, idOf: (r) => r.node, searchFields: [(r) => r.node, (r) => r.gpuType],
+    defaultComparator: () => 0,
+    filterFns: { free: (r, v) => { const free = (r.gpuAvailable ?? r.gpuTotal ?? 0) - (r.gpuUsed ?? 0); return v === 'free' ? free > 0 : v === 'noFree' ? free === 0 : true; } },
+  });
+  const instanceTable = useClientTable(state?.instances || [], INSTANCE_QUERY, {
+    columns: INSTANCE_COLUMNS, idOf: (r) => r.instanceId, searchFields: [(r) => r.name, (r) => r.instanceId],
+    defaultComparator: (a, b) => compareValues(a.idleMinutes, b.idleMinutes, 'desc', 'number') || compareValues(a.instanceId, b.instanceId, 'asc', 'string'),
+    filterFns: {
+      type: (r, v) => v === 'all' || String(r.type || '').toLowerCase() === v,
+      status: (r, v) => v === 'all' || normalizeInstanceState(r.status) === v,
+    },
+  });
+  const attrTable = useClientTable(attr?.byWorkload || [], ATTR_QUERY, {
+    columns: ATTR_COLUMNS, idOf: (r) => r.workloadId, searchFields: [(r) => r.workloadName, (r) => r.workloadId, (r) => r.userName],
+    defaultComparator: (a, b) => compareValues(a.idleCards, b.idleCards, 'desc', 'number') || compareValues(a.workloadId, b.workloadId, 'asc', 'string'),
+    filterFns: {
+      type: (r, v) => v === 'all' || r.workloadType === v,
+      idle: (r, v) => v === 'only' ? r.idleCards > 0 : true,
+    },
+  });
+  const forecastTable = useClientTable(forecast?.tasks || [], FORECAST_QUERY, {
+    columns: FORECAST_COLUMNS, idOf: (r) => r.workloadId, searchFields: [(r) => r.name, (r) => r.workloadId],
+    defaultComparator: (a, b) => compareValues(a.wasteCards, b.wasteCards, 'desc', 'number') || compareValues(a.workloadId, b.workloadId, 'asc', 'string'),
+    filterFns: {},
+  });
+
+  // attribution URL selection: sync + prune invalid/non-DSW IDs after data arrives
+  useEffect(() => {
+    if (!attr) return;
+    const valid = new Set((attr.byWorkload || []).filter((w) => w.workloadType === 'dsw').map((w) => w.workloadId));
+    setSelected((prev) => { const next = new Set([...prev].filter((id) => valid.has(id))); return next.size === prev.size ? prev : next; });
+  }, [attr]);
+  useEffect(() => {
+    try {
+      const u = new URL(window.location.href);
+      if (selected.size) u.searchParams.set('a_sel', [...selected].join(',')); else u.searchParams.delete('a_sel');
+      window.history.replaceState({}, '', `${u.pathname}${u.search}${u.hash}`);
+    } catch { /* ignore */ }
+  }, [selected]);
+  const attrMatchedDswIds = useMemo(() => {
+    const st = attrTable.state;
+    let rows = attr?.byWorkload || [];
+    if (st.filters.idle === 'only') rows = rows.filter((w) => w.idleCards > 0);
+    if (st.filters.type !== 'all') rows = rows.filter((w) => w.workloadType === st.filters.type);
+    const q = st.q.trim().toLowerCase();
+    if (q) rows = rows.filter((w) => [w.workloadName, w.workloadId, w.userName].some((x) => String(x || '').toLowerCase().includes(q)));
+    return rows.filter((w) => w.workloadType === 'dsw').map((w) => w.workloadId);
+  }, [attr, attrTable.state]);
+  const attrHiddenSelectedCount = useMemo(() => { const m = new Set(attrMatchedDswIds); return [...selected].filter((id) => !m.has(id)).length; }, [selected, attrMatchedDswIds]);
+  const attrPageDswIds = attrTable.view.rows.filter((w) => w.workloadType === 'dsw').map((w) => w.workloadId);
+  const attrPageDswSelected = attrPageDswIds.filter((id) => selected.has(id)).length;
+  useEffect(() => {
+    if (!batchConfirm) return;
+    batchPrevFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const dialog = batchDialogRef.current;
+    const focusables = () => dialog ? [...dialog.querySelectorAll('button, input, select, textarea, a[href], [tabindex]:not([tabindex="-1"])')].filter((el) => !(el as HTMLButtonElement).disabled) as HTMLElement[] : [];
+    focusables()[0]?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { e.preventDefault(); setBatchConfirm(null); return; }
+      if (e.key === 'Tab') { const f = focusables(); if (!f.length) { e.preventDefault(); return; } const a = f[0], z = f[f.length - 1]; if (e.shiftKey) { if (document.activeElement === a) { e.preventDefault(); z.focus(); } } else if (document.activeElement === z) { e.preventDefault(); a.focus(); } }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => { document.removeEventListener('keydown', onKey); if (batchPrevFocusRef.current?.isConnected) batchPrevFocusRef.current.focus(); };
+  }, [batchConfirm]);
+  useEffect(() => {
+    if (!drainNode) return;
+    drainPrevFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const dialog = drainDialogRef.current;
+    const focusables = () => dialog ? [...dialog.querySelectorAll('button, input, select, textarea, a[href], [tabindex]:not([tabindex="-1"])')].filter((el) => !(el as HTMLButtonElement).disabled) as HTMLElement[] : [];
+    (dialog?.querySelector('input') as HTMLElement | null)?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { e.preventDefault(); setDrainNode(null); return; }
+      if (e.key === 'Tab') { const f = focusables(); if (!f.length) { e.preventDefault(); return; } const a = f[0], z = f[f.length - 1]; if (e.shiftKey) { if (document.activeElement === a) { e.preventDefault(); z.focus(); } } else if (document.activeElement === z) { e.preventDefault(); a.focus(); } }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => { document.removeEventListener('keydown', onKey); if (drainPrevFocusRef.current?.isConnected) drainPrevFocusRef.current.focus(); };
+  }, [drainNode]);
 
   /**
    * 拉集群状态。
@@ -457,7 +629,7 @@ export default function CloudPage() {
   /**
    * 资源组 ID：OperateNode 必填，必须是**当前选中配额自己的** ResourceGroupId。
    * 之前写死了一个演示用资源组 ID → 切到 A100/L20 也会发它（错）。
-   * 每个配额实测单 RG：GP7V→lingj1yz91qieqpm / A100→lingjnh2q6hk87aj / L20(ECS)→rg12uef4a93g864c。
+   * 每个配额实测单 RG：GP7V→rg-demo-gp7v / A100→rg-demo-a100 / L20(ECS)→rg-demo-l20。
    * 多 RG 或拿不到 → 不猜、不发（按钮禁用并说明原因）。
    */
   const selectedRgIds = selectedQuotaOption?.resourceGroupIds || [];
@@ -471,14 +643,15 @@ export default function CloudPage() {
         ? `当前配额有多个资源组（${selectedRgIds.join(', ')}），无法确定节点属于哪一个 —— 不执行`
         : '';
 
-  const runBatch = async (action: 'stop' | 'start') => {
-    if (selected.size === 0) return;
+  const runBatch = async (action: 'stop' | 'start', idsArg?: string[]) => {
+    const batchIds = idsArg ?? [...selected];
+    if (batchIds.length === 0) return;
     setBatching(true);
     setBatchMsg(null);
     try {
       const r = await apiFetch<{ ok: boolean; total: number; succeeded: number; failed: number; results: Array<{ instanceId: string; permission?: { hint: string } | null; error?: string }> }>(
         '/api/cloud/aliyun/instances/batch',
-        { method: 'POST', body: JSON.stringify({ action, instanceIds: [...selected] }) },
+        { method: 'POST', body: JSON.stringify({ action, instanceIds: batchIds }) },
       );
       const firstFail = r.results.find((x) => !x.permission && x.error === undefined ? false : x.permission || x.error);
       setBatchMsg({
@@ -487,7 +660,7 @@ export default function CloudPage() {
           ? `已提交 ${r.succeeded} 个${action === 'stop' ? '停止' : '启动'}`
           : `${r.succeeded}/${r.total} 成功；失败原因：${firstFail?.permission?.hint || firstFail?.error || '见控制台'}`,
       });
-      if (r.ok) setSelected(new Set());
+      if (r.ok) setSelected((prev) => { const next = new Set(prev); batchIds.forEach((id) => next.delete(id)); return next; });
       // 只静默刷新实时数据；归因要 14 次上游调用、约 4 秒，不该在每次操作后重跑
       void loadLive(false, true);
     } catch (err) {
@@ -502,21 +675,16 @@ export default function CloudPage() {
    *   Cordon / Uncordon  可逆，一次点击
    *   Drain              会驱逐正在跑的任务 —— 必须手输节点名
    */
-  const doNodeOp = async (nodeId: string, operation: 'Cordon' | 'Uncordon' | 'Drain') => {
+  const doNodeOp = async (nodeId: string, operation: 'Cordon' | 'Uncordon' | 'Drain', skipDrainPrompt = false) => {
     if (quotaNodeOpBlocked) {
       setNodeMsg({ ok: false, text: quotaNodeOpBlocked });
       return;
     }
-    if (operation === 'Drain') {
-      const typed = window.prompt(
-        `清空节点会驱逐该节点上正在跑的任务。\n请输入节点名确认：\n${nodeId}`,
-        '',
-      );
-      if (typed !== nodeId) {
-        setNodeMsg({ ok: false, text: '节点名不一致，已取消' });
+      if (operation === 'Drain' && !skipDrainPrompt) {
+        setDrainInput('');
+        setDrainNode(nodeId);
         return;
       }
-    }
     setNodeBusy(`${nodeId}:${operation}`);
     setNodeMsg(null);
     try {
@@ -816,6 +984,13 @@ export default function CloudPage() {
     scrollRestoreRef.current = typeof window !== 'undefined' ? window.scrollY : null;
     pendingGovReloadRef.current = { ...govLoadedRef.current };
     // 同步清空旧配额数据：与 setQuota 同一批渲染 —— 避免「新配额标签 + 旧配额数字」的一帧
+    try {
+      const slot = typeof document !== 'undefined' ? document.querySelector('[data-testid="live-slot"]') : null;
+      const h = slot ? Math.round(slot.getBoundingClientRect().height) : 0;
+      setLivePlaceholderHeight(h > 0 ? h : null);
+    } catch { setLivePlaceholderHeight(null); }
+      clearAllTableUrlParams();
+      setSelected(new Set());
     setQuotaError('');
     setLive(null);
     setLiveLoading(true);
@@ -1022,7 +1197,7 @@ export default function CloudPage() {
         之前这里是 `{live?.ok && ...}` —— 没数据整块不渲染，
         数据回来才突然出现，用户看到的是布局跳一下 + 内容闪一下。
       */}
-        <div className="min-h-[320px]" data-testid="live-slot">
+        <div className={live?.ok && liveFresh && nodes.length > 0 ? '' : 'min-h-[320px]'} data-testid="live-slot" style={!liveFresh && liveLoading && livePlaceholderHeight ? { height: livePlaceholderHeight, overflow: 'hidden' } : undefined}>
         {!liveFresh && (
         <section className="glass rounded-xl p-5">
           <div className="flex items-center justify-between mb-3">
@@ -1098,47 +1273,158 @@ export default function CloudPage() {
             </div>
           </div>
 
-                      {live.nodes && live.nodes.length > 0 && (
-              <div className="mt-3 space-y-2">
-                <p data-testid="live-node-source" className="text-[10px] text-dark-600">
-                  总卡：PAI 节点列表{live.nodeCapacityAt ? `（容量更新于 ${new Date(live.nodeCapacityAt).toLocaleString('zh-CN', { hour12: false })}）` : ''}；已申请/利用率：云监控 · 利用率为 GPU duty cycle（不是 MFU）
-                </p>
-                {live.nodes.map((n) => {
-                  const util = n.avgUtilization; // number | null：无采样是 null，不能当 0
-                  const sampled = Number(n.sampledCards) || 0;
-                  const zeroCount = Number(n.zeroUtilCards) || 0;
-                  return (
-                    <div key={n.nodeId} className="text-[11px]">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono text-dark-400 w-40 truncate" title={n.nodeId}>
-                          {n.nodeId.replace(/^lingj[a-z0-9]+-/, '…-')}
-                        </span>
-                        {util == null ? (
-                          <span className="flex-1 min-w-[80px] text-dark-600 text-[10px]" title="无采样：不能当 0%">GPU 利用率 —（暂无采样）</span>
-                        ) : (
-                          <>
-                            <div className="flex-1 min-w-[80px] h-1.5 rounded-full bg-dark-700 overflow-hidden">
-                              <div
-                                className={`h-full ${util < 40 ? 'bg-red-500' : util < 70 ? 'bg-amber-500' : 'bg-emerald-500'}`}
-                                style={{ width: `${Math.min(100, util)}%` }}
-                              />
-                            </div>
-                            <span className="w-14 text-right font-mono text-dark-400">{util.toFixed(1)}%</span>
-                          </>
-                        )}
-                        <span className="text-[10px] text-dark-500 whitespace-nowrap">
-                          {sampled === 0 ? '—' : `采样 ${sampled} 卡 · ${zeroCount} 卡 GPU 利用率为 0%`}
-                        </span>
-                      </div>
-                      <div className="mt-0.5 pl-1">
-                        <NodeCapacityLine node={n} />
-                      </div>
+          {live.nodes && live.nodes.length > 0 && (
+            <p data-testid="live-node-source" className="mt-3 text-[10px] text-dark-600">
+              总卡/已申请：PAI 节点列表{live.nodeCapacityAt ? `（容量更新于 ${new Date(live.nodeCapacityAt).toLocaleString('zh-CN', { hour12: false })}）` : ''}；GPU 利用率：云监控 · 利用率为 GPU duty cycle（不是 MFU）
+            </p>
+          )}
+
+          {nodes.length > 0 && live.nodes && live.nodes.length > 0 && (
+            <div className="mt-3 space-y-2" data-testid="live-state-node-bars">
+              {live.nodes.map((n) => {
+                const util = n.avgUtilization; // number | null：无采样是 null，不能当 0
+                const sampled = Number(n.sampledCards) || 0;
+                const zeroCount = Number(n.zeroUtilCards) || 0;
+                return (
+                  <div key={n.nodeId} className="text-[11px]">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-dark-400 w-40 truncate" title={n.nodeId}>
+                        {n.nodeId.replace(/^lingj[a-z0-9]+-/, '…-')}
+                      </span>
+                      {util == null ? (
+                        <span className="flex-1 min-w-[80px] text-dark-600 text-[10px]" title="无采样：不能当 0%">GPU 利用率 —（暂无采样）</span>
+                      ) : (
+                        <>
+                          <div className="flex-1 min-w-[80px] h-1.5 rounded-full bg-dark-700 overflow-hidden">
+                            <div
+                              className={`h-full ${util < 40 ? 'bg-red-500' : util < 70 ? 'bg-amber-500' : 'bg-emerald-500'}`}
+                              style={{ width: `${Math.min(100, util)}%` }}
+                            />
+                          </div>
+                          <span className="w-14 text-right font-mono text-dark-400">{util.toFixed(1)}%</span>
+                        </>
+                      )}
+                      <span className="text-[10px] text-dark-500 whitespace-nowrap">
+                        {sampled === 0 ? '—' : `采样 ${sampled} 卡 · ${zeroCount} 卡 GPU 利用率为 0%`}
+                      </span>
                     </div>
-                  );
-                })}
-              </div>
-            )}
-          </section>
+                    <div className="mt-0.5 pl-1">
+                      <NodeCapacityLine node={n} />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {nodes.length === 0 && live.nodes && live.nodes.length > 0 && (
+                        <div className="mt-2" data-testid="live-nodes-slot">
+                          <div className="mt-2 flex flex-wrap items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <h3 className="text-sm font-semibold text-dark-200">节点（{live.nodes.length} 台）</h3>
+                              <p data-testid="node-op-note-live" className="mt-1 text-[10px] text-dark-600">
+                                {selectedQuotaIsEcs ? '当前配额为 ECS 资源，停调度 / 恢复 / 清空仅支持 PAI 节点，此处不适用。' : '停调度 / 恢复 / 清空仅作用于当前配额下的 PAI 节点，不影响其他配额。'}
+                              </p>
+                              <p className="mt-0.5 text-[10px] text-dark-600">未申请 ≠ 可调度空闲。</p>
+                            </div>
+                            <button
+                              type="button"
+                              data-testid="live-nodes-toggle"
+                              aria-expanded={liveNodesOpen}
+                              onClick={() => setLiveNodesOpen((v) => !v)}
+                              className="text-[10px] min-h-[28px] inline-flex items-center px-2 py-1 rounded border border-dark-700 text-dark-400 hover:text-dark-200 whitespace-nowrap"
+                            >{liveNodesOpen ? '收起明细 ⌃' : '展开明细 ⌄'}</button>
+                          </div>
+                          {nodeMsg && (
+                            <p className={`mt-2 text-[11px] ${nodeMsg.ok ? 'text-emerald-300' : 'text-amber-300'}`}>{nodeMsg.text}</p>
+                          )}
+                          {!liveNodesOpen && (
+                            <p className="mt-2 text-[11px] text-dark-400" data-testid="live-nodes-summary">
+                              节点 {live.nodes.length} 台 · 总卡 {live.totalCards ?? '—'} · 已申请 {live.allocatedCards ?? '—'} · 未申请 {live.totalCards != null && live.allocatedCards != null ? (live.allocatedCards > live.totalCards ? '—（数据不一致）' : live.totalCards - live.allocatedCards) : '—'} · 0% 卡 {live.summary?.sampledCards === 0 ? '—' : `${live.waste?.zeroUtilCards ?? '—'}/${live.summary?.sampledCards ?? '—'}`}
+                            </p>
+                          )}
+                          {liveNodesOpen && (
+                            <>
+                            <TableToolbar prefix="n" testPrefix="live" state={liveTable.state} update={liveTable.update} searchPlaceholder="搜索节点名 / nodeId" filters={LIVE_QUERY.filters} sortOptions={LIVE_COLUMNS.filter((c) => c.sortable).map((c) => ({ key: c.key, label: c.label }))} defaultSortLabel="节点名 / 完整 nodeId 升序（稳定默认）" />
+                            <div className="mt-2 overflow-x-auto overscroll-x-contain" data-testid="live-nodes-table-wrap">
+                              <table className="w-full min-w-[860px] text-xs md:min-w-0">
+                                <thead>
+                                  <tr className="text-dark-500 border-b border-dark-700/60">
+                                    <SortTh prefix="live" label="节点" sortKey="nodeId" state={liveTable.state} onSort={(k) => liveTable.update({ ...cycleSort(liveTable.state, k), page: 1 })} className="sticky left-0 z-10 bg-dark-900/95 md:static md:z-auto md:bg-transparent" />
+                                    <SortTh prefix="live" label="总卡" sortKey="totalCards" state={liveTable.state} onSort={(k) => liveTable.update({ ...cycleSort(liveTable.state, k), page: 1 })} num title={NODE_CAPACITY_TITLE} />
+                                    <SortTh prefix="live" label="已申请" sortKey="allocatedCards" state={liveTable.state} onSort={(k) => liveTable.update({ ...cycleSort(liveTable.state, k), page: 1 })} num title="云监控 allocatedCards（已申请/调度量）；不是利用率" />
+                                    <SortTh prefix="live" label="未申请" sortKey="remainingCards" state={liveTable.state} onSort={(k) => liveTable.update({ ...cycleSort(liveTable.state, k), page: 1 })} num title="未申请 = 总卡 - 已申请；不代表可立即调度" />
+                                    <SortTh prefix="live" label="GPU 设备使用率均值" sortKey="avgUtilization" state={liveTable.state} onSort={(k) => liveTable.update({ ...cycleSort(liveTable.state, k), page: 1 })} num title="云监控 GPU 设备使用率（duty cycle）的卡级均值；不是 MFU" />
+                                    <SortTh prefix="live" label="0% 利用率卡" sortKey="zeroUtilCards" state={liveTable.state} onSort={(k) => liveTable.update({ ...cycleSort(liveTable.state, k), page: 1 })} num title="最近一次采样 GPU 使用率为 0 的卡；无采样显示 —" />
+                                    <th scope="col" className="text-right py-2 font-normal">调度管控</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {liveTable.view.rows.length === 0 && (<tr><td colSpan={8} className="py-4 text-center text-[11px] text-dark-500">没有匹配的数据<button type="button" className="ml-2 text-sky-300 underline" onClick={() => liveTable.update({ q: '', filters: { view: 'all' }, page: 1 })}>清除筛选</button></td></tr>)}
+                                  {liveTable.view.rows.map((n) => {
+                                    const util = n.avgUtilization;
+                                    const cap = capacityParts(n);
+                                    const rowBusy = nodeBusy.split(':')[0] === n.nodeId;
+                                    return (
+                                      <tr key={n.nodeId} className="border-b border-dark-800/60 last:border-0">
+                                        <td className="sticky left-0 z-10 bg-dark-900/95 py-2 pr-3 font-mono text-dark-300 truncate max-w-[190px] sm:max-w-[280px] md:static md:z-auto md:bg-transparent" title={n.nodeId}>
+                                          {n.nodeId.replace(/^lingj[a-z0-9]+-/, '…-')}
+                                          {n.status === 'SchedulingDisabled' && (
+                                            <span className="ml-1.5 inline-flex items-center rounded border border-amber-500/40 bg-amber-500/10 px-1 py-0.5 text-[9px] text-amber-300 align-middle" title="节点已 Cordon，当前不可调度">已冻结</span>
+                                          )}
+                                        </td>
+                                        <td className="py-2 pr-3 text-right font-mono text-dark-300">{cap.totalText}</td>
+                                        <td className="py-2 pr-3 text-right font-mono text-dark-300">{cap.allocText}</td>
+                                        <td className={`py-2 pr-3 text-right font-mono ${cap.mismatch ? 'text-amber-300/80' : 'text-dark-300'}`} title={cap.mismatch ? '已申请超过总卡：数据不一致' : NODE_CAPACITY_TITLE}>{cap.remainText}</td>
+                                        <td className="py-2 pr-3 text-right">
+                                          {util == null ? (
+                                            <span className="font-mono text-dark-500" title="无采样：不能当 0%">—（暂无采样）</span>
+                                          ) : (
+                                            <div className="flex items-center justify-end gap-2">
+                                              <div className="w-16 h-1.5 rounded-full bg-dark-700 overflow-hidden">
+                                                <div className={`h-full ${util < 40 ? 'bg-red-500' : util < 70 ? 'bg-amber-500' : 'bg-emerald-500'}`} style={{ width: `${Math.min(100, util)}%` }} />
+                                              </div>
+                                              <span className="font-mono text-dark-400 w-12 text-right">{util.toFixed(1)}%</span>
+                                            </div>
+                                          )}
+                                        </td>
+                                        <td className={`py-2 pr-3 text-right font-mono ${n.zeroUtilCards > 0 ? 'text-red-300' : 'text-dark-600'}`} title={`采样 ${Number(n.sampledCards) || 0} 卡；最近采样 GPU 利用率为 0 的卡 ${Number(n.sampledCards) === 0 ? '—' : (n.zeroUtilCards ?? '—')}`}>{n.sampledCards === 0 ? '—' : n.zeroUtilCards}</td>
+                                        <td className="py-2 text-right whitespace-nowrap">
+                                          {canOperate ? (quotaNodeOpBlocked ? (
+                                            <span data-testid="node-op-blocked" title={quotaNodeOpBlocked} className="text-[10px] text-dark-500">{selectedQuotaIsEcs ? '该节点类型不支持' : quotaNodeOpBlocked}</span>
+                                          ) : (<>
+                                            <button
+                                              disabled={rowBusy}
+                                              onClick={() => void doNodeOp(n.nodeId, 'Cordon')}
+                                              title="不再派新任务到该节点（已在跑的继续）"
+                                              className="text-[10px] min-h-[28px] inline-flex items-center px-2 py-1 rounded border border-dark-700 text-dark-400 hover:text-amber-300 disabled:opacity-40 mr-1"
+                                            >停调度</button>
+                                            <button
+                                              disabled={rowBusy}
+                                              onClick={() => void doNodeOp(n.nodeId, 'Uncordon')}
+                                              title="重新允许任务调度到该节点"
+                                              className="text-[10px] min-h-[28px] inline-flex items-center px-2 py-1 rounded border border-dark-700 text-dark-400 hover:text-emerald-300 disabled:opacity-40 mr-1"
+                                            >恢复</button>
+                                            <button
+                                              disabled={rowBusy}
+                                              onClick={() => void doNodeOp(n.nodeId, 'Drain')}
+                                              title="驱逐该节点上的 Pod（会中断正在跑的任务，需手输节点名确认）"
+                                              className="text-[10px] min-h-[28px] inline-flex items-center px-2 py-1 rounded border border-red-500/30 text-red-300 hover:text-red-200 disabled:opacity-40"
+                                            >清空</button>
+                                          </>)) : <span className="text-[10px] text-dark-600">需要运维权限</span>}
+                                        </td>
+                                      </tr>
+                                    );
+                                  })}
+                                </tbody>
+                              </table>
+                            </div>
+                            <TablePager prefix="live" state={liveTable.state} update={liveTable.update} matched={liveTable.view.matched} total={liveTable.view.total} pages={liveTable.view.pages} page={liveTable.view.page} start={liveTable.view.start} end={liveTable.view.end} title="实时节点" />
+                            </>
+                          )}
+                        </div>
+                      )}
+        </section>
       )}
         </div>
 
@@ -1158,6 +1444,8 @@ export default function CloudPage() {
         recentError={recentJobsErr}
         onRefreshRecent={() => { void loadRecentJobs(); }}
         recentTotalCount={recentJobsTotal}
+          workloadsComplete={allWorkloadsComplete}
+          recentControls={{ state: recentQState, update: recentQUpdate, meta: recentMeta }}
       />
 
       {/* 治理 / 归因 切换（概览与资产常显，不参与切换） */}
@@ -1313,19 +1601,21 @@ export default function CloudPage() {
             {forecast.tasks && forecast.tasks.length > 0 && (
               <div className="mb-3">
                 <p className="text-[11px] text-dark-500 mb-1">待验证的优化候选（按估计差额排序）</p>
-                <div className="overflow-x-auto">
+                <TableToolbar prefix="f" testPrefix="forecast" state={forecastTable.state} update={forecastTable.update} searchPlaceholder="搜索任务名 / ID" filters={FORECAST_QUERY.filters} sortOptions={FORECAST_COLUMNS.filter((c) => c.sortable).map((c) => ({ key: c.key, label: c.label }))} defaultSortLabel="可省卡 / wasteCards DESC → workloadId ASC（只读排序）" />
+                  <div className="overflow-x-auto">
                   <table className="w-full text-[11px]">
                     <thead>
                       <tr className="text-dark-600 border-b border-dark-700/60">
-                        <th className="text-left py-1 pr-2 font-normal">任务</th>
-                        <th className="text-right py-1 pr-2 font-normal">申请</th>
-                        <th className="text-right py-1 pr-2 font-normal">实测</th>
-                        <th className="text-right py-1 pr-2 font-normal">建议</th>
-                        <th className="text-right py-1 font-normal">可省</th>
+                        <SortTh prefix="forecast" label="任务" sortKey="name" state={forecastTable.state} onSort={(k) => forecastTable.update({ ...cycleSort(forecastTable.state, k), page: 1 })} />
+                        <SortTh prefix="forecast" label="申请" sortKey="gpuCards" state={forecastTable.state} onSort={(k) => forecastTable.update({ ...cycleSort(forecastTable.state, k), page: 1 })} num />
+                        <SortTh prefix="forecast" label="实测" sortKey="steadyUtilization" state={forecastTable.state} onSort={(k) => forecastTable.update({ ...cycleSort(forecastTable.state, k), page: 1 })} num />
+                        <SortTh prefix="forecast" label="建议" sortKey="suggestedCards" state={forecastTable.state} onSort={(k) => forecastTable.update({ ...cycleSort(forecastTable.state, k), page: 1 })} num />
+                        <SortTh prefix="forecast" label="可省" sortKey="wasteCards" state={forecastTable.state} onSort={(k) => forecastTable.update({ ...cycleSort(forecastTable.state, k), page: 1 })} num />
                       </tr>
-                    </thead>
+              </thead>
                     <tbody>
-                      {forecast.tasks.map((t) => (
+                        {forecastTable.view.rows.length === 0 && (<tr><td colSpan={5} className="py-4 text-center text-[11px] text-dark-500">没有匹配的数据<button type="button" className="ml-2 text-sky-300 underline" onClick={() => forecastTable.update({ q: '', page: 1 })}>清除筛选</button></td></tr>)}
+                      {forecastTable.view.rows.map((t) => (
                         <tr key={t.workloadId} className="border-b border-dark-800/50 last:border-0">
                           <td className="py-1 pr-2 text-dark-300 truncate max-w-[220px]" title={t.name}>{t.name || t.workloadId}</td>
                           <td className="py-1 pr-2 text-right font-mono text-dark-400">{t.gpuCards}</td>
@@ -1337,6 +1627,7 @@ export default function CloudPage() {
                     </tbody>
                   </table>
                 </div>
+                  <TablePager prefix="forecast" state={forecastTable.state} update={forecastTable.update} matched={forecastTable.view.matched} total={forecastTable.view.total} pages={forecastTable.view.pages} page={forecastTable.view.page} start={forecastTable.view.start} end={forecastTable.view.end} title="资源需求预估候选" />
               </div>
             )}
 
@@ -1686,128 +1977,61 @@ export default function CloudPage() {
             )}
 
             {/* 按工作负载 */}
-            {attr.byWorkload && attr.byWorkload.filter((w) => w.idleCards > 0).length > 0 && (
-              <div>
-                <div className="flex items-center justify-between mb-1.5">
-                  <p className="text-[11px] text-dark-500">按工作负载（只列有空转卡的）</p>
-                  {selected.size > 0 && (
-                    <div className="flex items-center gap-2">
-                      <span className="text-[11px] text-dark-400">已选 {selected.size} 个</span>
-                      {!canOperate && <span className="text-[10px] text-dark-600">批量停/启需要运维权限</span>}
-                      {canOperate && (<>
-                      <button
-                        onClick={() => void runBatch('stop')}
-                        disabled={batching}
-                        className="px-2 py-0.5 rounded border border-red-500/40 bg-red-500/10 text-[10px] text-red-300 hover:bg-red-500/20 disabled:opacity-50"
-                      >{batching ? '执行中…' : '批量停止'}</button>
-                      <button
-                        onClick={() => void runBatch('start')}
-                        disabled={batching}
-                        className="px-2 py-0.5 rounded border border-emerald-500/40 bg-emerald-500/10 text-[10px] text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50"
-                      >批量启动</button>
-                      </>)}
-                      <button
-                        onClick={() => setSelected(new Set())}
-                        className="px-2 py-0.5 rounded border border-dark-700 text-[10px] text-dark-500 hover:text-dark-300"
-                      >清空</button>
-                    </div>
-                  )}
-                </div>
+              {attr.byWorkload && attr.byWorkload.filter((w) => w.idleCards > 0).length > 0 && (
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <p className="text-[11px] text-dark-500">按工作负载（只列有空转卡的；支持分页/排序/字段筛选）</p>
+                  </div>
                   <IdleSummaryLine rows={attr.byWorkload ?? []} summary={attr.summary} />
-                {batchMsg && (
-                  <p className={`text-[10px] mb-1.5 ${batchMsg.ok ? 'text-emerald-300' : 'text-amber-300'}`}>{batchMsg.text}</p>
-                )}
-                <div className="overflow-x-auto">
-                  <table className="w-full text-xs">
-                    <thead>
-                      <tr className="text-dark-500 border-b border-dark-700/60">
-                        <th className="w-6 py-1.5 pr-1">
-                          <input
-                            type="checkbox"
-                            aria-label="全选可操作实例"
-                            className="cursor-pointer"
-                            checked={(() => {
-                              const rows = (attr.byWorkload ?? []).filter((w) => w.idleCards > 0 && w.workloadType === 'dsw');
-                              return rows.length > 0 && rows.every((w) => selected.has(w.workloadId));
-                            })()}
-                            onChange={(e) => {
-                              const rows = (attr.byWorkload ?? []).filter((w) => w.idleCards > 0 && w.workloadType === 'dsw');
-                              setSelected(e.target.checked ? new Set(rows.map((w) => w.workloadId)) : new Set());
-                            }}
-                          />
-                        </th>
-                        <th className="text-left py-1.5 pr-3 font-normal">工作负载</th>
-                        <th className="text-left py-1.5 pr-3 font-normal">类型</th>
-                        <th className="text-right py-1.5 pr-3 font-normal" title="采样卡 = 本次采样到数据的卡数；空转卡 = 其中利用率低于阈值的卡数">空转卡/采样卡</th>
-                        <th className="text-right py-1.5 pr-3 font-normal" title="该工作负载的采样卡中，空转卡所占比例">浪费率</th>
-                        <th className="text-right py-1.5 pr-3 font-normal" title="云监控 GPU 设备使用率（duty cycle）均值；不是 MFU">GPU 设备使用率均值</th>
-                        <th className="text-left py-1.5 pr-3 font-normal">用户</th>
-                        <th className="text-right py-1.5 font-normal">操作</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {[...attr.byWorkload].filter((w) => w.idleCards > 0)
-                        .sort((a, b) => b.idleCards - a.idleCards || a.workloadId.localeCompare(b.workloadId))
-                        .map((w) => (
-                        <tr key={w.workloadId} className="border-b border-dark-800/60 last:border-0">
-                          <td className="py-1.5 pr-1">
-                            <input
-                              type="checkbox"
-                              aria-label={`选择 ${w.workloadName || w.workloadId}`}
-                              className="cursor-pointer"
-                              disabled={w.workloadType !== 'dsw'}
-                              checked={selected.has(w.workloadId)}
-                              onChange={(e) => {
-                                const next = new Set(selected);
-                                if (e.target.checked) next.add(w.workloadId); else next.delete(w.workloadId);
-                                setSelected(next);
-                              }}
-                            />
-                          </td>
-                          <td className="py-1.5 pr-3 text-dark-300 truncate max-w-[240px]" title={w.workloadId}>{w.workloadName || w.workloadId}</td>
-                          <td className="py-1.5 pr-3">
-                            <span className={`px-1.5 py-0.5 rounded text-[10px] ${w.workloadType === 'dlc' ? 'bg-purple-500/20 text-purple-300' : 'bg-sky-500/20 text-sky-300'}`}>
-                              {w.workloadType?.toUpperCase()}
-                            </span>
-                          </td>
-                              <td className="py-1.5 pr-3 text-right font-mono text-red-300">
-                                {w.idleCards}/{w.sampledCards}
-                                {w.idleCards > 0 && w.idleCards === w.sampledCards && (
-                                  <span
-                                    className="ml-1 px-1 py-0.5 rounded text-[9px] bg-red-500/20 text-red-300 align-middle"
-                                    title="该工作负载采样到的卡全部空转"
-                                  >全空</span>
-                                )}
-                              </td>
-                            <td className="py-1.5 pr-3 text-right font-mono text-amber-300">
-                              {w.sampledCards > 0 ? `${Math.round((w.idleCards / w.sampledCards) * 100)}%` : '—'}
-                            </td>
-                          <td className="py-1.5 pr-3 text-right font-mono text-dark-500">{w.avgUtilization == null ? '—' : `${w.avgUtilization}%`}</td>
-                          <td className="py-1.5 pr-3 text-dark-400 truncate max-w-[160px]" title={w.userName}>{w.userName || '—'}</td>
-                          <td className="py-1.5 text-right whitespace-nowrap">
-                            <button
-                              onClick={() => (w.workloadType === 'dsw' ? setDetailFor(w.workloadId) : setJobFor(w.workloadId))}
-                              title={w.workloadType === 'dsw' ? '实例详情与操作' : '训练任务详情（事件/指标，不含停止）'}
-                              className="text-[10px] px-2 py-0.5 rounded border border-dark-700 text-dark-400 hover:text-sky-300 hover:border-sky-500/40 mr-1"
-                            >
-                              详情
-                            </button>
-                            <button
-                              onClick={() => void openPreview(w.workloadId)}
-                              disabled={w.workloadType !== 'dsw'}
-                              title={w.workloadType !== 'dsw' ? '训练任务（DLC）不提供一键停止 —— 会丢训练进度' : ''}
-                              className="text-[10px] px-2 py-0.5 rounded border border-dark-700 text-dark-400 hover:text-red-300 hover:border-red-500/40 disabled:opacity-30 disabled:cursor-not-allowed"
-                            >
-                              停止
-                            </button>
-                          </td>
+                  <TableToolbar prefix="a" testPrefix="attribution" state={attrTable.state} update={attrTable.update} searchPlaceholder="搜索工作负载 / ID / 用户" filters={ATTR_QUERY.filters} sortOptions={ATTR_COLUMNS.filter((c) => c.sortable).map((c) => ({ key: c.key, label: c.label }))} defaultSortLabel="空转卡 / idleCards DESC → workloadId ASC（默认仅有空转卡）" />
+                  {batchMsg && (<p role="status" className={`text-[10px] mb-1.5 ${batchMsg.ok ? 'text-emerald-300' : 'text-amber-300'}`}>{batchMsg.text}</p>)}
+                  <div className="mb-1.5 flex flex-wrap items-center gap-2">
+                    <span data-testid="selected-info-attribution" className="text-[11px] text-dark-400">已选 {selected.size} 个（跨页保留 · 当前页 {attrPageDswSelected} 个 · 当前筛选外 {attrHiddenSelectedCount} 个）</span>
+                    <button type="button" data-testid="select-page-attribution" disabled={attrPageDswIds.length === 0} onClick={() => setSelected((prev) => { const next = new Set(prev); attrPageDswIds.forEach((id) => next.add(id)); return next; })} className="text-[10px] px-2 py-0.5 rounded border border-dark-700 text-dark-400 hover:text-sky-300 disabled:opacity-40">选择当前页可操作项</button>
+                    <button type="button" data-testid="select-all-matched-attribution" disabled={attrMatchedDswIds.length === 0} onClick={() => setSelected((prev) => { const next = new Set(prev); attrMatchedDswIds.forEach((id) => next.add(id)); return next; })} className="text-[10px] px-2 py-0.5 rounded border border-dark-700 text-dark-400 hover:text-sky-300 disabled:opacity-40">选择全部匹配项</button>
+                    <button type="button" data-testid="clear-selection-attribution" disabled={selected.size === 0} onClick={() => setSelected(new Set())} className="text-[10px] px-2 py-0.5 rounded border border-dark-700 text-dark-500 hover:text-dark-300 disabled:opacity-40">取消选择</button>
+                    {!canOperate && <span className="text-[10px] text-dark-600">批量停/启需要运维权限</span>}
+                    {canOperate && (<>
+                      <button type="button" data-testid="batch-stop-attribution" onClick={() => setBatchConfirm('stop')} disabled={batching || selected.size === 0} className="px-2 py-0.5 rounded border border-red-500/40 bg-red-500/10 text-[10px] text-red-300 hover:bg-red-500/20 disabled:opacity-50">{batching ? '执行中…' : `批量停止已选（${selected.size}）`}</button>
+                      <button type="button" data-testid="batch-start-attribution" onClick={() => setBatchConfirm('start')} disabled={batching || selected.size === 0} className="px-2 py-0.5 rounded border border-emerald-500/40 bg-emerald-500/10 text-[10px] text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50">批量启动</button>
+                    </>)}
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs" aria-label="浪费归因·按工作负载">
+                      <caption className="sr-only">浪费归因·按工作负载</caption>
+                      <thead>
+                        <tr className="text-dark-500 border-b border-dark-700/60">
+                          <th scope="col" className="w-6 py-1.5 pr-1">
+                            <input type="checkbox" aria-label="选择当前页可操作实例" data-testid="select-page-attribution-checkbox" className="cursor-pointer" disabled={attrPageDswIds.length === 0} checked={attrPageDswIds.length > 0 && attrPageDswSelected === attrPageDswIds.length} ref={(el) => { if (el) el.indeterminate = attrPageDswSelected > 0 && attrPageDswSelected < attrPageDswIds.length; }} onChange={(e) => { const checked = e.target.checked; setSelected((prev) => { const next = new Set(prev); attrPageDswIds.forEach((id) => { if (checked) next.add(id); else next.delete(id); }); return next; }); }} />
+                          </th>
+                          {ATTR_COLUMNS.map((c) => <SortTh key={c.key} prefix="attribution" label={c.label} sortKey={c.key} state={attrTable.state} onSort={(k) => attrTable.update({ ...cycleSort(attrTable.state, k), page: 1 })} num={c.type === 'number'} title={c.key === 'wasteRate' ? '采样卡中空转卡所占比例' : c.key === 'avgUtilization' ? '云监控 GPU 设备使用率（duty cycle）均值；不是 MFU' : undefined} />)}
+                          <th scope="col" className="text-right py-1.5 font-normal">操作</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                      </thead>
+                      <tbody>
+                        {attrTable.view.rows.length === 0 && (<tr><td colSpan={9} className="py-4 text-center text-[11px] text-dark-500">没有匹配的数据<button type="button" className="ml-2 text-sky-300 underline" onClick={() => attrTable.update({ q: '', filters: { type: 'all', idle: 'only' }, page: 1 })}>清除筛选</button></td></tr>)}
+                        {attrTable.view.rows.map((w) => (
+                          <tr key={w.workloadId} data-testid={`attribution-row-${w.workloadId}`} className="border-b border-dark-800/60 last:border-0">
+                            <td className="py-1.5 pr-1"><input type="checkbox" data-testid={`attr-check-${w.workloadId}`} aria-label={`选择 ${w.workloadName || w.workloadId}`} className="cursor-pointer" disabled={w.workloadType !== 'dsw'} checked={selected.has(w.workloadId)} onChange={(e) => { const checked = e.target.checked; setSelected((prev) => { const next = new Set(prev); if (checked) next.add(w.workloadId); else next.delete(w.workloadId); return next; }); }} /></td>
+                            <td className="py-1.5 pr-3 text-dark-300 truncate max-w-[240px]" title={w.workloadId}>{w.workloadName || w.workloadId}</td>
+                            <td className="py-1.5 pr-3"><span className={`px-1.5 py-0.5 rounded text-[10px] ${w.workloadType === 'dlc' ? 'bg-purple-500/20 text-purple-300' : 'bg-sky-500/20 text-sky-300'}`}>{w.workloadType?.toUpperCase()}</span></td>
+                            <td className="py-1.5 pr-3 text-right font-mono text-red-300">{w.idleCards}{w.idleCards > 0 && w.idleCards === w.sampledCards && (<span className="ml-1 px-1 py-0.5 rounded text-[9px] bg-red-500/20 text-red-300 align-middle" title="该工作负载采样到的卡全部空转">全空</span>)}</td>
+                            <td className="py-1.5 pr-3 text-right font-mono text-dark-400">{w.sampledCards}</td>
+                            <td className="py-1.5 pr-3 text-right font-mono text-amber-300">{w.sampledCards > 0 ? `${Math.round((w.idleCards / w.sampledCards) * 100)}%` : '—'}</td>
+                            <td className="py-1.5 pr-3 text-right font-mono text-dark-500">{w.avgUtilization == null ? '—' : `${w.avgUtilization}%`}</td>
+                            <td className="py-1.5 pr-3 text-dark-400 truncate max-w-[160px]" title={w.userName}>{w.userName || '—'}</td>
+                            <td className="py-1.5 text-right whitespace-nowrap">
+                              <button onClick={() => (w.workloadType === 'dsw' ? setDetailFor(w.workloadId) : setJobFor(w.workloadId))} title={w.workloadType === 'dsw' ? '实例详情与操作' : '训练任务详情（事件/指标，不含停止）'} className="text-[10px] px-2 py-0.5 rounded border border-dark-700 text-dark-400 hover:text-sky-300 hover:border-sky-500/40 mr-1">详情</button>
+                              <button onClick={() => void openPreview(w.workloadId)} disabled={w.workloadType !== 'dsw'} title={w.workloadType !== 'dsw' ? '训练任务（DLC）不提供一键停止 —— 会丢训练进度' : ''} className="text-[10px] px-2 py-0.5 rounded border border-dark-700 text-dark-400 hover:text-red-300 hover:border-red-500/40 disabled:opacity-30 disabled:cursor-not-allowed">停止</button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  <TablePager prefix="attribution" state={attrTable.state} update={attrTable.update} matched={attrTable.view.matched} total={attrTable.view.total} pages={attrTable.view.pages} page={attrTable.view.page} start={attrTable.view.start} end={attrTable.view.end} title="浪费归因·按工作负载" />
                 </div>
-              </div>
-            )}
+              )}
           </div>
         )}
       </section>
@@ -1823,6 +2047,37 @@ export default function CloudPage() {
 
       {/* 训练任务详情抽屉 */}
       {jobFor && <JobDrawer jobId={jobFor} onClose={() => setJobFor('')} />}
+
+      {drainNode && (
+        <div ref={drainDialogRef} className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4" role="dialog" aria-modal="true" aria-label="确认清空节点" onClick={(e) => { if (e.target === e.currentTarget) setDrainNode(null); }}>
+          <div className="w-full max-w-lg rounded-xl border border-dark-700 bg-dark-900 p-5">
+            <h3 className="text-sm font-semibold text-dark-100">确认清空节点</h3>
+            <p className="mt-2 text-[11px] text-dark-400">清空会驱逐该节点上的 Pod，可能中断正在运行的任务；请输入完整节点 ID 确认。</p>
+            <p className="mt-1 text-[11px] font-mono text-dark-300 break-all">{drainNode}</p>
+            <input aria-label="输入完整节点 ID 确认" placeholder={`输入完整节点 ID：${drainNode}`} value={drainInput} onChange={(e) => setDrainInput(e.target.value)} className="mt-2 w-full rounded border border-dark-700 bg-dark-950 px-2 py-1.5 text-xs text-dark-100" />
+            <div className="mt-4 flex justify-end gap-2">
+              <button type="button" onClick={() => setDrainNode(null)} className="px-3 py-1 rounded border border-dark-700 text-[11px] text-dark-400">取消</button>
+              <button type="button" disabled={drainInput !== drainNode || !!nodeBusy} onClick={() => { const id = drainNode; setDrainNode(null); void doNodeOp(id, 'Drain', true); }} className="px-3 py-1 rounded border border-red-500/50 bg-red-500/15 text-[11px] text-red-200 disabled:opacity-40">确认清空</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 批量停止/启动二次确认（只作用于当前选择集合，跨页/隐藏选择仍包含） */}
+      {batchConfirm && (
+        <div ref={batchDialogRef} className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4" role="dialog" aria-modal="true" aria-label="批量确认">
+          <div className="w-full max-w-lg rounded-xl border border-dark-700 bg-dark-900 p-5">
+            <h3 className="text-sm font-semibold text-dark-100">批量{batchConfirm === 'stop' ? '停止' : '启动'}已选实例</h3>
+            <p className="mt-2 text-[11px] text-dark-400">已选 {selected.size} 个 DSW 实例；其中当前筛选外已选 {attrHiddenSelectedCount} 个（跨页/隐藏选择仍会包含在本次确认作用域）。</p>
+            <p className="mt-1 text-[11px] text-dark-500">仅 DSW 可执行；此操作不会作用于未选行。</p>
+            <pre className="mt-2 max-h-32 overflow-auto rounded bg-dark-800/60 p-2 text-[10px] font-mono text-dark-400 whitespace-pre-wrap">{([...selected].slice(0, 8).join('\\n') || '—') + (selected.size > 8 ? `\\n… 等共 ${selected.size} 个` : '')}</pre>
+            <div className="mt-4 flex justify-end gap-2">
+              <button type="button" onClick={() => setBatchConfirm(null)} className="px-3 py-1 rounded border border-dark-700 text-[11px] text-dark-400">取消</button>
+              <button type="button" disabled={batching || selected.size === 0} onClick={() => { const action = batchConfirm; const ids = [...selected]; setBatchConfirm(null); void runBatch(action, ids); }} className="px-3 py-1 rounded border border-red-500/50 bg-red-500/15 text-[11px] text-red-200 disabled:opacity-40">确认{batchConfirm === 'stop' ? '停止' : '启动'} {selected.size} 个</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* 停止预览弹窗 */}
       {previewFor && (
@@ -1907,98 +2162,14 @@ export default function CloudPage() {
         </section>
       )}
 
-      {/* ② 节点表：优先用导入的 state（含 CPU/内存明细），没有就用实时采集的节点数据 */}
-      {nodes.length === 0 && (
-        <div className="min-h-[360px]" data-testid="live-nodes-slot">
-          {live?.ok && liveFresh && (live.nodes?.length ?? 0) > 0 ? (
-        <section className="glass rounded-xl p-5 min-h-[340px]">
-          <div className="flex items-center justify-between mb-3">
-            <h2 className="text-sm font-semibold text-dark-200">节点（{live.nodes?.length} 台）</h2>
-            <span className="text-[11px] text-dark-600">总卡：PAI 节点列表；已申请/利用率：云监控{live.nodeCapacityAt ? `；容量更新于 ${new Date(live.nodeCapacityAt).toLocaleString('zh-CN', { hour12: false })}` : ''}</span>
-          </div>
-          <p data-testid="node-op-note-live" className="text-[10px] text-dark-600 mb-2">
-            {selectedQuotaIsEcs ? '当前配额为 ECS 资源，停调度 / 恢复 / 清空仅支持 PAI 节点，此处不适用。' : '停调度 / 恢复 / 清空仅作用于当前配额下的 PAI 节点，不影响其他配额。'}
-          </p>
-          {nodeMsg && (
-            <p className={`mb-2 text-[11px] ${nodeMsg.ok ? 'text-emerald-300' : 'text-amber-300'}`}>{nodeMsg.text}</p>
-          )}
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs">
-              <thead>
-                <tr className="text-dark-500 border-b border-dark-700/60">
-                  <th className="text-left py-2 pr-3 font-normal">节点</th>
-                  <th className="text-right py-2 pr-3 font-normal" title={NODE_CAPACITY_TITLE}>总卡</th>
-                  <th className="text-right py-2 pr-3 font-normal" title="云监控 allocatedCards（已申请/调度量）；不是利用率">已申请</th>
-                  <th className="text-right py-2 pr-3 font-normal" title="未申请 = 总卡 - 已申请；不代表可立即调度">未申请</th>
-                  <th className="text-right py-2 pr-3 font-normal" title="云监控 GPU 设备使用率（duty cycle）的卡级均值；不是 MFU">GPU 设备使用率均值</th>
-                  <th className="text-right py-2 pr-3 font-normal" title="最近一次采样 GPU 使用率为 0 的卡；无采样显示 —">0% 利用率卡</th>
-                  <th className="text-right py-2 font-normal">调度管控</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(live.nodes || []).map((n) => {
-                  const util = n.avgUtilization; // number | null：无采样是 null，不能当 0
-                  const cap = capacityParts(n);
-                  return (
-                    <tr key={n.nodeId} className="border-b border-dark-800/60 last:border-0">
-                      <td className="py-2 pr-3 font-mono text-dark-300 truncate max-w-[280px]" title={n.nodeId}>
-                        {n.nodeId.replace(/^lingj[a-z0-9]+-/, '…-')}
-                      </td>
-                      <td className="py-2 pr-3 text-right font-mono text-dark-300">{cap.totalText}</td>
-                      <td className="py-2 pr-3 text-right font-mono text-dark-300">{cap.allocText}</td>
-                      <td className={`py-2 pr-3 text-right font-mono ${cap.mismatch ? 'text-amber-300/80' : 'text-dark-300'}`} title={cap.mismatch ? '已申请超过总卡：数据不一致' : NODE_CAPACITY_TITLE}>{cap.remainText}</td>
-                      <td className="py-2 pr-3 text-right">
-                        {util == null ? (
-                          <span className="font-mono text-dark-500" title="无采样：不能当 0%">—（暂无采样）</span>
-                        ) : (
-                          <div className="flex items-center justify-end gap-2">
-                            <div className="w-16 h-1.5 rounded-full bg-dark-700 overflow-hidden">
-                              <div className={`h-full ${util < 40 ? 'bg-red-500' : util < 70 ? 'bg-amber-500' : 'bg-emerald-500'}`} style={{ width: `${Math.min(100, util)}%` }} />
-                            </div>
-                            <span className="font-mono text-dark-400 w-12 text-right">{util.toFixed(1)}%</span>
-                          </div>
-                        )}
-                      </td>
-                      <td className={`py-2 pr-3 text-right font-mono ${n.zeroUtilCards > 0 ? 'text-red-300' : 'text-dark-600'}`}>{n.sampledCards === 0 ? '—' : n.zeroUtilCards}</td>
-                      <td className="py-2 text-right whitespace-nowrap">
-                        {canOperate ? (quotaNodeOpBlocked ? (
-                          <span data-testid="node-op-blocked" title={quotaNodeOpBlocked} className="text-[10px] text-dark-500">{selectedQuotaIsEcs ? '该节点类型不支持' : quotaNodeOpBlocked}</span>
-                        ) : (<>
-                        <button
-                          disabled={nodeBusy === `${n.nodeId}:Cordon`}
-                          onClick={() => void doNodeOp(n.nodeId, 'Cordon')}
-                          title="不再派新任务到该节点（已在跑的继续）"
-                          className="text-[10px] px-1.5 py-0.5 rounded border border-dark-700 text-dark-400 hover:text-amber-300 disabled:opacity-40 mr-1"
-                        >停调度</button>
-                        <button
-                          disabled={nodeBusy === `${n.nodeId}:Uncordon`}
-                          onClick={() => void doNodeOp(n.nodeId, 'Uncordon')}
-                          title="重新允许任务调度到该节点"
-                          className="text-[10px] px-1.5 py-0.5 rounded border border-dark-700 text-dark-400 hover:text-emerald-300 disabled:opacity-40 mr-1"
-                        >恢复</button>
-                        <button
-                          disabled={nodeBusy === `${n.nodeId}:Drain`}
-                          onClick={() => void doNodeOp(n.nodeId, 'Drain')}
-                          title="驱逐该节点上的 Pod（会中断正在跑的任务，需手输节点名确认）"
-                          className="text-[10px] px-1.5 py-0.5 rounded border border-dark-700 text-dark-400 hover:text-red-300 disabled:opacity-40"
-                        >清空</button>
-                        </>)) : <span className="text-[10px] text-dark-600">需要运维权限</span>}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </section>
-          ) : (
-            <section className="glass rounded-xl p-5 min-h-[340px]">
-              <div className="flex items-center justify-between mb-3">
-                <h2 className="text-sm font-semibold text-dark-200">节点</h2>
-              </div>
-              {liveLoading ? <TableSkeleton rows={3} cols={5} /> : <p className="text-[11px] text-dark-500">暂无节点数据</p>}
-            </section>
-          )}
+      {nodes.length === 0 && !(live?.ok && liveFresh && (live.nodes?.length ?? 0) > 0) && (
+        <div className="min-h-[120px]" data-testid="live-nodes-slot">
+          <section className="glass rounded-xl p-5">
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="text-sm font-semibold text-dark-200">节点</h2>
+            </div>
+            {liveLoading ? <TableSkeleton rows={3} cols={5} /> : <p className="text-[11px] text-dark-500">暂无节点数据</p>}
+          </section>
         </div>
       )}
 
@@ -2008,24 +2179,30 @@ export default function CloudPage() {
           <p data-testid="node-op-note-console" className="text-[10px] text-dark-600 mb-2">
             {selectedQuotaIsEcs ? '当前配额为 ECS 资源，停调度 / 恢复 / 清空仅支持 PAI 节点，此处不适用。' : '停调度 / 恢复 / 清空仅作用于当前配额下的 PAI 节点，不影响其他配额。'}
           </p>
-          <div className="overflow-x-auto">
+          {nodeMsg && (
+            <p className={`mb-2 text-[11px] ${nodeMsg.ok ? 'text-emerald-300' : 'text-amber-300'}`}>{nodeMsg.text}</p>
+          )}
+          <TableToolbar prefix="s" testPrefix="stateNodes" state={stateNodeTable.state} update={stateNodeTable.update} searchPlaceholder="搜索节点 / 卡型" filters={STATE_QUERY.filters} sortOptions={STATE_COLUMNS.filter((c) => c.sortable).map((c) => ({ key: c.key, label: c.label }))} defaultSortLabel="保留导入快照原顺序" />
+            <div className="overflow-x-auto">
             <table className="w-full text-xs">
               <thead>
                 <tr className="text-dark-500 border-b border-dark-700/60">
-                  <th className="text-left py-2 pr-3 font-normal">节点</th>
-                  <th className="text-left py-2 pr-3 font-normal">卡型</th>
-                  <th className="text-right py-2 pr-3 font-normal">GPU 用量</th>
-                  <th className="text-right py-2 pr-3 font-normal">空闲</th>
-                  <th className="text-right py-2 pr-3 font-normal">CPU</th>
-                  <th className="text-right py-2 pr-3 font-normal">内存</th>
-                  <th className="text-right py-2 pr-3 font-normal">任务</th>
-                  <th className="text-right py-2 font-normal">调度管控</th>
+                  <SortTh prefix="stateNodes" label="节点" sortKey="node" state={stateNodeTable.state} onSort={(k) => stateNodeTable.update({ ...cycleSort(stateNodeTable.state, k), page: 1 })} />
+                  <SortTh prefix="stateNodes" label="卡型" sortKey="gpuType" state={stateNodeTable.state} onSort={(k) => stateNodeTable.update({ ...cycleSort(stateNodeTable.state, k), page: 1 })} />
+                  <SortTh prefix="stateNodes" label="GPU 用量" sortKey="gpuUsed" state={stateNodeTable.state} onSort={(k) => stateNodeTable.update({ ...cycleSort(stateNodeTable.state, k), page: 1 })} num />
+                  <SortTh prefix="stateNodes" label="空闲" sortKey="free" state={stateNodeTable.state} onSort={(k) => stateNodeTable.update({ ...cycleSort(stateNodeTable.state, k), page: 1 })} num />
+                  <SortTh prefix="stateNodes" label="CPU" sortKey="cpu" state={stateNodeTable.state} onSort={(k) => stateNodeTable.update({ ...cycleSort(stateNodeTable.state, k), page: 1 })} num />
+                  <SortTh prefix="stateNodes" label="内存" sortKey="mem" state={stateNodeTable.state} onSort={(k) => stateNodeTable.update({ ...cycleSort(stateNodeTable.state, k), page: 1 })} num />
+                  <SortTh prefix="stateNodes" label="任务" sortKey="tasks" state={stateNodeTable.state} onSort={(k) => stateNodeTable.update({ ...cycleSort(stateNodeTable.state, k), page: 1 })} num />
+                  <th scope="col" className="text-right py-2 font-normal">调度管控</th>
                 </tr>
               </thead>
               <tbody>
-                {nodes.map((n) => {
+                  {stateNodeTable.view.rows.length === 0 && (<tr><td colSpan={8} className="py-4 text-center text-[11px] text-dark-500">没有匹配的数据<button type="button" className="ml-2 text-sky-300 underline" onClick={() => stateNodeTable.update({ q: '', filters: { free: 'all' }, page: 1 })}>清除筛选</button></td></tr>)}
+                {stateNodeTable.view.rows.map((n) => {
                   const free = Math.max(0, (n.gpuAvailable ?? n.gpuTotal ?? 0) - (n.gpuUsed ?? 0));
                   const pct = n.gpuTotal > 0 ? Math.round((n.gpuUsed / n.gpuTotal) * 100) : 0;
+                  const rowBusy = nodeBusy.split(':')[0] === n.node;
                   return (
                     <tr key={n.node} className="border-b border-dark-800/60 last:border-0">
                       <td className="py-2 pr-3 font-mono text-dark-300 truncate max-w-[260px]" title={n.node}>
@@ -2047,28 +2224,28 @@ export default function CloudPage() {
                       </td>
                       <td className="py-2 pr-3 text-right text-dark-400">{n.tasks ?? '—'}</td>
                       <td className="py-2 text-right whitespace-nowrap">
-                        {quotaNodeOpBlocked ? (
+                        {canOperate ? (quotaNodeOpBlocked ? (
                           <span data-testid="node-op-blocked" title={quotaNodeOpBlocked} className="text-[10px] text-dark-500">{selectedQuotaIsEcs ? '该节点类型不支持' : quotaNodeOpBlocked}</span>
                         ) : (<>
                         <button
-                          disabled={nodeBusy === `${n.node}:Cordon`}
+                          disabled={rowBusy}
                           onClick={() => void doNodeOp(n.node, 'Cordon')}
                           title="不再派新任务到该节点（已在跑的继续）"
-                          className="text-[10px] px-1.5 py-0.5 rounded border border-dark-700 text-dark-400 hover:text-amber-300 disabled:opacity-40 mr-1"
+                          className="text-[10px] min-h-[28px] inline-flex items-center px-2 py-1 rounded border border-dark-700 text-dark-400 hover:text-amber-300 disabled:opacity-40 mr-1"
                         >停调度</button>
                         <button
-                          disabled={nodeBusy === `${n.node}:Uncordon`}
+                          disabled={rowBusy}
                           onClick={() => void doNodeOp(n.node, 'Uncordon')}
                           title="重新允许任务调度到该节点"
-                          className="text-[10px] px-1.5 py-0.5 rounded border border-dark-700 text-dark-400 hover:text-emerald-300 disabled:opacity-40 mr-1"
+                          className="text-[10px] min-h-[28px] inline-flex items-center px-2 py-1 rounded border border-dark-700 text-dark-400 hover:text-emerald-300 disabled:opacity-40 mr-1"
                         >恢复</button>
                         <button
-                          disabled={nodeBusy === `${n.node}:Drain`}
+                          disabled={rowBusy}
                           onClick={() => void doNodeOp(n.node, 'Drain')}
                           title="驱逐该节点上的 Pod（会中断正在跑的任务，需手输节点名确认）"
-                          className="text-[10px] px-1.5 py-0.5 rounded border border-dark-700 text-dark-400 hover:text-red-300 disabled:opacity-40"
+                          className="text-[10px] min-h-[28px] inline-flex items-center px-2 py-1 rounded border border-red-500/30 text-red-300 hover:text-red-200 disabled:opacity-40"
                         >清空</button>
-                        </>)}
+                        </>)) : <span className="text-[10px] text-dark-600">需要运维权限</span>}
                       </td>
                     </tr>
                   );
@@ -2076,6 +2253,7 @@ export default function CloudPage() {
               </tbody>
             </table>
           </div>
+            <TablePager prefix="stateNodes" state={stateNodeTable.state} update={stateNodeTable.update} matched={stateNodeTable.view.matched} total={stateNodeTable.view.total} pages={stateNodeTable.view.pages} page={stateNodeTable.view.page} start={stateNodeTable.view.start} end={stateNodeTable.view.end} title="导入 state 节点" />
         </section>
       )}
 
@@ -2141,22 +2319,23 @@ export default function CloudPage() {
               只有 DSW 且闲置 ≥ 2h 才会被建议释放（DLC 是训练中的任务，不算浪费）
             </span>
           </div>
+          <TableToolbar prefix="i" testPrefix="instances" state={instanceTable.state} update={instanceTable.update} searchPlaceholder="搜索实例名称 / ID" filters={INSTANCE_QUERY.filters} sortOptions={INSTANCE_COLUMNS.filter((c) => c.sortable).map((c) => ({ key: c.key, label: c.label }))} defaultSortLabel="闲置时长 DESC（null 置后）→ 实例名/ID ASC" />
           <div className="overflow-x-auto max-h-[520px] overflow-y-auto">
             <table className="w-full text-xs">
               <thead className="sticky top-0 bg-dark-900/95 backdrop-blur">
                 <tr className="text-dark-500 border-b border-dark-700/60">
-                  <th className="text-left py-2 pr-3 font-normal">实例</th>
-                  <th className="text-left py-2 pr-3 font-normal">类型</th>
-                  <th className="text-right py-2 pr-3 font-normal">卡</th>
-                  <th className="text-right py-2 pr-3 font-normal">CPU</th>
-                  <th className="text-right py-2 pr-3 font-normal">内存</th>
-                  <th className="text-left py-2 font-normal">状态</th>
+                  <SortTh prefix="instances" label="实例" sortKey="name" state={instanceTable.state} onSort={(k) => instanceTable.update({ ...cycleSort(instanceTable.state, k), page: 1 })} />
+                  <SortTh prefix="instances" label="类型" sortKey="type" state={instanceTable.state} onSort={(k) => instanceTable.update({ ...cycleSort(instanceTable.state, k), page: 1 })} />
+                  <SortTh prefix="instances" label="卡" sortKey="cards" state={instanceTable.state} onSort={(k) => instanceTable.update({ ...cycleSort(instanceTable.state, k), page: 1 })} num />
+                  <SortTh prefix="instances" label="CPU" sortKey="cpuCores" state={instanceTable.state} onSort={(k) => instanceTable.update({ ...cycleSort(instanceTable.state, k), page: 1 })} num />
+                  <SortTh prefix="instances" label="内存" sortKey="memGiB" state={instanceTable.state} onSort={(k) => instanceTable.update({ ...cycleSort(instanceTable.state, k), page: 1 })} num />
+                  <SortTh prefix="instances" label="状态" sortKey="status" state={instanceTable.state} onSort={(k) => instanceTable.update({ ...cycleSort(instanceTable.state, k), page: 1 })} />
+                  <SortTh prefix="instances" label="闲置时长（分钟）" sortKey="idleMinutes" state={instanceTable.state} onSort={(k) => instanceTable.update({ ...cycleSort(instanceTable.state, k), page: 1 })} num />
                 </tr>
               </thead>
               <tbody>
-                {[...instances]
-                  .sort((a, b) => (Number(b.idleMinutes) || 0) - (Number(a.idleMinutes) || 0))
-                  .map((i) => {
+                  {instanceTable.view.rows.length === 0 && (<tr><td colSpan={7} className="py-4 text-center text-[11px] text-dark-500">没有匹配的数据<button type="button" className="ml-2 text-sky-300 underline" onClick={() => instanceTable.update({ q: '', filters: { type: 'all', status: 'all' }, page: 1 })}>清除筛选</button></td></tr>)}
+                {instanceTable.view.rows.map((i) => {
                     const lv = idleLevel(i.idleMinutes);
                     return (
                       <tr key={i.instanceId} className="border-b border-dark-800/60 last:border-0 hover:bg-dark-800/30">
@@ -2175,18 +2354,17 @@ export default function CloudPage() {
                         <td className="py-2 pr-3 text-right font-mono text-dark-500">{i.cpuCores}</td>
                         <td className="py-2 pr-3 text-right font-mono text-dark-500">{fmtGiB(i.memGiB)}</td>
                         <td className="py-2">
-                          {lv ? (
-                            <span className={`px-1.5 py-0.5 rounded border text-[10px] ${lv.cls}`}>{lv.label}</span>
-                          ) : (
-                            <span className="text-[10px] text-dark-600">在算</span>
-                          )}
+                          <span className="text-[10px] text-dark-400">{normalizeInstanceState(i.status)}</span>
+                          {lv ? (<span className={`ml-1 px-1.5 py-0.5 rounded border text-[10px] ${lv.cls}`}>{lv.label}</span>) : null}
                         </td>
-                      </tr>
+                                                <td className="py-2 pr-3 text-right font-mono text-dark-500">{i.idleMinutes == null ? '—' : i.idleMinutes}</td>
+</tr>
                     );
                   })}
               </tbody>
             </table>
           </div>
+          <TablePager prefix="instances" state={instanceTable.state} update={instanceTable.update} matched={instanceTable.view.matched} total={instanceTable.view.total} pages={instanceTable.view.pages} page={instanceTable.view.page} start={instanceTable.view.start} end={instanceTable.view.end} title="实例表" />
         </section>
       )}
     </div>

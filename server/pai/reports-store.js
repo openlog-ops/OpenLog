@@ -31,7 +31,7 @@ export function todayBeijing(ms = Date.now()) {
   return new Date(ms + 8 * 3600_000).toISOString().slice(0, 10);
 }
 
-const KINDS = ['pai', 'dsw'];
+const KINDS = ['pai', 'dsw', 'dlc'];
 
 function normKind(kind) {
   const k = String(kind || '').toLowerCase();
@@ -80,17 +80,26 @@ export async function saveDailyReport({ kind, day, title = '', markdown = '', qu
  * 列表（按 day 倒序；可按 kind / 配额过滤；分页）。
  * @returns {Promise<{ok:boolean, items:Array, total:number, error?:string}>}
  */
-export async function listDailyReports({ kind, quota, defaultQuota, limit = 20, offset = 0 } = {}) {
+export async function listDailyReports({ kind, quota, defaultQuota, limit = 10, offset = 0, q = '', sort = 'day', order = 'desc' } = {}) {
   const db = getDb();
   if (!db) return { ok: false, items: [], total: 0, error: 'db 未就绪' };
   const k = kind ? normKind(kind) : null;
   if (kind && !k) return { ok: false, items: [], total: 0, error: `kind 只能是 ${KINDS.join(' / ')}` };
-  const lim = Math.max(1, Math.min(100, Math.floor(Number(limit) || 20)));
+  const lim = Math.max(1, Math.min(100, Math.floor(Number(limit) || 10)));
   const off = Math.max(0, Math.floor(Number(offset) || 0));
+  const sortCol = sort === 'day' ? 'day' : null;
+  if (!sortCol) return { ok: false, items: [], total: 0, error: 'sort 只能是 day' };
+  const dir = String(order).toLowerCase() === 'asc' ? 'ASC' : 'DESC';
+  const search = String(q || '').trim().slice(0, 200).toLowerCase();
 
   const conds = [];
   const params = [];
   if (k) { conds.push('kind = ?'); params.push(k); }
+  if (search) {
+    conds.push("(LOWER(title) LIKE ? OR LOWER(day) LIKE ?)");
+    const like = `%${search}%`;
+    params.push(like, like);
+  }
   if (quota) {
     if (defaultQuota && String(quota) === String(defaultQuota)) {
       // 默认配额：老日报（quota=''）也归它
@@ -106,13 +115,14 @@ export async function listDailyReports({ kind, quota, defaultQuota, limit = 20, 
   const rows = await db.all(
     `SELECT id, kind, day, quota, title, markdown, created_at, updated_at
      FROM pai_daily_reports ${where}
-     ORDER BY day DESC, updated_at DESC
+     ORDER BY day ${dir}, updated_at ${dir}, id ASC
      LIMIT ? OFFSET ?`,
     ...params, lim, off,
   );
   return {
     ok: true,
     total: Number(cnt?.n || 0),
+    matched: Number(cnt?.n || 0),
     items: (rows || []).map((r) => ({
       id: r.id, kind: r.kind, day: r.day, quota: r.quota || '', title: r.title || '',
       markdown: r.markdown || '', created_at: Number(r.created_at) || 0,

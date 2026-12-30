@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { type TableColumn, type TableQueryConfig, useClientTable, cycleSort, compareTableValues, TableToolbar, SortTh, TablePager } from './tableQuery';
 import { apiFetch } from '../../api/client';
 import AllocationAssistant from './AllocationAssistant';
 import { compare } from './allocation-assistant-api';
@@ -15,6 +16,14 @@ type Snapshot = { snapshotId:string; scope: string; demo?: boolean; sampledAt: s
   reservePolicy:{nodeId:string; revision:number}; protectedId: string; nodes: Node[]; queue: Task[]; active: Task[]; complete: { nodes: boolean; queue: boolean; active: boolean };
   draft?: { specs: Spec[]; plan: Plan } | null; follow?: Task | null };
 
+const ALLOC_QUERY: TableQueryConfig = { prefix:'p', sortKeys:['id','freeGpu','freeCpu','freeMemory','status'], filters:[{ key:'view', label:'筛选', default:'all', options:[{value:'all',label:'全部节点'},{value:'free',label:'有 GPU 余量'},{value:'gpu16',label:'16 卡节点'}] }] };
+const ALLOC_COLUMNS: TableColumn<Node>[] = [
+  { key:'id', label:'节点', sortable:true, type:'string' },
+  { key:'freeGpu', label:'卡', sortable:true, type:'number', sortValue:(n) => n.free?.gpu },
+  { key:'freeCpu', label:'CPU', sortable:true, type:'number', sortValue:(n) => n.free?.cpu },
+  { key:'freeMemory', label:'GiB', sortable:true, type:'number', sortValue:(n) => n.free?.memory },
+  { key:'status', label:'状态', sortable:true, type:'string' },
+];
 const FIELDS = [['replicas', 'Worker 数'], ['gpu', '每 Worker 卡数'], ['cpu', '每 Worker CPU 核'], ['memory', '每 Worker 内存 GiB']] as const;
 const button = 'rounded border border-dark-700 px-2.5 py-1 text-xs text-dark-300 hover:bg-dark-800 disabled:opacity-50';
 const input = 'w-full rounded border border-dark-700 bg-dark-950 px-2 py-1.5 text-xs text-dark-100';
@@ -34,6 +43,11 @@ export default function AllocationPlan() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [copyNotice, setCopyNotice] = useState('');
+  const nodeTable = useClientTable(snap?.nodes || [], ALLOC_QUERY, {
+    columns: ALLOC_COLUMNS, idOf: (n) => n.id, searchFields: [(n) => n.id],
+    defaultComparator: (a, b) => compareTableValues(a.free?.gpu, b.free?.gpu, 'desc', 'number') || compareTableValues(a.id, b.id, 'asc', 'string'),
+    filterFns: { view: (n, v) => v === 'free' ? (n.free?.gpu != null && n.free.gpu > 0) : v === 'gpu16' ? n.cap.gpu === 16 : true },
+  });
 
   async function refresh(kind: 'snapshot' | 'draft' | 'follow' = 'snapshot') {
     setBusy(true);
@@ -148,8 +162,18 @@ export default function AllocationPlan() {
           <p className="text-xs text-dark-400">各条建议独立评估，不代表同时可建；完成一条后刷新再建下一条。</p>
         </div>
         <div className="min-w-0 overflow-auto"><h3 className="mb-2 text-xs font-semibold text-dark-200">节点账面余量</h3>
-          <table className="w-full text-left text-xs text-dark-300"><thead><tr className="text-dark-400"><th>节点</th><th>卡</th><th>CPU</th><th>GiB</th><th>状态</th></tr></thead>
-            <tbody>{snap.nodes.map(n => <tr key={n.id} className="border-t border-dark-800"><td className="break-all py-1.5">{n.id}{n.id === selected ? ' · 高速' : ''}</td><td>{value(n.free?.gpu)}</td><td>{value(n.free?.cpu)}</td><td>{value(n.free?.memory)}</td><td>{n.status}</td></tr>)}</tbody></table>
+            <TableToolbar prefix="p" testPrefix="allocationNodes" state={nodeTable.state} update={nodeTable.update} searchPlaceholder="搜索节点 ID" filters={ALLOC_QUERY.filters} sortOptions={ALLOC_COLUMNS.map((c) => ({ key: c.key, label: c.label }))} defaultSortLabel="空闲 GPU DESC（未知置后）→ 节点 ID ASC" />
+            <table className="w-full text-left text-xs text-dark-300" aria-label="分配计划·节点账面余量">
+              <caption className="sr-only">分配计划·节点账面余量</caption>
+              <thead><tr className="text-dark-400">
+                {ALLOC_COLUMNS.map((c) => <SortTh key={c.key} prefix="allocationNodes" label={c.label} sortKey={c.key} state={nodeTable.state} onSort={(k) => nodeTable.update({ ...cycleSort(nodeTable.state, k), page: 1 })} num={c.type === 'number'} />)}
+              </tr></thead>
+              <tbody>
+                {nodeTable.view.rows.length === 0 && (<tr><td colSpan={5} className="py-4 text-center text-[11px] text-dark-500">没有匹配的数据<button type="button" className="ml-2 text-sky-300 underline" onClick={() => nodeTable.update({ q: '', filters: { view: 'all' }, page: 1 })}>清除筛选</button></td></tr>)}
+                {nodeTable.view.rows.map(n => <tr key={n.id} className="border-t border-dark-800"><td className="break-all py-1.5">{n.id}{n.id === selected ? ' · 高速' : ''}</td><td>{value(n.free?.gpu)}</td><td>{value(n.free?.cpu)}</td><td>{value(n.free?.memory)}</td><td>{n.status}</td></tr>)}
+              </tbody>
+            </table>
+            <TablePager prefix="allocationNodes" state={nodeTable.state} update={nodeTable.update} matched={nodeTable.view.matched} total={nodeTable.view.total} pages={nodeTable.view.pages} page={nodeTable.view.page} start={nodeTable.view.start} end={nodeTable.view.end} title="分配计划·节点账面余量" />
           <p className="mt-2 text-xs text-dark-400">余量按节点可分配量减去已读到的 Pod 申请量。Ready 不等于可调度，未核实预留和拓扑。</p>
         </div>
       </div>
